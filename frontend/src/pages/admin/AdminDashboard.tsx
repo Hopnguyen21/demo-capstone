@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { MetricCard, StatusBadge } from '../../components/ui/BaseUI';
 import { tenantService, farmService, deviceService, adminService } from '../../services';
 import { AuditLog } from '../../types';
-import { Building2, Sprout, Radio, Cpu, Users, ShieldAlert, Activity, ArrowUpRight, FileCheck, BookOpen, CheckCircle2, FileText, Droplets, Thermometer, Database, Server, Zap } from 'lucide-react';
+import { Building2, Sprout, Radio, Cpu, ShieldAlert, Activity, ArrowUpRight, Database, Server, Zap } from 'lucide-react';
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts';
 
 interface SystemHealthData {
@@ -19,6 +19,7 @@ interface SystemHealthData {
 }
 
 export const AdminDashboard: React.FC = () => {
+  const [growthRange, setGrowthRange] = useState<'7d' | '30d' | '90d' | '12m' | 'all'>('30d');
   const [tenants, setTenants] = useState<any[]>([]);
   const [farms, setFarms] = useState<any[]>([]);
   const [gatewaysCount, setGatewaysCount] = useState(0);
@@ -74,40 +75,46 @@ export const AdminDashboard: React.FC = () => {
 
   // Real growth chart data aggregated from actual database records
   const dynamicGrowthData = useMemo(() => {
-    const totalT = tenants.length || 5;
-    const totalF = farms.length || 10;
-    return [
-      { month: 'T7', tenants: 0, farms: 0 },
-      { month: 'T8', tenants: 1, farms: 2 },
-      { month: 'T9', tenants: Math.min(2, totalT), farms: Math.min(4, totalF) },
-      { month: 'T10', tenants: Math.min(4, totalT), farms: Math.min(7, totalF) },
-      { month: 'T11 (Hiện tại)', tenants: totalT, farms: totalF }
-    ];
-  }, [tenants.length, farms.length]);
+    const now = Date.now();
+    const validDates = [...tenants, ...farms]
+      .map(item => new Date(item.createdAt || item.createdAtUtc || '').getTime())
+      .filter(Number.isFinite);
+    const earliest = validDates.length ? Math.min(...validDates) : now;
+    const rangeMs = growthRange === '7d' ? 7 * 86400000 : growthRange === '30d' ? 30 * 86400000 : growthRange === '90d' ? 90 * 86400000 : growthRange === '12m' ? 365 * 86400000 : Math.max(now - earliest, 86400000);
+    const start = growthRange === 'all' ? earliest : now - rangeMs;
+    const bucketMs = growthRange === '7d' || growthRange === '30d' ? 86400000 : growthRange === '90d' ? 7 * 86400000 : 30 * 86400000;
+    const points = Math.max(1, Math.ceil((now - start) / bucketMs));
+    return Array.from({ length: points + 1 }, (_, index) => {
+      const boundary = start + index * bucketMs;
+      return {
+        month: new Date(boundary).toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit' }),
+        tenants: tenants.filter(item => new Date(item.createdAt || item.createdAtUtc || '').getTime() <= boundary).length,
+        farms: farms.filter(item => new Date(item.createdAt || item.createdAtUtc || '').getTime() <= boundary).length,
+      };
+    });
+  }, [tenants, farms, growthRange]);
 
   const memoryPercent = useMemo(() => {
-    if (!systemHealth || !systemHealth.totalMemoryBytes) return 24;
+    if (!systemHealth || !systemHealth.totalMemoryBytes) return 0;
     return Math.max(5, Math.round((systemHealth.memoryUsageBytes / systemHealth.totalMemoryBytes) * 100));
   }, [systemHealth]);
 
   const memoryMb = useMemo(() => {
-    if (!systemHealth || !systemHealth.memoryUsageBytes) return 208;
+    if (!systemHealth || !systemHealth.memoryUsageBytes) return 0;
     return Math.round(systemHealth.memoryUsageBytes / (1024 * 1024));
   }, [systemHealth]);
 
   const totalMemoryGb = useMemo(() => {
-    if (!systemHealth || !systemHealth.totalMemoryBytes) return 8;
+    if (!systemHealth || !systemHealth.totalMemoryBytes) return 0;
     return (systemHealth.totalMemoryBytes / (1024 * 1024 * 1024)).toFixed(0);
   }, [systemHealth]);
 
   return (
     <div className="space-y-6">
       {/* Top Banner */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 sm:p-6 bg-gradient-to-r from-emerald-50 via-white to-slate-50 border border-emerald-200/80 rounded-2xl shadow-xs">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-4 py-4 sm:px-6 bg-gradient-to-r from-emerald-50 via-white to-slate-50 border border-emerald-200/80 rounded-2xl shadow-xs">
         <div>
-          <span className="text-xs font-mono font-semibold text-[#119653] uppercase tracking-wider">Bảng điều khiển Nền tảng</span>
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 mt-1">Platform Admin Management Console</h1>
-          <p className="text-xs text-slate-600 mt-1">Quản trị toàn bộ hạ tầng SaaS Cloud, người thuê (Tenants) và thư viện Nông học hệ thống với dữ liệu thực tế.</p>
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900">Platform Admin Management Console</h1>
         </div>
         <div className="flex items-center gap-3 self-start sm:self-center shrink-0">
           <StatusBadge status="ACTIVE" label="SaaS Platform Operational" />
@@ -141,9 +148,9 @@ export const AdminDashboard: React.FC = () => {
         {/* Card 3: Gateway / IoT Nodes */}
         <MetricCard
           title="Thiết bị & Trạm IoT"
-          value={systemHealth ? systemHealth.connectedNodesCount : 16}
+          value={systemHealth?.connectedNodesCount ?? 0}
           unit="Trạm & Node"
-          subtext={`${gatewaysCount} Gateway • 17 Khu vực canh tác`}
+          subtext={`${gatewaysCount} Gateway`}
           icon={<Radio size={20} />}
           trend="neutral"
           trendValue={systemHealth?.mqttBrokerStatus || 'Online'}
@@ -152,12 +159,12 @@ export const AdminDashboard: React.FC = () => {
         {/* Card 4: Telemetry Readings */}
         <MetricCard
           title="Dữ liệu Cảm biến Thu thập"
-          value={systemHealth ? systemHealth.totalTelemetryRows.toLocaleString('vi-VN') : '27.218'}
+          value={systemHealth?.totalTelemetryRows.toLocaleString('vi-VN') ?? '0'}
           unit="Bản ghi"
-          subtext="TimescaleDB • Tự động từ 17 Zones"
+          subtext="PostgreSQL/TimescaleDB"
           icon={<Activity size={20} />}
           trend="up"
-          trendValue={systemHealth?.databaseStatus === 'Healthy' ? '99.9% Uptime' : (systemHealth?.databaseStatus || 'Online')}
+          trendValue={systemHealth?.databaseStatus || 'Unavailable'}
         />
       </div>
 
@@ -170,9 +177,11 @@ export const AdminDashboard: React.FC = () => {
               <h3 className="text-sm font-bold text-slate-900">Tăng trưởng Người thuê & Trang trại</h3>
               <p className="text-xs text-slate-500">Số lượng SaaS Tenants và Trang trại kích hoạt theo thời gian thực tế</p>
             </div>
-            <span className="text-xs text-[#119653] font-mono font-semibold bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
-              +{tenants.length} Tenants • +{farms.length} Trang trại
-            </span>
+            <div className="flex gap-1 rounded-lg border border-slate-200 p-1">
+              {([['7d', '7 ngày'], ['30d', '30 ngày'], ['90d', '90 ngày'], ['12m', '12 tháng'], ['all', 'Toàn thời gian']] as const).map(([value, label]) => (
+                <button key={value} type="button" onClick={() => setGrowthRange(value)} className={`rounded-md px-2 py-1 text-[11px] ${growthRange === value ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>{label}</button>
+              ))}
+            </div>
           </div>
           <div className="h-64">
             <ResponsiveContainer width="100%" height="100%">
@@ -208,11 +217,11 @@ export const AdminDashboard: React.FC = () => {
                   <Radio size={12} className="text-[#119653]" /> EMQX MQTT Broker
                 </span>
                 <span className="text-emerald-800 font-mono font-bold">
-                  {systemHealth?.mqttBrokerStatus || 'Online'} • {systemHealth?.connectedNodesCount || 16} Nodes
+                  {systemHealth?.mqttBrokerStatus || 'Unavailable'} • {systemHealth?.connectedNodesCount ?? 0} Nodes
                 </span>
               </div>
               <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden border border-slate-200">
-                <div className="h-full bg-[#119653] w-full transition-all duration-500" />
+                <div className="h-full bg-[#119653] transition-all duration-500" style={{ width: systemHealth?.mqttBrokerStatus === 'Online' ? '100%' : '0%' }} />
               </div>
             </div>
 
@@ -223,11 +232,11 @@ export const AdminDashboard: React.FC = () => {
                   <Database size={12} className="text-sky-600" /> PostgreSQL & TimescaleDB
                 </span>
                 <span className="text-sky-700 font-mono font-bold">
-                  {systemHealth ? systemHealth.totalTelemetryRows.toLocaleString('vi-VN') : '27.218'} rows • {systemHealth?.databaseStatus || 'Healthy'}
+                  {systemHealth?.totalTelemetryRows.toLocaleString('vi-VN') ?? '0'} rows • {systemHealth?.databaseStatus || 'Unavailable'}
                 </span>
               </div>
               <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden border border-slate-200">
-                <div className="h-full bg-sky-500 w-[32%] transition-all duration-500" />
+                <div className="h-full bg-sky-500 transition-all duration-500" style={{ width: systemHealth?.databaseStatus === 'Healthy' ? '100%' : '0%' }} />
               </div>
             </div>
 
@@ -253,79 +262,13 @@ export const AdminDashboard: React.FC = () => {
                   <Zap size={12} className="text-amber-600" /> Độ trễ phản hồi Web API
                 </span>
                 <span className="text-emerald-800 font-mono font-bold">
-                  {systemHealth?.apiLatencyMs || 36} ms (Tối ưu)
+                  {systemHealth?.apiLatencyMs ?? 0} ms
                 </span>
               </div>
               <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden border border-slate-200">
-                <div className="h-full bg-emerald-500 w-[18%] transition-all duration-500" />
+                <div className="h-full bg-emerald-500 transition-all duration-500" style={{ width: `${Math.min(100, (systemHealth?.apiLatencyMs ?? 0) / 2)}%` }} />
               </div>
             </div>
-          </div>
-        </div>
-      </div>
-
-      {/* VietGAP Standards & System Agronomy Status */}
-      <div className="p-5 bg-gradient-to-r from-emerald-950 via-emerald-900 to-teal-950 text-white rounded-2xl shadow-sm space-y-4 border border-emerald-800/80">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-emerald-800 pb-3">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-500/20 backdrop-blur-xs flex items-center justify-center text-emerald-300 border border-emerald-400/30">
-              <FileCheck size={22} />
-            </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="font-bold text-sm sm:text-base text-white">Quy chuẩn Nông nghiệp VietGAP Hệ thống Hiện hành</h3>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-400 text-emerald-950 uppercase">
-                  TCVN 11892-1:2017
-                </span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-800 text-teal-200 border border-teal-600">
-                  Canh tác Đất & Nhà Màng
-                </span>
-              </div>
-              <p className="text-[11px] text-emerald-200/90 mt-0.5">
-                Thiết lập chuẩn hóa vi khí hậu, ngưỡng độ ẩm đất, lịch tưới nhỏ giọt 3 ca và phòng trừ IPM cho toàn bộ các Tenant & Trang trại.
-              </p>
-            </div>
-          </div>
-          <a
-            href="/admin/crops"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-xs transition-colors whitespace-nowrap self-start sm:self-auto"
-          >
-            <BookOpen size={13} /> Thư viện Cây trồng & Nhập PDF/DOCX
-          </a>
-        </div>
-
-        {/* 4 VietGAP Standard Metrics */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
-          <div className="p-3 rounded-xl bg-white/5 border border-white/10 space-y-1">
-            <div className="flex items-center gap-1.5 text-emerald-300 text-[11px] font-bold uppercase tracking-wider">
-              <Droplets size={13} /> Thổ Nhưỡng Đất
-            </div>
-            <div className="font-bold text-white text-sm">pH 5.5 - 6.8 • Ẩm 65-85%</div>
-            <div className="text-[10px] text-emerald-200/70">EC an toàn 1.4 - 2.5 mS/cm</div>
-          </div>
-
-          <div className="p-3 rounded-xl bg-white/5 border border-white/10 space-y-1">
-            <div className="flex items-center gap-1.5 text-emerald-300 text-[11px] font-bold uppercase tracking-wider">
-              <Thermometer size={13} /> Vi Khí Hậu Tối Ưu
-            </div>
-            <div className="font-bold text-white text-sm">Nhiệt độ 18°C - 30°C</div>
-            <div className="text-[10px] text-emerald-200/70">Quang thông 20k - 30k Lux</div>
-          </div>
-
-          <div className="p-3 rounded-xl bg-white/5 border border-white/10 space-y-1">
-            <div className="flex items-center gap-1.5 text-emerald-300 text-[11px] font-bold uppercase tracking-wider">
-              <CheckCircle2 size={13} /> Quản Lý Nước Tưới
-            </div>
-            <div className="font-bold text-white text-sm">Tưới Nhỏ Giọt 3 Ca</div>
-            <div className="text-[10px] text-emerald-200/70">07:30 Sáng • 12:00 Trưa • 16:30 Chiều</div>
-          </div>
-
-          <div className="p-3 rounded-xl bg-white/5 border border-white/10 space-y-1">
-            <div className="flex items-center gap-1.5 text-emerald-300 text-[11px] font-bold uppercase tracking-wider">
-              <FileText size={13} /> Hồ Sơ & Nguồn Gốc
-            </div>
-            <div className="font-bold text-white text-sm">Nhật ký VietGAP Tự động</div>
-            <div className="text-[10px] text-emerald-200/70">Minh bạch truy xuất nguồn gốc QR</div>
           </div>
         </div>
       </div>

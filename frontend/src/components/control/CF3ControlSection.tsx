@@ -209,10 +209,10 @@ export const CF3ControlSection: React.FC<CF3ControlSectionProps> = ({
   };
 
   const handleEmergencyStop = async () => {
-    const res = await controlService.emergencyStopAll();
+    const res = await controlService.emergencyStopAll(zoneId);
     setNotification({
       type: 'error',
-      message: `ĐÃ DỪNG KHẨN CẤP HỆ THỐNG: Ngắt an toàn toàn bộ ${res.stoppedCount} rơ-le!`
+      message: `ĐÃ DỪNG KHẨN CẤP ZONE: Ngắt an toàn ${res.stoppedCount} rơ-le trong Zone hiện tại!`
     });
     loadScopedData();
   };

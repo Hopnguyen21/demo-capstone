@@ -460,6 +460,29 @@ export const DevicesPage: React.FC = () => {
     return matchesSearch && matchesCategory && matchesStatus;
   });
 
+  const handleQuickStatus = async (item: InventoryDevice, status: 'Maintenance' | 'Faulty' | 'InWarehouse') => {
+    try {
+      await adminService.updateHardwareItem(item.id, { ...item, status });
+      setDevices(previous => previous.map(device => device.id === item.id ? { ...device, status } : device));
+      setSuccessNotice(`Đã cập nhật trạng thái [${item.code}].`);
+      setTimeout(() => setSuccessNotice(null), 3000);
+    } catch (err: any) {
+      alert(`Không thể cập nhật trạng thái: ${err?.response?.data?.message || err?.message || 'Lỗi không xác định.'}`);
+    }
+  };
+
+  const handleDeleteHardware = async (item: InventoryDevice) => {
+    if (!confirm(`Bạn có chắc muốn xóa [${item.code}] khỏi kho không?`)) return;
+    try {
+      await adminService.deleteHardwareItem(item.id);
+      setDevices(previous => previous.filter(device => device.id !== item.id));
+      setSuccessNotice(`Đã xóa [${item.code}] khỏi kho.`);
+      setTimeout(() => setSuccessNotice(null), 3000);
+    } catch (err: any) {
+      alert(`Không thể xóa thiết bị: ${err?.response?.data?.message || err?.message || 'Lỗi không xác định.'}`);
+    }
+  };
+
   // Calculate Counters
   const totalItemsCount = devices.reduce((sum, d) => sum + (d.status === 'InWarehouse' ? d.quantityInStock : 1), 0);
   const totalAvailableStock = devices.filter(d => d.status === 'InWarehouse').reduce((sum, d) => sum + d.quantityInStock, 0);
@@ -469,17 +492,17 @@ export const DevicesPage: React.FC = () => {
   const getCategoryLabel = (category: InventoryDevice['category']) => {
     switch (category) {
       case 'GATEWAY':
-        return <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold text-[10px]">📡 Gateway ESP32</span>;
+        return <span className="font-medium text-slate-700 text-xs">Cổng ESP32</span>;
       case 'NODE_MODULE':
-        return <span className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-900 font-bold text-[10px]">🔌 Node Module (R3, Nano)</span>;
+        return <span className="font-medium text-slate-700 text-xs">Mô-đun nút (R3, Nano)</span>;
       case 'SENSOR':
-        return <span className="px-2 py-0.5 rounded bg-sky-100 text-sky-900 font-bold text-[10px]">🌱 Sensor</span>;
+        return <span className="font-medium text-slate-700 text-xs">Cảm biến</span>;
       case 'RELAY':
-        return <span className="px-2 py-0.5 rounded bg-orange-100 text-orange-900 font-bold text-[10px]">⚡ Relay</span>;
+        return <span className="font-medium text-slate-700 text-xs">Rơ-le</span>;
       case 'PERIPHERAL':
-        return <span className="px-2 py-0.5 rounded bg-purple-100 text-purple-900 font-bold text-[10px]">⚙️ Module & Peripheral Device</span>;
+        return <span className="font-medium text-slate-700 text-xs">Thiết bị ngoại vi</span>;
       default:
-        return <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold text-[10px]">📟 Sensor Node</span>;
+        return <span className="font-medium text-slate-700 text-xs">Nút cảm biến</span>;
     }
   };
 
@@ -524,15 +547,9 @@ export const DevicesPage: React.FC = () => {
       {/* Top Banner Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-6 bg-gradient-to-r from-[#119653] via-emerald-600 to-emerald-500 text-white rounded-2xl shadow-md border border-emerald-400/40">
         <div>
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-800/30 text-emerald-100 text-xs font-semibold mb-2 border border-emerald-300/30 backdrop-blur-xs">
-            <Package size={14} /> Quản trị kho thiết bị
-          </div>
           <h1 className="text-xl md:text-2xl font-bold text-white flex items-center gap-2">
             Quản lý kho thiết bị IoT
           </h1>
-          <p className="text-xs text-emerald-100 mt-1">
-            Quản lý tồn kho Gateway, Node, cảm biến, Relay và cấp phát cho kỹ thuật viên.
-          </p>
         </div>
 
         <div className="flex w-full md:w-auto items-stretch gap-2 shrink-0">
@@ -557,8 +574,8 @@ export const DevicesPage: React.FC = () => {
 
       <div className="flex items-center gap-2 border-b border-slate-200">
         <button type="button" onClick={() => setActiveInventoryTab('INVENTORY')} className={`px-4 py-3 text-sm font-bold border-b-2 ${activeInventoryTab === 'INVENTORY' ? 'border-emerald-600 text-emerald-700' : 'border-transparent text-slate-500'}`}>Kho thiết bị</button>
-        <button type="button" onClick={() => setActiveInventoryTab('PRICES')} className={`px-4 py-3 text-sm font-bold border-b-2 ${activeInventoryTab === 'PRICES' ? 'border-emerald-600 text-emerald-700' : 'border-transparent text-slate-500'}`}>Cấu hình giá thiết bị</button>
-        <button type="button" onClick={() => setActiveInventoryTab('REQUESTS')} className={`px-4 py-3 text-sm font-bold border-b-2 ${activeInventoryTab === 'REQUESTS' ? 'border-amber-500 text-amber-700' : 'border-transparent text-slate-500'}`}>Đơn cấp phát chờ duyệt {allocationRequests.length > 0 && <span className="ml-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs">{allocationRequests.length}</span>}</button>
+        <button type="button" onClick={() => setActiveInventoryTab('PRICES')} className={`px-4 py-3 text-sm font-bold border-b-2 ${activeInventoryTab === 'PRICES' ? 'border-emerald-600 text-emerald-700' : 'border-transparent text-slate-500'}`}>Giá thiết bị</button>
+        <button type="button" onClick={() => setActiveInventoryTab('REQUESTS')} className={`px-4 py-3 text-sm font-bold border-b-2 ${activeInventoryTab === 'REQUESTS' ? 'border-amber-500 text-amber-700' : 'border-transparent text-slate-500'}`}>Chờ duyệt {allocationRequests.length > 0 && <span className="ml-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs">{allocationRequests.length}</span>}</button>
       </div>
 
       {activeInventoryTab === 'REQUESTS' && <div className="bg-white border border-amber-200 rounded-2xl shadow-sm p-4 space-y-3">
@@ -621,7 +638,6 @@ export const DevicesPage: React.FC = () => {
             <Package size={20} className="text-[#119653]" />
             <span>{totalAvailableStock} sản phẩm</span>
           </div>
-          <span className="text-[10px] text-emerald-700 font-semibold block">Sẵn sàng cấp phát thực địa</span>
         </div>
 
         <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-xs space-y-1">
@@ -630,7 +646,6 @@ export const DevicesPage: React.FC = () => {
             <Radio size={20} className="text-amber-600" />
             <span>{totalGatewaysCount} mã trạm</span>
           </div>
-          <span className="text-[10px] text-amber-800 font-semibold block">Trạm trung tâm LoRa</span>
         </div>
 
         <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-xs space-y-1">
@@ -639,7 +654,6 @@ export const DevicesPage: React.FC = () => {
             <Activity size={20} className="text-sky-600" />
             <span>{totalDeployedCount} thiết bị</span>
           </div>
-          <span className="text-[10px] text-sky-800 font-semibold block">Đang vận hành tại Trang trại</span>
         </div>
 
         <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-xs space-y-1">
@@ -648,7 +662,6 @@ export const DevicesPage: React.FC = () => {
             <Cpu size={20} className="text-[#119653]" />
             <span>{devices.length} mã loại</span>
           </div>
-          <span className="text-[10px] text-slate-500 block">Đã đăng ký trong hệ thống</span>
         </div>
       </div>
 
@@ -690,13 +703,13 @@ export const DevicesPage: React.FC = () => {
             ))}
             <select value={selectedStatus} onChange={e => setSelectedStatus(e.target.value)} className="px-2.5 py-1 rounded-lg bg-slate-100 border-0 text-xs text-slate-700">
               <option value="ALL">Tất cả trạng thái</option>
-              <option value="InWarehouse">InWarehouse (Đang ở kho)</option>
-              <option value="Allocated">Allocated (Đã cấp phát)</option>
-              <option value="InTechnicianStock">InTechnicianStock (KTV đang giữ)</option>
-              <option value="Deployed">Deployed (Đã triển khai)</option>
-              <option value="Maintenance">Maintenance (Đang bảo trì)</option>
-              <option value="Faulty">Faulty (Thiết bị lỗi)</option>
-              <option value="Returned">Returned (Đã trả về kho)</option>
+              <option value="InWarehouse">Đang ở kho</option>
+              <option value="Allocated">Đã cấp phát</option>
+              <option value="InTechnicianStock">Kỹ thuật viên đang giữ</option>
+              <option value="Deployed">Đã triển khai</option>
+              <option value="Maintenance">Đang bảo trì</option>
+              <option value="Faulty">Thiết bị lỗi</option>
+              <option value="Returned">Đã trả về kho</option>
             </select>
           </div>
         </div>
@@ -708,7 +721,6 @@ export const DevicesPage: React.FC = () => {
           <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
             <Layers size={17} className="text-[#119653]" /> Danh sách Tồn kho Vật tư ({filteredDevices.length})
           </h3>
-          <span className="text-xs text-slate-500 font-mono">Quản lý kho dành cho Admin Platform</span>
         </div>
 
         <div className="overflow-x-auto">
@@ -717,11 +729,7 @@ export const DevicesPage: React.FC = () => {
               <tr>
                 <th className="p-3.5">Mã & Tên Linh kiện</th>
                 <th className="p-3.5">Phân loại</th>
-                <th className="p-3.5">Địa chỉ MAC / Serial</th>
-                <th className="p-3.5">Model & Nhà sản xuất</th>
                 <th className="p-3.5 text-center">Tồn kho</th>
-                <th className="p-3.5 text-right">Đơn giá (VNĐ)</th>
-                <th className="p-3.5">Vị trí Kệ Kho</th>
                 <th className="p-3.5">Trạng thái</th>
                 <th className="p-3.5 text-right">Thao tác</th>
               </tr>
@@ -729,7 +737,7 @@ export const DevicesPage: React.FC = () => {
             <tbody className="divide-y divide-slate-100 text-slate-800">
               {filteredDevices.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="p-8 text-center text-slate-400">
+                  <td colSpan={5} className="p-8 text-center text-slate-400">
                     Không tìm thấy linh kiện nào phù hợp với bộ lọc.
                   </td>
                 </tr>
@@ -743,14 +751,6 @@ export const DevicesPage: React.FC = () => {
                     <td className="p-3.5">
                       <div>{getCategoryLabel(item.category)}</div>
                     </td>
-                    <td className="p-3.5 font-mono text-[11px] text-slate-600">
-                      <div>MAC: <strong className="text-slate-800 font-bold">{item.macAddress}</strong></div>
-                      <div className="text-slate-400 text-[10px]">S/N: {item.serialNumber}</div>
-                    </td>
-                    <td className="p-3.5">
-                      <div className="font-semibold text-slate-800">{item.model}</div>
-                      <div className="text-[10px] text-slate-500">{item.manufacturer}</div>
-                    </td>
                     <td className="p-3.5 text-center font-mono">
                       {item.status === 'InWarehouse' ? (
                         <span className="px-2 py-1 rounded bg-emerald-100 text-emerald-900 font-bold text-xs">
@@ -762,46 +762,41 @@ export const DevicesPage: React.FC = () => {
                         </span>
                       )}
                     </td>
-                    <td className="p-3.5 text-right font-mono font-bold text-emerald-700 whitespace-nowrap">
-                      {Number(item.unitPrice || 0).toLocaleString('vi-VN')} đ
-                    </td>
-                    <td className="p-3.5 text-slate-600 font-mono text-[11px]">
-                      <span className="flex items-center gap-1">
-                        <MapPin size={12} className="text-slate-400 shrink-0" /> {item.locationRack}
-                      </span>
-                    </td>
                     <td className="p-3.5">
-                      <span className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-bold ${
-                        item.status === 'InWarehouse' ? 'bg-emerald-100 text-emerald-800' :
-                        item.status === 'Allocated' ? 'bg-blue-100 text-blue-800' :
-                        item.status === 'InTechnicianStock' ? 'bg-cyan-100 text-cyan-800' :
-                        item.status === 'Deployed' ? 'bg-purple-100 text-purple-800' :
-                        item.status === 'Maintenance' ? 'bg-amber-100 text-amber-800' :
-                        item.status === 'Faulty' ? 'bg-red-100 text-red-800 font-extrabold' :
-                        'bg-slate-100 text-slate-800'
-                      }`}>
-                        {item.status === 'InWarehouse' ? 'InWarehouse (Đang ở kho)' :
-                         item.status === 'Allocated' ? 'Allocated (Đã cấp phát)' :
-                         item.status === 'InTechnicianStock' ? 'InTechnicianStock (KTV giữ)' :
-                         item.status === 'Deployed' ? 'Deployed (Đã triển khai)' :
-                         item.status === 'Maintenance' ? 'Maintenance (Đang bảo trì)' :
-                         item.status === 'Faulty' ? 'Faulty (Thiết bị lỗi)' :
-                         'Returned (Đã trả về kho)'}
+                      <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium text-slate-700">
+                        {item.status === 'InWarehouse' ? 'Đang ở kho' :
+                         item.status === 'Allocated' ? 'Đã cấp phát' :
+                         item.status === 'InTechnicianStock' ? 'Kỹ thuật viên đang giữ' :
+                         item.status === 'Deployed' ? 'Đã triển khai' :
+                         item.status === 'Maintenance' ? 'Đang bảo trì' :
+                         item.status === 'Faulty' ? 'Thiết bị lỗi' :
+                         'Đã trả về kho'}
                       </span>
                       {item.assignedTechnicianId && <div className="mt-1 text-[10px] text-slate-500">Người giữ: {technicianName(item.assignedTechnicianId)}</div>}
                     </td>
                     <td className="p-3.5 text-right space-x-1 sticky right-0 bg-white/95">
+                      {(['InWarehouse', 'Maintenance', 'Faulty'] as InventoryDevice['status'][]).includes(item.status) && <>
                       <button
                         type="button"
                         onClick={() => {
                           setEditingItem({ ...item });
                           setIsEditModalOpen(true);
                         }}
-                        className="px-2.5 py-1 rounded-md bg-emerald-50 hover:bg-emerald-100 hover:text-emerald-900 text-emerald-800 border border-emerald-200 text-[11px] font-bold transition-all shadow-2xs flex items-center gap-1 cursor-pointer"
+                        className="p-2 rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-slate-200 transition-all cursor-pointer"
                         title="Chỉnh sửa số lượng, vị trí kệ và thông số kho"
                       >
-                        <Edit size={12} className="text-emerald-700" /> Chỉnh sửa
+                        <Edit size={14} className="text-emerald-700" />
                       </button>
+                      <button type="button" onClick={() => handleQuickStatus(item, item.status === 'Maintenance' ? 'InWarehouse' : 'Maintenance')} className={`p-2 rounded-md border transition-colors ${item.status === 'Maintenance' ? 'text-emerald-700 border-emerald-200 hover:bg-emerald-50' : 'text-amber-700 border-amber-200 hover:bg-amber-50'}`} title={item.status === 'Maintenance' ? 'Đưa về trạng thái đang ở kho' : 'Đưa vào bảo trì'}>
+                        <Wrench size={14} />
+                      </button>
+                      <button type="button" onClick={() => handleQuickStatus(item, item.status === 'Faulty' ? 'InWarehouse' : 'Faulty')} className={`p-2 rounded-md border transition-colors ${item.status === 'Faulty' ? 'text-emerald-700 border-emerald-200 hover:bg-emerald-50' : 'text-red-700 border-red-200 hover:bg-red-50'}`} title={item.status === 'Faulty' ? 'Đưa về trạng thái đang ở kho' : 'Báo thiết bị lỗi'}>
+                        <ShieldCheck size={14} />
+                      </button>
+                      {item.status === 'InWarehouse' && <button type="button" onClick={() => handleDeleteHardware(item)} className="p-2 rounded-md text-slate-600 hover:text-red-700 hover:bg-red-50 border border-slate-200" title="Xóa khỏi kho">
+                        <Trash2 size={14} />
+                      </button>}
+                      </>}
                     </td>
                   </tr>
                 ))
@@ -1058,33 +1053,7 @@ export const DevicesPage: React.FC = () => {
             </div>
 
             <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-slate-200">
-              <Button
-                type="button"
-                size="sm"
-                className="bg-red-600 text-white hover:bg-red-700"
-                onClick={async () => {
-                  if (confirm(`Bạn có chắc muốn xóa vĩnh viễn thiết bị [${editingItem.code}] khỏi kho không?`)) {
-                    try {
-                      if (editingItem.id && editingItem.id.length === 36 && editingItem.id.includes('-')) {
-                        await adminService.deleteHardwareItem(editingItem.id);
-                      }
-                      setDevices(prev => prev.filter(d => d.id !== editingItem.id));
-                      setSuccessNotice(`Đã xóa thành công [${editingItem.code}] khỏi cơ sở dữ liệu kho!`);
-                      setIsEditModalOpen(false);
-                      setEditingItem(null);
-                      setTimeout(() => setSuccessNotice(null), 3000);
-                    } catch (err: any) {
-                      const errMsg = err?.response?.data?.message || err?.message || 'Lỗi khi xóa thiết bị khỏi database.';
-                      alert(`❌ Không thể xóa thiết bị: ${errMsg}`);
-                    }
-                  }
-                }}
-              >
-                Xóa khỏi kho
-              </Button>
               <Button type="button" size="sm" variant="outline" onClick={() => { setIssueItem(editingItem); setIsIssueModalOpen(true); }}>Cấp phát</Button>
-              <Button type="button" size="sm" variant="outline" onClick={() => setEditingItem({ ...editingItem, status: 'Maintenance' })}>Bảo trì</Button>
-              <Button type="button" size="sm" variant="outline" className="text-red-700 border-red-200 hover:bg-red-50" onClick={() => setEditingItem({ ...editingItem, status: 'Faulty' })}>Báo lỗi</Button>
               <Button type="button" variant="outline" size="sm" onClick={() => { setIsEditModalOpen(false); setEditingItem(null); }}>
                 Hủy bỏ
               </Button>

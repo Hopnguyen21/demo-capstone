@@ -79,9 +79,11 @@ public sealed class AlertRuleRequest
     public decimal MaxThreshold { get; init; }
     public AlertSeverity Severity { get; init; } = AlertSeverity.Warning;
     [Range(1, 1440)] public int CooldownMinutes { get; init; } = 30;
+    [Range(1, 100)] public int TriggerAfterViolations { get; init; } = 2;
+    [Range(1, 20)] public int MaxActionAttempts { get; init; } = 3;
     public bool IsActive { get; init; } = true;
-    internal CreateAlertRuleCommand ToCreateCommand() => new(ParameterCode, MinThreshold, MaxThreshold, Severity, CooldownMinutes);
-    internal UpdateAlertRuleCommand ToUpdateCommand() => new(MinThreshold, MaxThreshold, Severity, CooldownMinutes, IsActive);
+    internal CreateAlertRuleCommand ToCreateCommand() => new(ParameterCode, MinThreshold, MaxThreshold, Severity, CooldownMinutes, TriggerAfterViolations, MaxActionAttempts);
+    internal UpdateAlertRuleCommand ToUpdateCommand() => new(MinThreshold, MaxThreshold, Severity, CooldownMinutes, IsActive, TriggerAfterViolations, MaxActionAttempts);
 }
 public sealed class AcknowledgeAlertRequest { [StringLength(1000)] public string? Notes { get; init; } }
 public sealed class ResolveAlertRequest { [Required, StringLength(500)] public string ActionTaken { get; init; } = ""; [StringLength(1000)] public string? Notes { get; init; } }

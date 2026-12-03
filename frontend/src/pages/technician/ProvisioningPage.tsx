@@ -545,12 +545,12 @@ export const ProvisioningPage: React.FC = () => {
                     )}
 
                     {/* Interactive Actions for Technician */}
-                    <div className="p-3.5 bg-emerald-900 border border-emerald-700/80 text-white rounded-xl shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+                    <div className="p-3.5 bg-emerald-50 border border-emerald-200 text-slate-800 rounded-xl shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
                       <div className="flex items-center gap-2">
-                        <MapPin size={16} className="text-emerald-300 shrink-0" />
+                        <MapPin size={16} className="text-emerald-600 shrink-0" />
                         <div>
-                          <span className="text-emerald-200 block text-[10px] uppercase font-bold tracking-wide">Thao tác Thực địa Kỹ thuật</span>
-                          <span className="text-emerald-50 font-semibold">
+                          <span className="text-emerald-700 block text-[10px] uppercase font-bold tracking-wide">Thao tác Thực địa Kỹ thuật</span>
+                          <span className="text-slate-700 font-semibold">
                             {is30Paid ? 'Hợp đồng đã ký & cọc (Không thể sửa) • Tiến hành Vào Zone Chấm Node' : 'Cần gửi Báo giá Hợp đồng & cọc 30% trước khi chấm Node'}
                           </span>
                         </div>
@@ -560,10 +560,10 @@ export const ProvisioningPage: React.FC = () => {
                         {/* BUTTON 0: PHIẾU BÁO CÁO KHẢO SÁT THỰC ĐỊA */}
                         <Button
                           onClick={() => setSelectedRequestForSurvey(req)}
-                          className="bg-emerald-800 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5 shadow-sm border border-emerald-600/50"
+                          className="bg-sky-600 hover:bg-sky-700 text-white font-bold flex items-center gap-1.5 shadow-sm border border-sky-500"
                           title="Lập hoặc xem Phiếu khảo sát thực địa trước khi ký hợp đồng"
                         >
-                          <FileText size={15} className="text-emerald-300" />
+                          <FileText size={15} className="text-sky-100" />
                           <span>📋 Phiếu Khảo sát Thực địa</span>
                         </Button>
 
@@ -608,9 +608,9 @@ export const ProvisioningPage: React.FC = () => {
                               setSelectedHardwareItems(req.contractDetails?.items || []);
                               setSelectedRequestForMapper(req);
                             }}
-                            className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold flex items-center gap-1.5 shadow-md border border-emerald-500/50 ring-2 ring-emerald-500/30 animate-pulse"
+                            className="bg-teal-600 hover:bg-teal-700 text-white font-bold flex items-center gap-1.5 shadow-md border border-teal-400/50 ring-2 ring-teal-400/30 animate-pulse"
                           >
-                            <MapPin size={15} className="text-emerald-300" />
+                            <MapPin size={15} className="text-teal-100" />
                             <span>🚀 Vào Thực địa Chấm Node</span>
                           </Button>
                         ) : (

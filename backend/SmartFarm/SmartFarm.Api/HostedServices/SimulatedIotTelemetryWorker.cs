@@ -136,7 +136,7 @@ public sealed class SimulatedIotTelemetryWorker(
             }
 
             // Nếu Zone chưa có device, kiểm tra xem farm có device sensor nào sẵn có để gán vào zone hoặc tạo mới
-            if (device == null && gateway != null)
+            if (device == null && gateway?.DeploymentRequestId is Guid deploymentRequestId)
             {
                 // Kiểm tra xem farm có device unassigned nào không
                 device = await db.Devices.FirstOrDefaultAsync(d => d.FarmId == farm.Id && d.ZoneId == null && d.Status != DeviceStatus.Decommissioned, ct);
@@ -162,7 +162,7 @@ public sealed class SimulatedIotTelemetryWorker(
                             Id = Guid.NewGuid(),
                             FarmId = farm.Id,
                             GatewayId = gateway.Id,
-                            DeploymentRequestId = gateway.DeploymentRequestId,
+                            DeploymentRequestId = deploymentRequestId,
                             ZoneId = zone.Id,
                             HardwareAddress = simHw,
                             DeviceType = DeviceType.SensorNode,

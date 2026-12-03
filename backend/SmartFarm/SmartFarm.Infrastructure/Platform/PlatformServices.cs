@@ -462,7 +462,8 @@ public sealed class PlatformAdminService(
         catch { dbOk = "Degraded"; }
         sw.Stop();
         var mem = GC.GetTotalMemory(false);
-        return new SystemHealthView(sw.ElapsedMilliseconds, mem, 8_589_934_592L, activeTenants, activeGateways, connectedNodes, totalTelemetry, "Online", dbOk, DateTime.UtcNow);
+        var totalMemory = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+        return new SystemHealthView(sw.ElapsedMilliseconds, mem, totalMemory, activeTenants, activeGateways, connectedNodes, totalTelemetry, "Online", dbOk, DateTime.UtcNow);
     }
 
     public async Task<IReadOnlyList<AllGrowthProfileView>> GetAllGrowthProfilesAsync(bool? isSystemDefined, string? search, CancellationToken ct)

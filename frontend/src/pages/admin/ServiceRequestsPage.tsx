@@ -8,7 +8,7 @@ import { FieldSurveyReportModal } from '../../components/reports/FieldSurveyRepo
 import { useAuth } from '@/app/providers/AuthContext';
 import {
   ClipboardList, UserCheck, Wrench, Building2, Cpu, CheckCircle2,
-  Clock, AlertCircle, ArrowUpRight, Search, ShieldCheck, User, Plus, CheckSquare, XCircle
+  Clock, AlertCircle, ArrowUpRight, Search, User, Plus, CheckSquare, XCircle
 } from 'lucide-react';
 
 export const ServiceRequestsPage: React.FC = () => {
@@ -163,22 +163,16 @@ export const ServiceRequestsPage: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* Header Banner */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-6 bg-gradient-to-r from-[#119653] via-emerald-600 to-emerald-500 text-white rounded-2xl shadow-md border border-emerald-400/40">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 px-5 py-4 bg-gradient-to-r from-[#119653] via-emerald-600 to-emerald-500 text-white rounded-2xl shadow-md border border-emerald-400/40">
         <div>
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-800/30 text-emerald-100 text-xs font-semibold mb-2 border border-emerald-300/30 backdrop-blur-xs">
-            <ShieldCheck size={14} /> Vai trò: Quản trị viên Platform (Platform Admin)
-          </div>
           <h1 className="text-2xl font-bold text-white">
-            Tiếp nhận & Tạo Yêu cầu Kỹ thuật (Service & Setup Requests)
+            Quản lý yêu cầu kỹ thuật
           </h1>
-          <p className="text-xs text-emerald-100 mt-1">
-            Admin có thể chủ động **Tạo Yêu cầu Lắp đặt/Bảo trì thay cho Owner** và trực tiếp điều phối cho Kỹ thuật viên IoT triển khai chấm Node.
-          </p>
         </div>
 
         <div className="flex items-center gap-3">
           <Button onClick={() => setIsCreateModalOpen(true)} className="bg-white hover:bg-emerald-50 text-[#119653] font-bold shadow-sm">
-            <Plus size={16} className="mr-1.5" /> Tạo Request Mới (Thay mặt Owner)
+            <Plus size={16} className="mr-1.5" /> Tạo yêu cầu mới
           </Button>
         </div>
       </div>

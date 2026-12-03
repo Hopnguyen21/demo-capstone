@@ -377,6 +377,7 @@ export interface Actuator {
   lastStateChangeAt?: string;
   relayChannel?: number;
   ratedPowerWatt?: number;
+  nodeCode?: string;
 }
 
 export interface TelemetryReading {
@@ -400,6 +401,8 @@ export interface AlertRule {
   maxThreshold?: number;
   severity: 'CRITICAL' | 'WARNING' | 'INFO';
   isActive: boolean;
+  triggerAfterViolations?: number;
+  maxActionAttempts?: number;
 }
 
 export interface Alert {

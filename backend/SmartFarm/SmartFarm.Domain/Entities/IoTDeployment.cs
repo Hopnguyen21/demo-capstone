@@ -110,8 +110,8 @@ public sealed class Gateway : AuditableEntity
 {
     public Guid FarmId { get; set; }
     public Farm Farm { get; set; } = null!;
-    public Guid DeploymentRequestId { get; set; }
-    public DeploymentRequest DeploymentRequest { get; set; } = null!;
+    public Guid? DeploymentRequestId { get; set; }
+    public DeploymentRequest? DeploymentRequest { get; set; }
     public string MacAddress { get; set; } = string.Empty;
     public string GatewaySerial { get; set; } = string.Empty;
     public string FrequencyBand { get; set; } = string.Empty;

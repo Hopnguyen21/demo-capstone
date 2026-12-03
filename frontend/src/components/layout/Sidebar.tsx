@@ -42,7 +42,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
     { title: 'Platform Dashboard', path: '/admin/dashboard', icon: <LayoutDashboard size={18} /> },
     { title: 'Tiếp nhận & Phân công', path: '/admin/requests', icon: <ClipboardList size={18} /> },
     { title: 'Khảo sát Thực địa', path: '/admin/field-surveys', icon: <FileText size={18} /> },
-    { title: 'Quản lý Tenants', path: '/admin/tenants', icon: <Building2 size={18} /> },
+    { title: 'Quản lý người thuê', path: '/admin/tenants', icon: <Building2 size={18} /> },
     { title: 'Quản lý Người dùng', path: '/admin/users', icon: <Users size={18} /> },
     { title: 'Gói Duy Trì Dịch Vụ', path: '/admin/contract-packages', icon: <PackageCheck size={18} /> },
     { title: 'Hóa Đơn Thu Phí', path: '/admin/bills', icon: <FileCheck size={18} /> },
@@ -107,11 +107,39 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
 
   const navItems = getNavItems();
 
+  const navGroups = role === 'PLATFORM_ADMIN'
+    ? [
+        { title: 'Tổng quan', items: navItems.filter(item => item.path === '/admin/dashboard') },
+        { title: 'Quản lý người dùng', items: navItems.filter(item => ['/admin/tenants', '/admin/users'].includes(item.path)) },
+        { title: 'Vận hành kỹ thuật', items: navItems.filter(item => ['/admin/requests', '/admin/field-surveys', '/admin/devices', '/admin/firmware'].includes(item.path)) },
+        { title: 'Nông nghiệp', items: navItems.filter(item => ['/admin/crops', '/admin/vietgap', '/admin/growth-profiles'].includes(item.path)) },
+        { title: 'Tài chính', items: navItems.filter(item => ['/admin/contract-packages', '/admin/bills', '/admin/discount-codes'].includes(item.path)) },
+        { title: 'Hệ thống', items: navItems.filter(item => ['/admin/system-health', '/admin/audit-logs', '/admin/backup-restore', '/admin/settings'].includes(item.path)) },
+      ]
+    : [{ title: 'Menu chức năng', items: navItems }];
+
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => {
+    try {
+      const saved = localStorage.getItem('smartfarm_sidebar_groups');
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const toggleGroup = (title: string) => {
+    setOpenGroups(previous => {
+      const next = { ...previous, [title]: !(previous[title] ?? true) };
+      try { localStorage.setItem('smartfarm_sidebar_groups', JSON.stringify(next)); } catch { /* ignore */ }
+      return next;
+    });
+  };
+
   const renderNavContent = (onItemClick?: () => void, collapsed = false, showCollapseButton = false) => (
     <>
-      <div className="space-y-1">
-        <div className={`h-8 px-2 flex items-center ${collapsed ? 'justify-center' : 'justify-between'} text-[11px] font-bold text-slate-400 uppercase tracking-wider`}>
-          {!collapsed && <span>Menu Chức năng</span>}
+      <div className="space-y-3">
+        <div className={`h-8 px-2 flex items-center ${collapsed ? 'justify-center' : 'justify-between'} text-xs font-bold text-slate-500 uppercase tracking-wider`}>
+          {!collapsed && <span>Menu chức năng</span>}
           {showCollapseButton && (
             <button
               type="button"
@@ -124,7 +152,16 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
             </button>
           )}
         </div>
-        {navItems.map(item => (
+        {navGroups.map(group => {
+          const isGroupOpen = openGroups[group.title] ?? true;
+          return <div key={group.title} className="space-y-1">
+            {!collapsed && group.title !== 'Menu chức năng' && (
+              <button type="button" onClick={() => toggleGroup(group.title)} className="w-full px-2 py-1.5 flex items-center justify-between text-[11px] font-bold text-slate-500 uppercase tracking-wider hover:text-slate-800">
+                <span>{group.title}</span>
+                <ChevronRight size={12} className={`transition-transform ${isGroupOpen ? 'rotate-90' : ''}`} />
+              </button>
+            )}
+            {(collapsed || isGroupOpen) && group.items.map(item => (
           <NavLink
             key={item.path}
             to={item.path}
@@ -139,9 +176,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
           >
             {({ isActive }) => (
               <>
-                <div className={`flex items-center ${collapsed ? 'justify-center' : 'gap-2.5'} min-w-0`}>
+              <div className={`flex items-center ${collapsed ? 'justify-center' : 'gap-2.5'} min-w-0 transition-all duration-300`}>
                   <span className={`${isActive ? 'text-white' : 'text-slate-400 group-hover:text-[#119653]'} transition-colors`}>{item.icon}</span>
-                  {!collapsed && <span className="truncate">{item.title}</span>}
+                  <span className={`truncate transition-all duration-300 ${collapsed ? 'max-w-0 opacity-0' : 'max-w-[180px] opacity-100'}`}>{item.title}</span>
                 </div>
                 {!collapsed && item.badge ? (
                   <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0 ${isActive ? 'bg-[#0e8046] text-white border border-white/20' : 'bg-emerald-50 text-[#119653] border border-emerald-200'}`}>
@@ -153,7 +190,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
               </>
             )}
           </NavLink>
-        ))}
+            ))}
+          </div>;
+        })}
       </div>
     </>
   );
@@ -163,7 +202,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
       {/* Mobile Drawer Backdrop */}
       {isOpen && (
         <div
-          className="fixed inset-0 bg-slate-900/60 z-50 lg:hidden backdrop-blur-xs transition-opacity animate-in fade-in"
+          className="fixed inset-0 bg-slate-900/30 z-40 lg:hidden pointer-events-none backdrop-blur-[1px] transition-opacity animate-in fade-in"
           onClick={onClose}
         />
       )}
@@ -197,7 +236,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
       </aside>
 
       {/* Desktop Persistent Sidebar */}
-      <aside className={`hidden lg:flex ${isCollapsed ? 'w-20' : 'w-64'} h-[calc(100vh-4rem)] bg-white border-r border-slate-200 flex-col justify-between p-3 select-none overflow-y-auto shadow-xs shrink-0 transition-[width] duration-300`}>
+      <aside className={`hidden lg:flex ${isCollapsed ? 'w-20' : 'w-64'} h-[calc(100vh-4rem)] bg-white border-r border-slate-200 flex-col justify-between p-3 select-none overflow-y-auto shadow-xs shrink-0`}>
         <div className="flex-1 min-h-0">
           {renderNavContent(undefined, isCollapsed, true)}
         </div>

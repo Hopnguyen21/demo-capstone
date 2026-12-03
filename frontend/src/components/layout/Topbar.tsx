@@ -112,7 +112,12 @@ export const Topbar: React.FC<TopbarProps> = ({ onToggleMobileMenu, isMobileMenu
 
       const combined = [...contractNotifs, ...alertNotifs, ...notificationList];
       setNotifications(combined);
-      setUnreadCount(count + contractNotifs.length);
+      // Alerts that are still OPEN may be synthesized from the alert endpoint
+      // when the notification row is missing. Count them in the bell badge too;
+      // otherwise the list contains a warning while the badge misleadingly
+      // stays unchanged.
+      const unreadAlertFallbacks = alertNotifs.filter(n => !n.isRead).length;
+      setUnreadCount(count + contractNotifs.length + unreadAlertFallbacks);
 
       // Phát hiện thông báo phân công việc mới để hiện toast pop-up
       if (!isFirstFetchRef.current) {

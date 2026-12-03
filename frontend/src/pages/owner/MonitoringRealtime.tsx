@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Sensor } from '../../types';
-import { deviceService, telemetryService, controlService, seasonService } from '../../services';
+import { deviceService, telemetryService, controlService, seasonService, zoneService } from '../../services';
 import { useAuth } from '@/app/providers/AuthContext';
 import {
   Gauge, RefreshCw, Activity, AlertTriangle, AlertOctagon,
@@ -70,6 +70,7 @@ const ParameterReading: React.FC<{ label: string; metric?: any; requirement?: an
 export const MonitoringRealtime: React.FC = () => {
   const navigate = useNavigate();
   const { zones } = useAuth();
+  const [monitoringZones, setMonitoringZones] = useState<any[]>(zones ?? []);
   const [selectedZoneId, setSelectedZoneId] = useState<string>('');
   // Số đo mới nhất theo từng node của Zone (null = chưa tải được).
   const [nodeTelemetry, setNodeTelemetry] = useState<any>(null);
@@ -85,17 +86,29 @@ export const MonitoringRealtime: React.FC = () => {
   const [emergencyResult, setEmergencyResult] = useState<string | null>(null);
   const [isStopping, setIsStopping] = useState<boolean>(false);
 
+  // Monitoring must expose every accessible Zone, not only the Zone belonging
+  // to the currently selected farm in the shared navigation context.
+  useEffect(() => {
+    let active = true;
+    zoneService.getZones().then((items: any[]) => {
+      if (active && Array.isArray(items) && items.length > 0) setMonitoringZones(items);
+    }).catch(() => {
+      if (active) setMonitoringZones(zones ?? []);
+    });
+    return () => { active = false; };
+  }, [zones]);
+
   // Initialize selected zone
   useEffect(() => {
-    if (zones && zones.length > 0 && !selectedZoneId) {
-      setSelectedZoneId(zones[0].zoneId || '');
+    if (monitoringZones && monitoringZones.length > 0 && !selectedZoneId) {
+      setSelectedZoneId(monitoringZones[0].zoneId || monitoringZones[0].id || '');
     }
-  }, [zones, selectedZoneId]);
+  }, [monitoringZones, selectedZoneId]);
 
   const loadData = async () => {
     setIsLoading(true);
     try {
-      const activeZone = selectedZoneId || (zones[0]?.zoneId || '');
+      const activeZone = selectedZoneId || (monitoringZones[0]?.zoneId || monitoringZones[0]?.id || '');
       const [nodeData, telemetryData, seasonData] = await Promise.all([
         activeZone ? telemetryService.getLatestByDevice(activeZone).catch(() => null) : Promise.resolve(null),
         activeZone ? telemetryService.getRealtime(activeZone).catch(() => null) : Promise.resolve(null),
@@ -134,7 +147,7 @@ export const MonitoringRealtime: React.FC = () => {
     loadData();
     const interval = setInterval(loadData, 30000); // 30s polling
     return () => clearInterval(interval);
-  }, [selectedZoneId]);
+  }, [selectedZoneId, monitoringZones]);
 
   const handleEmergencyStop = async () => {
     setIsStopping(true);
@@ -148,7 +161,7 @@ export const MonitoringRealtime: React.FC = () => {
     }
   };
 
-  const activeZone = zones.find(z => z.zoneId === selectedZoneId) || zones[0];
+  const activeZone = monitoringZones.find(z => (z.zoneId || z.id) === selectedZoneId) || monitoringZones[0];
   const activeZoneName = activeZone?.name || 'Chưa chọn Zone';
 
   const metricOf = (code: string) => (latestTelemetry?.metrics ?? []).find((m: any) => sameCode(m.parameterCode, code));
@@ -245,14 +258,14 @@ export const MonitoringRealtime: React.FC = () => {
             <span>Lịch sử cảm biến</span>
           </Button>
 
-          {zones && zones.length > 1 && (
+          {monitoringZones && monitoringZones.length > 1 && (
             <select
               value={selectedZoneId}
               onChange={e => setSelectedZoneId(e.target.value)}
               className="text-xs bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500"
             >
-              {zones.map((z: any) => (
-                <option key={z.zoneId} value={z.zoneId}>
+              {monitoringZones.map((z: any) => (
+                <option key={z.zoneId || z.id} value={z.zoneId || z.id}>
                   {z.name}
                 </option>
               ))}

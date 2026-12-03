@@ -60,7 +60,8 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
                 : x.Device.Status == DeviceStatus.Online ? "OFF" : "MAINTENANCE",
             x.RatedPowerWatt,
             x.MaxDurationMinutes,
-            x.FlowRateLitersPerMinute
+            x.FlowRateLitersPerMinute,
+            x.Device.HardwareAddress
         )).ToList();
     }
 
@@ -176,8 +177,15 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
 
     public async Task<ActuatorStatusView> GetStatusAsync(Guid userId, Guid tenantId, Guid zoneId, Guid actuatorId, CancellationToken ct)
     {
-        await EnsureZoneReadAsync(userId, tenantId, zoneId, ct); var actuator = await ActuatorAsync(zoneId, actuatorId, ct); var command = await db.ActuatorCommands.AsNoTracking().Where(x => x.ActuatorId == actuatorId).OrderByDescending(x => x.QueuedAtUtc).FirstOrDefaultAsync(ct); var now = clock.GetUtcNow().UtcDateTime;
+        await EnsureZoneReadAsync(userId, tenantId, zoneId, ct); var actuator = await ActuatorAsync(zoneId, actuatorId, ct); var command = await db.ActuatorCommands.Include(x => x.Alert).Where(x => x.ActuatorId == actuatorId).OrderByDescending(x => x.QueuedAtUtc).FirstOrDefaultAsync(ct); var now = clock.GetUtcNow().UtcDateTime;
         if (command is null) return new(actuatorId, actuator.ActuatorType, "Unknown", null, null, null, null);
+        if (command.Alert is not null && command.Status == ActuatorCommandStatus.Acknowledged && command.ExecutionEndsAtUtc <= now && command.Alert.Status != AlertStatus.Resolved)
+        {
+            command.Alert.Status = AlertStatus.Resolved;
+            command.Alert.ResolvedAtUtc = now;
+            command.Alert.History.Add(new AlertHistoryEvent { EventType = AlertEventType.Resolved, Notes = "Tự động hoàn tất sau khi Auto Rule kết thúc điều khiển actuator." });
+            await db.SaveChangesAsync(ct);
+        }
         var state = command.Status == ActuatorCommandStatus.Sent ? "PendingFeedback" : command.Status == ActuatorCommandStatus.Acknowledged && command.Action == ActuatorCommandAction.TurnOn && command.ExecutionEndsAtUtc > now ? "Running" : command.Status == ActuatorCommandStatus.Acknowledged ? "Off" : "Unknown";
         int? remaining = state == "Running" ? Math.Max(0, (int)(command.ExecutionEndsAtUtc!.Value - now).TotalSeconds) : null; return new(actuatorId, actuator.ActuatorType, state, command.Id, command.AcknowledgedAtUtc, command.ExecutionEndsAtUtc, remaining);
     }
@@ -213,7 +221,13 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
 
     public async Task<int> ExpireTimedOutAsync(DateTime nowUtc, CancellationToken ct)
     {
-        var commands = await db.ActuatorCommands.Include(x => x.Events).Where(x => x.AckDeadlineAtUtc <= nowUtc && (x.Status == ActuatorCommandStatus.Sent || (x.Status == ActuatorCommandStatus.Acknowledged && x.CancellationRequestedAtUtc != null))).ToListAsync(ct); foreach (var command in commands) { command.Status = ActuatorCommandStatus.TimedOut; command.TerminalAtUtc = nowUtc; command.ErrorCode = command.CancellationRequestedAtUtc == null ? "ACK_TIMEOUT" : "CANCEL_ACK_TIMEOUT"; command.ErrorMessage = "No authenticated actuator feedback arrived before the deadline."; AddEvent(command, CommandEventKind.Timeout, command.Status, nowUtc, command.ErrorMessage); } await db.SaveChangesAsync(ct); return commands.Count;
+        var commands = await db.ActuatorCommands.Include(x => x.Events).Where(x => x.AckDeadlineAtUtc <= nowUtc && (x.Status == ActuatorCommandStatus.Sent || (x.Status == ActuatorCommandStatus.Acknowledged && x.CancellationRequestedAtUtc != null))).ToListAsync(ct);
+        foreach (var command in commands) { command.Status = ActuatorCommandStatus.TimedOut; command.TerminalAtUtc = nowUtc; command.ErrorCode = command.CancellationRequestedAtUtc == null ? "ACK_TIMEOUT" : "CANCEL_ACK_TIMEOUT"; command.ErrorMessage = "No authenticated actuator feedback arrived before the deadline."; AddEvent(command, CommandEventKind.Timeout, command.Status, nowUtc, command.ErrorMessage); }
+        var completedAutoCommands = await db.ActuatorCommands.Include(x => x.Alert)
+            .Where(x => x.AlertId != null && x.Status == ActuatorCommandStatus.Acknowledged && x.ExecutionEndsAtUtc <= nowUtc && x.Alert != null && x.Alert.Status != AlertStatus.Resolved)
+            .ToListAsync(ct);
+        foreach (var command in completedAutoCommands) { command.Alert!.Status = AlertStatus.Resolved; command.Alert.ResolvedAtUtc = nowUtc; command.Alert.History.Add(new AlertHistoryEvent { EventType = AlertEventType.Resolved, Notes = "Tự động hoàn tất sau khi hành động điều khiển kết thúc." }); }
+        await db.SaveChangesAsync(ct); return commands.Count;
     }
 
     public async Task<int> ProcessDueSchedulesAsync(DateTime nowUtc, CancellationToken ct)
@@ -241,11 +255,25 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
         var now = clock.GetUtcNow().UtcDateTime; var rules = await db.AutoControlRules.Where(x => x.ZoneId == zoneId && x.IsActive && x.ArchivedAtUtc == null).ToListAsync(ct); var fired = 0;
         foreach (var rule in rules)
         {
+            // Auto-control must follow the alert rule toggle shown in the Zone UI.
+            // Legacy AutoControlRule rows can outlive their alert rule, so an
+            // inactive/missing alert rule must prevent any automatic command.
+            var alertRuleEnabled = await db.AlertRules.AnyAsync(x =>
+                x.ZoneId == zoneId &&
+                x.ParameterCode == rule.ParameterCode &&
+                x.ArchivedAtUtc == null &&
+                x.IsActive &&
+                ((rule.Operator == AutoRuleOperator.GreaterThan && x.MaxThreshold == rule.Threshold) ||
+                 (rule.Operator == AutoRuleOperator.GreaterThanOrEqual && x.MaxThreshold == rule.Threshold) ||
+                 (rule.Operator == AutoRuleOperator.LessThan && x.MinThreshold == rule.Threshold) ||
+                 (rule.Operator == AutoRuleOperator.LessThanOrEqual && x.MinThreshold == rule.Threshold)), ct);
+            if (!alertRuleEnabled) continue;
+
             var reading = await db.TelemetryReadings.AsNoTracking().Where(x => x.ZoneId == zoneId && x.ParameterCode == rule.ParameterCode).OrderByDescending(x => x.CapturedAtUtc).FirstOrDefaultAsync(ct); if (reading is null || reading.CapturedAtUtc < now - ConnectivityWindow) { rule.ConditionTrueSinceUtc = null; continue; }
             var violates = rule.Operator switch { AutoRuleOperator.LessThan => reading.Value < rule.Threshold, AutoRuleOperator.LessThanOrEqual => reading.Value <= rule.Threshold, AutoRuleOperator.GreaterThan => reading.Value > rule.Threshold, _ => reading.Value >= rule.Threshold };
             if (!violates) { rule.ConditionTrueSinceUtc = null; continue; } rule.ConditionTrueSinceUtc ??= reading.CapturedAtUtc; if (now - rule.ConditionTrueSinceUtc < TimeSpan.FromMinutes(rule.ConditionDurationMinutes) || rule.LastTriggeredAtUtc?.AddMinutes(rule.CooldownMinutes) > now || await HasActiveManualAsync(zoneId, now, ct)) continue;
-            var actuator = await ActuatorAsync(zoneId, rule.ActuatorId, ct); if (!await AutomatedGuardsPassAsync(actuator, rule.EnableRainDelay, rule.RainThresholdPercent, rule.Action, ct)) continue; var key = $"rule:{rule.Id:N}:{reading.Id:N}"; if (await db.ActuatorCommands.AnyAsync(x => x.TenantId == rule.TenantId && x.IdempotencyKey == key, ct)) continue;
-            var command = BuildCommand(actuator, rule.TenantId, null, CommandTriggerSource.AutoRule, rule.Action, rule.DurationSeconds, key, null, now); command.AutoRuleId = rule.Id; db.ActuatorCommands.Add(command); rule.LastTriggeredAtUtc = now; rule.ConditionTrueSinceUtc = null; await db.SaveChangesAsync(ct); await DispatchAsync(command, ct);
+            var actuator = await ActuatorAsync(zoneId, rule.ActuatorId, ct); var key = $"rule:{rule.Id:N}:{reading.Id:N}"; if (await db.ActuatorCommands.AnyAsync(x => x.TenantId == rule.TenantId && x.IdempotencyKey == key, ct)) continue;
+            var command = BuildCommand(actuator, rule.TenantId, null, CommandTriggerSource.AutoRule, rule.Action, rule.DurationSeconds, key, null, now); command.AutoRuleId = rule.Id; command.AlertId = await db.Alerts.Where(x => x.ZoneId == zoneId && x.DeviceId == actuator.DeviceId && x.ParameterCode == rule.ParameterCode && x.Status != AlertStatus.Resolved).OrderByDescending(x => x.CreatedAtUtc).Select(x => (Guid?)x.Id).FirstOrDefaultAsync(ct); db.ActuatorCommands.Add(command); rule.LastTriggeredAtUtc = now; rule.ConditionTrueSinceUtc = null; await db.SaveChangesAsync(ct); await DispatchAsync(command, ct);
 
             // Auto-control trước đây chỉ tạo ActuatorCommand nên relay chạy
             // nhưng Owner không nhận được notification. Ghi nhận đúng sự kiện
@@ -257,10 +285,13 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
                 .Select(u => u.Id).ToListAsync(ct);
             foreach (var recipientId in recipients)
             {
+                var succeeded = command.Status is ActuatorCommandStatus.Sent or ActuatorCommandStatus.Acknowledged;
                 await notifications.CreateNotificationAsync(new(
                     recipientId, rule.TenantId,
-                    $"Thiết bị tự động đã kích hoạt tại {zone.Name}",
-                    $"Đã phát lệnh {rule.Action} cho {actuator.ActuatorType}, thời gian {rule.DurationSeconds} giây do điều kiện cảnh báo vượt ngưỡng.",
+                    succeeded ? $"Thiết bị tự động đã kích hoạt tại {zone.Name}" : $"Thiết bị tự động không phản hồi tại {zone.Name}",
+                    succeeded
+                        ? $"Đã phát lệnh {rule.Action} cho {actuator.ActuatorType}, thời gian {rule.DurationSeconds} giây do điều kiện cảnh báo vượt ngưỡng."
+                        : $"Không thể hoàn tất lệnh {rule.Action} cho {actuator.ActuatorType}. Mã lỗi: {command.ErrorCode ?? "UNKNOWN"}.",
                     NotificationType.Alert, AlertSeverity.Warning, "/owner/alerts", command.Id.ToString(), SuppressIfUnread: true), ct);
             }
             fired++;
@@ -297,10 +328,9 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
         if (device.Status is DeviceStatus.Offline or DeviceStatus.MaintenanceRequired or DeviceStatus.Decommissioned) 
             throw new ResourceConflictException("Thiết bị hiện không sẵn sàng để nhận lệnh điều khiển.");
 
-        var connection = await db.DeviceConnectionTests.AsNoTracking().AnyAsync(x => x.DeviceId == deviceId && x.Succeeded, ct);
         var telemetry = await db.TelemetryReadings.AsNoTracking().AnyAsync(x => (x.DeviceId == deviceId || (device.ZoneId != null && x.ZoneId == device.ZoneId)), ct);
-        if (!connection || !telemetry)
-            throw new ResourceConflictException("Kết nối hoặc dữ liệu telemetry của thiết bị chưa sẵn sàng; hệ thống từ chối điều khiển.");
+        if (!telemetry)
+            throw new ResourceConflictException("Thiết bị chưa có dữ liệu telemetry; hệ thống chưa thể điều khiển.");
     }
 
     private async Task EnsureRainAsync(DeviceActuator actuator, bool enabled, decimal threshold, ActuatorCommandAction action, CancellationToken ct)
@@ -308,7 +338,7 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
 
     private async Task<List<ActuatorCommand>> ActiveCommandsAsync(DeviceActuator target, DateTime now, CancellationToken ct)
     { var commands = await db.ActuatorCommands.Include(x => x.Events).Include(x => x.Actuator).Where(x => x.ZoneId == target.Device.ZoneId && x.Action == ActuatorCommandAction.TurnOn && (x.Status == ActuatorCommandStatus.Pending || x.Status == ActuatorCommandStatus.Sent || (x.Status == ActuatorCommandStatus.Acknowledged && x.ExecutionEndsAtUtc > now))).ToListAsync(ct); return IsPump(target) ? commands.Where(x => IsPump(x.Actuator)).ToList() : commands.Where(x => x.ActuatorId == target.Id).ToList(); }
-    private Task<bool> HasActiveManualAsync(Guid zoneId, DateTime now, CancellationToken ct) => db.ActuatorCommands.AnyAsync(x => x.ZoneId == zoneId && x.TriggerSource == CommandTriggerSource.Manual && (x.Status == ActuatorCommandStatus.Pending || x.Status == ActuatorCommandStatus.Sent || (x.Status == ActuatorCommandStatus.Acknowledged && x.ExecutionEndsAtUtc > now)), ct);
+    private Task<bool> HasActiveManualAsync(Guid zoneId, DateTime now, CancellationToken ct) => db.ActuatorCommands.AnyAsync(x => x.ZoneId == zoneId && x.TriggerSource == CommandTriggerSource.Manual && ((x.Status == ActuatorCommandStatus.Pending || x.Status == ActuatorCommandStatus.Sent) && x.AckDeadlineAtUtc.HasValue && x.AckDeadlineAtUtc > now || x.Status == ActuatorCommandStatus.Acknowledged && x.ExecutionEndsAtUtc > now), ct);
 
     private ActuatorCommand BuildCommand(DeviceActuator actuator, Guid tenantId, Guid? userId, CommandTriggerSource source, ActuatorCommandAction action, int duration, string key, string? notes, DateTime now)
     { var command = new ActuatorCommand { TenantId = tenantId, FarmId = actuator.Device.FarmId, ZoneId = actuator.Device.ZoneId!.Value, ActuatorId = actuator.Id, DeviceId = actuator.DeviceId, GatewayId = actuator.Device.GatewayId, TriggeredByUserId = userId, TriggerSource = source, Action = action, DurationSeconds = duration, IdempotencyKey = key, Notes = Optional(notes, 1000), QueuedAtUtc = now }; AddEvent(command, CommandEventKind.Created, command.Status, now, $"Created from {source}."); return command; }

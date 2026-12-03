@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Tenant } from '../../types';
 import { tenantService } from '../../services';
 import { StatusBadge, Button, Input, Modal } from '../../components/ui/BaseUI';
-import { Building2, Plus, Search, MapPin, Mail, Phone, ExternalLink } from 'lucide-react';
+import { Building2, Plus, Search, MapPin, Mail, ExternalLink } from 'lucide-react';
 
 export const TenantsPage: React.FC = () => {
   const [tenants, setTenants] = useState<Tenant[]>([]);
@@ -54,9 +54,8 @@ export const TenantsPage: React.FC = () => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-            <Building2 className="text-[#119653]" size={22} /> Quản lý Tổ chức Người thuê (SaaS Tenants)
+            <Building2 className="text-[#119653]" size={22} /> Quản lý người thuê
           </h1>
-          <p className="text-xs text-slate-600 mt-1">Danh sách các Hợp tác xã, Doanh nghiệp Nông nghiệp đăng ký sử dụng nền tảng SmartFarm.</p>
         </div>
         <Button onClick={() => setIsModalOpen(true)}>
           <Plus size={16} className="mr-1.5" /> Đăng ký Tenant Mới
@@ -108,9 +107,8 @@ export const TenantsPage: React.FC = () => {
                     <MapPin size={14} className="text-[#119653] shrink-0" />
                     <span className="truncate">{t.address || 'Chưa cập nhật địa chỉ'}</span>
                   </div>
-                  <div className="flex items-center gap-4 text-slate-600">
-                    <span className="flex items-center gap-1.5"><Mail size={13} /> {t.email || 'contact@smartfarm.vn'}</span>
-                    <span className="flex items-center gap-1.5"><Phone size={13} /> {t.phone || 'Chưa cập nhật'}</span>
+                  <div className="flex items-center gap-1.5 text-slate-600">
+                    <Mail size={13} /> <span>{t.email || 'Chưa cập nhật email'}</span>
                   </div>
                 </div>
 

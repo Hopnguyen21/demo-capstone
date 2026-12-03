@@ -87,7 +87,9 @@ export const GatewayEnrollmentPage: React.FC = () => {
         ])] as string[];
         Promise.all(farmIds.map(farmId => deviceService.getGateways(farmId).catch(() => [])))
           .then(async groups => {
-            const gateways = groups.flat().map((gateway: any) => ({
+            const uniqueGateways = new Map(groups.flat().map((gateway: any) =>
+              [gateway.gatewayId || gateway.id, gateway] as const));
+            const gateways = Array.from(uniqueGateways.values()).map((gateway: any) => ({
               ...gateway,
               // Chỉ dùng quan hệ Farm do API Gateway trả về, không suy ra từ Deployment Request.
               farmName: gateway.farmName || gateway.farm?.name || '',
@@ -108,31 +110,40 @@ export const GatewayEnrollmentPage: React.FC = () => {
               const enrollment = await deviceService
                 .getGatewayEnrollment(preparation.hardwareItemId)
                 .catch(() => null);
-              // Sau khi activation, runtime gateway là nguồn dữ liệu chính;
-              // không đưa lại session chuẩn bị vào bảng lần thứ hai.
-              if (String(enrollment?.status || "").toLowerCase() === "activated" || enrollment?.gatewayId) return null;
               const item = (Array.isArray(stock) ? stock : []).find(
                 (candidate: any) => candidate.id === preparation.hardwareItemId,
               );
+              if (!item) return null;
+              const alreadyActivated = String(enrollment?.status || "").toLowerCase() === "activated" || Boolean(enrollment?.gatewayId);
+              const runtime = enrollment?.gatewayId
+                ? uniqueGateways.get(enrollment.gatewayId) ??
+                  await deviceService.getGatewayById(enrollment.gatewayId).catch(() => null)
+                : null;
+              if (runtime && String(runtime.status).toLowerCase() === "decommissioned") return null;
               return {
                   ...preparation,
+                  ...runtime,
                   id: preparation.hardwareItemId,
-                  gatewayId: undefined,
+                  gatewayId: enrollment?.gatewayId,
                   hardwareItemId: preparation.hardwareItemId,
                   gatewaySerial: item?.serialNumber || item?.code || "Gateway",
                   serialNumber: item?.serialNumber,
                   macAddress: item?.macAddress,
-                  firmwareVersion: preparation.boardProfile || "Đã chuẩn bị",
-                  isReady: true,
-                  farmName: "",
+                  firmwareVersion: runtime?.firmwareVersion,
+                  otaJob: runtime
+                    ? await deviceService.getLatestGatewayFirmwareJob(enrollment.gatewayId).catch(() => null)
+                    : null,
+                  isReady: !alreadyActivated,
+                  enrollmentOnly: alreadyActivated && !runtime,
+                  farmName: runtime?.farmName || "",
               };
             }))).filter(Boolean);
             const activeHardwareIds = new Set(
-              withJobs.flatMap((gateway: any) => [gateway.hardwareItemId, gateway.macAddress, gateway.gatewaySerial, gateway.serialNumber]).filter(Boolean),
+              withJobs.flatMap((gateway: any) => [gateway.gatewayId || gateway.id, gateway.hardwareItemId, gateway.macAddress, gateway.gatewaySerial, gateway.serialNumber]).filter(Boolean),
             );
             setActiveGateways([
               ...withJobs,
-              ...readyGateways.filter((gateway: any) => !activeHardwareIds.has(gateway.hardwareItemId) && !activeHardwareIds.has(gateway.macAddress) && !activeHardwareIds.has(gateway.gatewaySerial)),
+              ...readyGateways.filter((gateway: any) => !activeHardwareIds.has(gateway.gatewayId) && !activeHardwareIds.has(gateway.hardwareItemId) && !activeHardwareIds.has(gateway.macAddress) && !activeHardwareIds.has(gateway.gatewaySerial)),
             ]);
           });
         const approvedBootstrap = (
@@ -350,7 +361,7 @@ export const GatewayEnrollmentPage: React.FC = () => {
       </div>
       <div className="rounded-3xl border border-indigo-100 bg-white p-6 shadow-sm">
         <div className="flex items-center justify-between gap-3"><span className="text-sm font-semibold text-slate-700">Danh sách Gateway</span><select value={gatewayFilter} onChange={(event) => setGatewayFilter(event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"><option value="ALL">Tất cả trạng thái</option><option value="ACTIVE">Đang hoạt động</option><option value="READY">Chưa kích hoạt</option></select></div>
-        {activeGateways.length === 0 ? <p className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">Chưa có Gateway trong danh sách.</p> : <div className="mt-3 overflow-x-auto rounded-xl border border-slate-200"><table className="w-full min-w-[760px] text-left text-xs"><thead className="bg-slate-50 text-slate-500"><tr><th className="p-3">Gateway</th><th className="p-3">Trang trại</th><th className="p-3">Vị trí</th><th className="p-3">Phiên bản đang chạy</th><th className="p-3">Trạng thái</th><th className="p-3 text-right">Thao tác</th></tr></thead><tbody className="divide-y divide-slate-100">{activeGateways.filter((gateway: any) => gatewayFilter === 'ALL' || (gatewayFilter === 'ACTIVE' && !gateway.isReady) || (gatewayFilter === 'READY' && gateway.isReady)).map((gateway: any) => { const id = gateway.gatewayId || gateway.id; const failed = ['Failed', 'RolledBack', 'TimedOut'].includes(String(gateway.otaJob?.status)); const hasUpdate = Boolean(latestRuntimeRelease && isNewerVersion(latestRuntimeRelease.version, gateway.firmwareVersion)); return <tr key={id} className="hover:bg-slate-50"><td className="p-3"><strong className="block text-slate-900">{gateway.gatewaySerial || gateway.serialNumber || 'Gateway'}</strong><span className="text-slate-400">{gateway.macAddress || gateway.hardwareItemId || id}</span></td><td className="p-3 text-slate-700">{gateway.isReady ? '—' : (gateway.farmName || 'Chưa xác định')}</td><td className="p-3 text-slate-700">{gateway.isReady ? 'Chưa gán' : (gateway.installationLocation || 'Chưa khai báo')}</td><td className="p-3 font-semibold text-slate-700">{gateway.isReady ? '—' : `Runtime v${gateway.firmwareVersion || 'Chưa xác định'}`}</td><td className="p-3"><span className={`font-semibold ${gateway.isReady ? 'text-amber-700' : 'text-emerald-700'}`}>{gateway.isReady ? 'Sẵn sàng kích hoạt' : 'Đang hoạt động'}</span></td><td className="p-3 text-right">{gateway.isReady ? <Button size="sm" className="bg-emerald-600 text-white" onClick={() => { setForm((previous) => ({ ...previous, hardwareItemId: gateway.hardwareItemId || '' })); setSelectedHardwareId?.(''); }}>Kích hoạt</Button> : failed ? <Button size="sm" className="bg-amber-600 text-white" onClick={() => { setGatewayId(id); setActivated(gateway); setOtaJob(gateway.otaJob); setShowOta(true); }}><RefreshCw size={14} /> Thử lại</Button> : <Button size="sm" className={hasUpdate ? "bg-indigo-600 text-white" : "border border-indigo-200 bg-white text-indigo-700"} onClick={() => { setGatewayId(id); setActivated(gateway); setOtaJob(gateway.otaJob); setShowOta(true); }}><Rocket size={14} /> {hasUpdate ? "Chuyển OTA" : "OTA bản khác"}</Button>}</td></tr>; })}</tbody></table></div>}
+        {activeGateways.length === 0 ? <p className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">Chưa có Gateway trong danh sách.</p> : <div className="mt-3 overflow-x-auto rounded-xl border border-slate-200"><table className="w-full min-w-[760px] text-left text-xs"><thead className="bg-slate-50 text-slate-500"><tr><th className="p-3">Gateway</th><th className="p-3">Trang trại</th><th className="p-3">Vị trí</th><th className="p-3">Phiên bản đang chạy</th><th className="p-3">Trạng thái</th><th className="p-3 text-right">Thao tác</th></tr></thead><tbody className="divide-y divide-slate-100">{activeGateways.filter((gateway: any) => gatewayFilter === 'ALL' || (gatewayFilter === 'ACTIVE' && !gateway.isReady) || (gatewayFilter === 'READY' && gateway.isReady)).map((gateway: any) => { const id = gateway.gatewayId || gateway.id; const failed = ['Failed', 'RolledBack', 'TimedOut'].includes(String(gateway.otaJob?.status)); const hasUpdate = Boolean(latestRuntimeRelease && isNewerVersion(latestRuntimeRelease.version, gateway.firmwareVersion)); return <tr key={id} className="hover:bg-slate-50"><td className="p-3"><strong className="block text-slate-900">{gateway.gatewaySerial || gateway.serialNumber || 'Gateway'}</strong><span className="text-slate-400">{gateway.macAddress || gateway.hardwareItemId || id}</span></td><td className="p-3 text-slate-700">{(gateway.isReady || gateway.enrollmentOnly || !gateway.deploymentRequestId) ? '—' : (gateway.farmName || 'Chưa xác định')}</td><td className="p-3 text-slate-700">{(gateway.isReady || gateway.enrollmentOnly || !gateway.deploymentRequestId) ? 'Chưa gán' : (gateway.installationLocation || 'Chưa khai báo')}</td><td className="p-3 font-semibold text-slate-700">{gateway.isReady ? '—' : `Runtime v${gateway.firmwareVersion || 'Chưa xác định'}`}</td><td className="p-3"><span className={`font-semibold ${gateway.isReady ? 'text-amber-700' : 'text-emerald-700'}`}>{gateway.isReady ? 'Sẵn sàng kích hoạt' : 'Đã kích hoạt'}</span></td><td className="p-3 text-right">{gateway.enrollmentOnly ? <span>—</span> : gateway.isReady ? <Button size="sm" className="bg-emerald-600 text-white" onClick={() => { setForm((previous) => ({ ...previous, hardwareItemId: gateway.hardwareItemId || '' })); setSelectedHardwareId?.(''); }}>Kích hoạt</Button> : failed ? <Button size="sm" className="bg-amber-600 text-white" onClick={() => { setGatewayId(id); setActivated(gateway); setOtaJob(gateway.otaJob); setShowOta(true); }}><RefreshCw size={14} /> Thử lại</Button> : <Button size="sm" className={hasUpdate ? "bg-indigo-600 text-white" : "border border-indigo-200 bg-white text-indigo-700"} onClick={() => { setGatewayId(id); setActivated(gateway); setOtaJob(gateway.otaJob); setShowOta(true); }}><Rocket size={14} /> {hasUpdate ? "Chuyển OTA" : "OTA bản khác"}</Button>}</td></tr>; })}</tbody></table></div>}
       </div>
       {error && (
         <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">

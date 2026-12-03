@@ -64,6 +64,8 @@ public sealed class ActuatorCommand : AuditableEntity
     public ControlSchedule? Schedule { get; set; }
     public Guid? AutoRuleId { get; set; }
     public AutoControlRule? AutoRule { get; set; }
+    public Guid? AlertId { get; set; }
+    public Alert? Alert { get; set; }
     public Guid? RecommendationId { get; set; }
     public AiRecommendation? Recommendation { get; set; }
     public string IdempotencyKey { get; set; } = string.Empty;

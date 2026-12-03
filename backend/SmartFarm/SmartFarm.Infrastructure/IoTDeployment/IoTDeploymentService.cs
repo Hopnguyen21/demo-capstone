@@ -334,13 +334,13 @@ public sealed partial class IoTDeploymentService(SmartFarmDbContext db, IConfigu
         // được phép làm Gateway xuất hiện như đã lắp tại Zone.
         var deploymentGateway = await db.Gateways
             .Include(x => x.DeploymentRequest)
-            .ThenInclude(x => x.Zone)
+            .ThenInclude(x => x!.Zone)
             .ThenInclude(x => x.Field)
             .ThenInclude(x => x.Farm)
             .SingleOrDefaultAsync(x => x.DeploymentRequestId == r.Id, ct);
         if (deploymentGateway is not null)
         {
-            var zone = deploymentGateway.DeploymentRequest.Zone;
+            var zone = r.Zone;
             var farm = zone.Field.Farm;
             deploymentGateway.InstallationLocation = $"{farm.Name} · {zone.Field.Name} · Zone {zone.Name}";
             deploymentGateway.Status = GatewayStatus.Online;
@@ -375,7 +375,26 @@ public sealed partial class IoTDeploymentService(SmartFarmDbContext db, IConfigu
         await EnsureTechnicianAsync(technicianId, ct); var r = await TechnicianRequestAsync(technicianId, requestId, ct); if (r.Status is DeploymentRequestStatus.Completed or DeploymentRequestStatus.MaintenanceRequired) throw new ResourceConflictException("Deployment is already terminal."); var code = Required(command.FailureCode, "failureCode", 100); var description = Required(command.Description, "description", 2000); if (command.DeviceId.HasValue && !await db.Devices.AnyAsync(x => x.Id == command.DeviceId && x.DeploymentRequestId == requestId, ct)) throw new ResourceNotFoundException("Device was not found in this Deployment Request."); await using var tx = await db.Database.BeginTransactionAsync(ct); r.FailureCode = code; r.FailureDescription = description; Transition(r, technicianId, "DeploymentFailed", DeploymentRequestStatus.MaintenanceRequired, description); var affected = await db.Devices.Where(x => x.DeploymentRequestId == requestId && (!command.DeviceId.HasValue || x.Id == command.DeviceId)).ToListAsync(ct); foreach (var d in affected) d.Status = DeviceStatus.MaintenanceRequired; var service = new ServiceRequest { TenantId = r.TenantId, FarmId = r.FarmId, ZoneId = r.ZoneId, DeploymentRequestId = r.Id, DeviceId = command.DeviceId, Source = "DeploymentFailure", FailureCode = code, Description = description }; db.ServiceRequests.Add(service); await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); return new(service.Id, r.Id, service.Status);
     }
 
-    public async Task<IReadOnlyList<GatewayView>> ListGatewaysAsync(Guid userId, Guid? tenantId, Guid farmId, CancellationToken ct) { await EnsureFarmReadAsync(userId, tenantId, farmId, ct); return (await db.Gateways.AsNoTracking().Include(x => x.Farm).Include(x => x.Devices).Where(x => x.FarmId == farmId).ToListAsync(ct)).Select(x => x.ToView()).ToList(); }
+    public async Task<IReadOnlyList<GatewayView>> ListGatewaysAsync(Guid userId, Guid? tenantId, Guid farmId, CancellationToken ct)
+    {
+        await EnsureFarmReadAsync(userId, tenantId, farmId, ct);
+        var user = await UserAsync(userId, ct);
+        if (user.Role == UserRole.PlatformTechnician && !(await TechnicianFarmScope.LoadAsync(db, userId, ct)).Contains(farmId))
+            throw new ResourceNotFoundException("Farm was not found for this Technician.");
+        var readyMacs = ReadyGatewayMacs(userId);
+        return (await db.Gateways.AsNoTracking().Include(x => x.Farm).Include(x => x.Devices)
+            .Where(x => x.DeploymentRequestId != null ? x.FarmId == farmId :
+                user.Role == UserRole.PlatformTechnician && readyMacs.Contains(x.MacAddress.ToUpper()))
+            .ToListAsync(ct)).Select(x => x.ToView()).ToList();
+    }
+
+    private IQueryable<string> ReadyGatewayMacs(Guid technicianId) =>
+        from item in db.PlatformHardwareItems
+        join preparation in db.HardwarePreparationSessions on item.Id equals preparation.HardwareItemId
+        where item.AssignedTechnicianId == technicianId && item.Status == "InTechnicianStock" &&
+              item.QuantityInStock > 0 && item.MacAddress != null &&
+              preparation.TechnicianUserId == technicianId && preparation.Status == HardwarePreparationStatus.ReadyForDeployment
+        select item.MacAddress!.ToUpper();
     public async Task<GatewayView> ProvisionGatewayAsync(Guid technicianId, ProvisionGatewayCommand command, CancellationToken ct)
     {
         await EnsureTechnicianAsync(technicianId, ct);
@@ -403,10 +422,11 @@ public sealed partial class IoTDeploymentService(SmartFarmDbContext db, IConfigu
         if (await db.Gateways.AnyAsync(x => x.MqttClientId == gateway.MqttClientId, ct)) throw new ResourceConflictException("Gateway MQTT client ID is already registered.");
         db.Gateways.Add(gateway); AddDecision(r, technicianId, "GatewayProvisioned", r.Status, r.Status, gateway.GatewaySerial); await db.SaveChangesAsync(ct); return gateway.ToView();
     }
-    public async Task<GatewayView> GetGatewayAsync(Guid userId, Guid? tenantId, Guid gatewayId, CancellationToken ct) { var g = await db.Gateways.AsNoTracking().Include(x => x.Devices).Include(x => x.Farm).SingleOrDefaultAsync(x => x.Id == gatewayId, ct) ?? throw new ResourceNotFoundException("Gateway was not found."); await EnsureHardwareReadAsync(userId, tenantId, g.Farm.TenantId, g.DeploymentRequestId, ct); return g.ToView(); }
+    public async Task<GatewayView> GetGatewayAsync(Guid userId, Guid? tenantId, Guid gatewayId, CancellationToken ct) { var g = await db.Gateways.AsNoTracking().Include(x => x.Devices).Include(x => x.Farm).SingleOrDefaultAsync(x => x.Id == gatewayId, ct) ?? throw new ResourceNotFoundException("Gateway was not found."); await EnsureHardwareReadAsync(userId, tenantId, g.Farm.TenantId, g.DeploymentRequestId ?? Guid.Empty, ct); return g.ToView(); }
     public async Task<GatewayFirmwareConfigView> GetFirmwareConfigAsync(Guid technicianId, Guid gatewayId, CancellationToken ct)
     {
         var gateway = await GatewayForConfigurationAsync(technicianId, gatewayId, ct);
+        var deployment = gateway.DeploymentRequest ?? throw new ResourceConflictException("Gateway has no deployment assignment.");
         // Query by the FK explicitly. This must not depend on the navigation
         // collection being populated by a previous tracked Gateway instance.
         // Provisioned-but-not-yet-GIS-assigned nodes still belong here.
@@ -448,12 +468,12 @@ public sealed partial class IoTDeploymentService(SmartFarmDbContext db, IConfigu
             var loraAddress = x.LoRaAddress ?? (resolvedId != Guid.Empty && preparationAddresses.TryGetValue(resolvedId, out var preparedAddress) ? preparedAddress : 0);
             if (resolvedId == Guid.Empty || loraAddress <= 0)
                 throw new ResourceConflictException($"Node {x.HardwareAddress} has no verified LoRa address from Hardware Preparation.");
-            return new FirmwareNodeConfigView(x.Id, x.HardwareAddress, x.ZoneId ?? gateway.DeploymentRequest.ZoneId, loraAddress, x.DeviceType);
+            return new FirmwareNodeConfigView(x.Id, x.HardwareAddress, x.ZoneId ?? deployment.ZoneId, loraAddress, x.DeviceType);
         }).ToList();
         var baseTopic = $"smartfarm/gateways/{gateway.Id}";
         var mqttHost = configuration["Mqtt:Host"] ?? throw new InvalidOperationException("Mqtt:Host is not configured.");
         var mqttPort = configuration.GetValue<int?>("Mqtt:Port") ?? 1883;
-        return new GatewayFirmwareConfigView(gateway.Id, gateway.FarmId, gateway.DeploymentRequest.ZoneId, gateway.DeploymentRequestId, gateway.GatewaySerial, gateway.MqttClientId, gateway.ClientCertificateFingerprint, mqttHost, mqttPort, $"{baseTopic}/telemetry", $"{baseTopic}/commands", $"{baseTopic}/actuator-feedback", nodes, gateway.ConfigVersion, gateway.TelemetryIntervalSec, gateway.SamplesPerInterval, gateway.PollingIntervalSeconds, gateway.HeartbeatIntervalSeconds, gateway.ResponseTimeoutMs, gateway.RetryCount, new MqttIdentityView(mqttHost, mqttPort, gateway.MqttClientId, gateway.ClientCertificateFingerprint));
+        return new GatewayFirmwareConfigView(gateway.Id, gateway.FarmId, deployment.ZoneId, deployment.Id, gateway.GatewaySerial, gateway.MqttClientId, gateway.ClientCertificateFingerprint, mqttHost, mqttPort, $"{baseTopic}/telemetry", $"{baseTopic}/commands", $"{baseTopic}/actuator-feedback", nodes, gateway.ConfigVersion, gateway.TelemetryIntervalSec, gateway.SamplesPerInterval, gateway.PollingIntervalSeconds, gateway.HeartbeatIntervalSeconds, gateway.ResponseTimeoutMs, gateway.RetryCount, new MqttIdentityView(mqttHost, mqttPort, gateway.MqttClientId, gateway.ClientCertificateFingerprint));
     }
     public async Task<GatewayView> ConfigureGatewayAsync(Guid technicianId, Guid gatewayId, GatewayConfigurationCommand command, CancellationToken ct)
     {
@@ -522,7 +542,7 @@ public sealed partial class IoTDeploymentService(SmartFarmDbContext db, IConfigu
     {
         var gateway = await db.Gateways.AsNoTracking().Include(x => x.Farm).SingleOrDefaultAsync(x => x.Id == gatewayId, ct)
             ?? throw new ResourceNotFoundException("Gateway was not found.");
-        await EnsureHardwareReadAsync(userId, null, gateway.Farm.TenantId, gateway.DeploymentRequestId, ct);
+        await EnsureHardwareReadAsync(userId, null, gateway.Farm.TenantId, gateway.DeploymentRequestId ?? Guid.Empty, ct);
         var job = await db.FirmwareJobs.AsNoTracking().Where(x => x.GatewayId == gatewayId)
             .OrderByDescending(x => x.ScheduledAtUtc).FirstOrDefaultAsync(ct);
         return job is null ? null : JobView(job);
@@ -691,7 +711,15 @@ public sealed partial class IoTDeploymentService(SmartFarmDbContext db, IConfigu
         else
             EnsureStatus(r, DeploymentRequestStatus.Installing);
         // Gateway đặt ở trang trại (nhà kho / cột anten) phục vụ mọi Zone: dùng được Gateway ĐÃ CÓ của trang trại, không bắt cấp phát lại mỗi yêu cầu.
-        var g = await db.Gateways.SingleOrDefaultAsync(x => x.Id == command.GatewayId && x.FarmId == r.FarmId, ct) ?? throw new ResourceNotFoundException("Gateway was not found in this Farm.");
+        var readyMacs = ReadyGatewayMacs(technicianId);
+        var g = await db.Gateways.SingleOrDefaultAsync(x => x.Id == command.GatewayId &&
+            (x.DeploymentRequestId != null ? x.FarmId == r.FarmId : readyMacs.Contains(x.MacAddress.ToUpper())), ct)
+            ?? throw new ResourceNotFoundException("Gateway was not found in this Farm or in the Technician's ready stock.");
+        if (g.DeploymentRequestId is null)
+        {
+            g.DeploymentRequestId = r.Id;
+            g.FarmId = r.FarmId;
+        }
         if (command.FarmId != r.FarmId) throw new RequestValidationException("farmId", "Farm does not match the Deployment Request.");
         var addresses = command.Nodes.Select(x => x.HardwareAddress.Trim().ToUpperInvariant()).ToList();
         var requestedHardwareIds = command.Nodes.Where(x => x.HardwareItemId.HasValue).Select(x => x.HardwareItemId!.Value).Distinct().ToList();
@@ -1201,13 +1229,33 @@ public sealed partial class IoTDeploymentService(SmartFarmDbContext db, IConfigu
         // Load the small gateway set first, then compare normalized values in memory.
         var gateway = (await db.Gateways.Include(x => x.DeploymentRequest).ToListAsync(ct))
             .SingleOrDefault(x => NormalizeMac(x.MacAddress) == normalized);
-        if (gateway is null) return null;
+        if (gateway?.DeploymentRequest is not { } deployment) return null;
         var nodes = await db.Devices.AsNoTracking().Where(x => x.GatewayId == gateway.Id && x.Status != DeviceStatus.Decommissioned).OrderBy(x => x.CreatedAtUtc).ToListAsync(ct);
-        var nodeConfig = nodes.Select((x, index) => new FirmwareNodeConfigView(x.Id, x.HardwareAddress, x.ZoneId ?? gateway.DeploymentRequest.ZoneId, index + 1, x.DeviceType)).ToList();
+        var hardwareItemIds = nodes.Where(x => x.HardwareItemId.HasValue).Select(x => x.HardwareItemId!.Value).ToList();
+        var hardwareItemsByCode = await db.PlatformHardwareItems.AsNoTracking()
+            .Where(x => nodes.Select(n => n.HardwareAddress).Contains(x.Code))
+            .ToDictionaryAsync(x => x.Code, x => x.Id, StringComparer.OrdinalIgnoreCase, ct);
+        var resolvedHardwareItemIds = hardwareItemIds
+            .Concat(nodes.Select(x => hardwareItemsByCode.TryGetValue(x.HardwareAddress, out var id) ? id : Guid.Empty))
+            .Where(x => x != Guid.Empty)
+            .Distinct()
+            .ToList();
+        var preparationAddresses = await db.HardwarePreparationSessions.AsNoTracking()
+            .Where(x => resolvedHardwareItemIds.Contains(x.HardwareItemId) && x.LoRaAddress.HasValue && x.Status != HardwarePreparationStatus.Faulty && x.Status != HardwarePreparationStatus.Maintenance)
+            .GroupBy(x => x.HardwareItemId)
+            .ToDictionaryAsync(x => x.Key, x => x.OrderByDescending(s => s.UpdatedAtUtc).Select(s => s.LoRaAddress!.Value).First(), ct);
+        var nodeConfig = nodes.Select(x =>
+        {
+            var resolvedId = x.HardwareItemId ?? (hardwareItemsByCode.TryGetValue(x.HardwareAddress, out var codeId) ? codeId : Guid.Empty);
+            var loraAddress = x.LoRaAddress ?? (resolvedId != Guid.Empty && preparationAddresses.TryGetValue(resolvedId, out var preparedAddress) ? preparedAddress : 0);
+            if (loraAddress <= 0)
+                throw new ResourceConflictException($"Node {x.HardwareAddress} has no verified LoRa address from Hardware Preparation.");
+            return new FirmwareNodeConfigView(x.Id, x.HardwareAddress, x.ZoneId ?? deployment.ZoneId, loraAddress, x.DeviceType);
+        }).ToList();
         var baseTopic = $"smartfarm/gateways/{gateway.Id}";
         var mqttHost = configuration["Mqtt:Host"] ?? throw new InvalidOperationException("Mqtt:Host is not configured.");
         var mqttPort = configuration.GetValue<int?>("Mqtt:Port") ?? 1883;
-        return new GatewayFirmwareConfigView(gateway.Id, gateway.FarmId, gateway.DeploymentRequest.ZoneId, gateway.DeploymentRequestId, gateway.GatewaySerial, gateway.MqttClientId, gateway.ClientCertificateFingerprint, mqttHost, mqttPort, $"{baseTopic}/telemetry", $"{baseTopic}/commands", $"{baseTopic}/actuator-feedback", nodeConfig, gateway.ConfigVersion, gateway.TelemetryIntervalSec, gateway.SamplesPerInterval, gateway.PollingIntervalSeconds, gateway.HeartbeatIntervalSeconds, gateway.ResponseTimeoutMs, gateway.RetryCount, new MqttIdentityView(mqttHost, mqttPort, gateway.MqttClientId, gateway.ClientCertificateFingerprint));
+        return new GatewayFirmwareConfigView(gateway.Id, gateway.FarmId, deployment.ZoneId, deployment.Id, gateway.GatewaySerial, gateway.MqttClientId, gateway.ClientCertificateFingerprint, mqttHost, mqttPort, $"{baseTopic}/telemetry", $"{baseTopic}/commands", $"{baseTopic}/actuator-feedback", nodeConfig, gateway.ConfigVersion, gateway.TelemetryIntervalSec, gateway.SamplesPerInterval, gateway.PollingIntervalSeconds, gateway.HeartbeatIntervalSeconds, gateway.ResponseTimeoutMs, gateway.RetryCount, new MqttIdentityView(mqttHost, mqttPort, gateway.MqttClientId, gateway.ClientCertificateFingerprint));
     }
 
     public async Task RecordGatewayOtaResultAsync(GatewayOtaResultCommand command, CancellationToken ct)
@@ -1266,7 +1314,7 @@ public sealed partial class IoTDeploymentService(SmartFarmDbContext db, IConfigu
     {
         var gateway = await db.Gateways.Include(x => x.Devices).Include(x => x.DeploymentRequest).SingleOrDefaultAsync(x => x.Id == id, ct)
             ?? throw new ResourceNotFoundException("Gateway was not found for this Technician.");
-        var assignedToDeployment = gateway.DeploymentRequest.TechnicianUserId == tech;
+        var assignedToDeployment = gateway.DeploymentRequest?.TechnicianUserId == tech;
         var assignedToService = await db.ServiceRequests.AnyAsync(x => x.DeploymentRequestId == gateway.DeploymentRequestId && x.AssignedTechnicianId == tech, ct);
         // Gateway của trang trại do đợt lắp đặt trước kích hoạt: KTV đang có yêu cầu xử lý ở chính trang trại đó cũng được dùng/cấu hình.
         var inFarmScope = !assignedToDeployment && !assignedToService && (await TechnicianFarmScope.LoadAsync(db, tech, ct)).Contains(gateway.FarmId);

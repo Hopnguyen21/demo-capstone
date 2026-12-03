@@ -18,9 +18,9 @@ public sealed record TelemetryHistoryView(Guid ZoneId, EnvironmentalParameterCod
 public sealed record MetricStatsView(EnvironmentalParameterCode ParameterCode, decimal Average, decimal Minimum, decimal Maximum, string Trend);
 public sealed record TelemetryStatsView(Guid ZoneId, int Days, IReadOnlyList<MetricStatsView> Metrics, int AlertsCount);
 
-public sealed record CreateAlertRuleCommand(EnvironmentalParameterCode ParameterCode, decimal MinThreshold, decimal MaxThreshold, AlertSeverity Severity, int CooldownMinutes);
-public sealed record UpdateAlertRuleCommand(decimal MinThreshold, decimal MaxThreshold, AlertSeverity Severity, int CooldownMinutes, bool IsActive);
-public sealed record AlertRuleView(Guid RuleId, Guid ZoneId, Guid GrowthStageId, EnvironmentalParameterCode ParameterCode, decimal MinThreshold, decimal MaxThreshold, AlertSeverity Severity, int CooldownMinutes, bool IsActive, bool IsSystemGenerated);
+public sealed record CreateAlertRuleCommand(EnvironmentalParameterCode ParameterCode, decimal MinThreshold, decimal MaxThreshold, AlertSeverity Severity, int CooldownMinutes, int TriggerAfterViolations = 2, int MaxActionAttempts = 3);
+public sealed record UpdateAlertRuleCommand(decimal MinThreshold, decimal MaxThreshold, AlertSeverity Severity, int CooldownMinutes, bool IsActive, int TriggerAfterViolations = 2, int MaxActionAttempts = 3);
+public sealed record AlertRuleView(Guid RuleId, Guid ZoneId, Guid GrowthStageId, EnvironmentalParameterCode ParameterCode, decimal MinThreshold, decimal MaxThreshold, AlertSeverity Severity, int CooldownMinutes, bool IsActive, bool IsSystemGenerated, int TriggerAfterViolations = 2, int MaxActionAttempts = 3);
 
 public sealed record AlertHistoryView(Guid EventId, Guid? ActorUserId, AlertEventType EventType, string? ActionTaken, string? Notes, DateTime CreatedAtUtc);
 public sealed record AlertView(Guid AlertId, Guid FarmId, Guid ZoneId, Guid DeviceId, Guid GrowthStageId, EnvironmentalParameterCode ParameterCode, decimal ObservedValue, decimal MinThreshold, decimal MaxThreshold, string Unit, AlertSeverity Severity, AlertStatus Status, string Title, DateTime CreatedAtUtc, DateTime? AcknowledgedAtUtc, DateTime? ResolvedAtUtc, IReadOnlyList<AlertHistoryView> History);

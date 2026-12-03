@@ -12,7 +12,18 @@ public sealed class ControlAutomationWorker(IServiceScopeFactory scopes, TimePro
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5), clock);
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
-            try { using var scope = scopes.CreateScope(); var control = scope.ServiceProvider.GetRequiredService<IControlService>(); var now = clock.GetUtcNow().UtcDateTime; await control.ExpireTimedOutAsync(now, stoppingToken); await control.DispatchPendingAiCommandsAsync(stoppingToken); await control.ProcessDueSchedulesAsync(now, stoppingToken); }
+            try
+            {
+                using var scope = scopes.CreateScope();
+                var control = scope.ServiceProvider.GetRequiredService<IControlService>();
+                var now = clock.GetUtcNow().UtcDateTime;
+                // A stale command cleanup failure must not prevent schedules from running.
+                try { await control.ExpireTimedOutAsync(now, stoppingToken); }
+                catch (Exception exception) { logger.LogError(exception, "Control command cleanup failed; continuing scheduled automation."); }
+                try { await control.DispatchPendingAiCommandsAsync(stoppingToken); }
+                catch (Exception exception) { logger.LogError(exception, "Pending command dispatch failed; continuing scheduled automation."); }
+                await control.ProcessDueSchedulesAsync(now, stoppingToken);
+            }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
             catch (Exception exception) { logger.LogError(exception, "Control automation cycle failed."); }
         }

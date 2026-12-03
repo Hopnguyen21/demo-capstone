@@ -75,6 +75,7 @@ export const UsersPage: React.FC = () => {
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [isResetPassOpen, setIsResetPassOpen] = useState(false);
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
+  const [isStatusOpen, setIsStatusOpen] = useState(false);
 
   const [selectedUser, setSelectedUser] = useState<UserItem | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -244,14 +245,22 @@ export const UsersPage: React.FC = () => {
     }
   };
 
-  const handleToggleStatus = async (user: UserItem) => {
+  const handleOpenStatus = (user: UserItem) => {
     if (user.userId === currentUser?.userId) {
       showToast('error', 'Bạn không thể tự khóa tài khoản của chính mình.');
       return;
     }
+    setSelectedUser(user);
+    setModalError(null);
+    setIsStatusOpen(true);
+  };
+
+  const handleToggleStatus = async () => {
+    if (!selectedUser) return;
     try {
-      await userService.toggleStatus(user.userId);
-      showToast('success', `Đã ${user.status === 'Active' ? 'khóa' : 'mở khóa'} tài khoản ${user.fullName}.`);
+      await userService.toggleStatus(selectedUser.userId);
+      showToast('success', `Đã ${selectedUser.status === 'Active' ? 'khóa' : 'mở khóa'} tài khoản ${selectedUser.fullName}.`);
+      setIsStatusOpen(false);
       await loadData();
     } catch (err) {
       showToast('error', extractApiError(err) || 'Không thể thay đổi trạng thái tài khoản.');
@@ -328,17 +337,9 @@ export const UsersPage: React.FC = () => {
       {/* Header Banner */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
         <div>
-          <div className="flex items-center gap-2">
-            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#119653] text-white font-mono">
-              PLATFORM USER MANAGEMENT
-            </span>
-          </div>
-          <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2 mt-1">
+          <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
             <Users className="text-[#119653]" size={24} /> Quản lý Tài khoản & Phân quyền Hệ thống
           </h1>
-          <p className="text-xs text-slate-500 mt-1">
-            Quản trị toàn diện danh sách người dùng, thiết lập phân quyền vai trò (Admin, Kỹ thuật viên, Chủ trang trại, Nhân công) và kiểm soát trạng thái đăng nhập.
-          </p>
         </div>
 
         <Button onClick={handleOpenCreate} className="shrink-0 shadow-sm">
@@ -353,7 +354,7 @@ export const UsersPage: React.FC = () => {
           <span className="text-2xl font-bold text-slate-900 mt-1 block">{stats.total}</span>
         </div>
         <div className="p-3.5 bg-white border border-purple-200 rounded-xl shadow-xs">
-          <span className="text-[11px] font-semibold text-purple-700 uppercase tracking-wider block">Quản trị viên (Admin)</span>
+          <span className="text-[11px] font-semibold text-purple-700 uppercase tracking-wider block">Quản trị viên</span>
           <span className="text-2xl font-bold text-purple-900 mt-1 block">{stats.admins}</span>
         </div>
         <div className="p-3.5 bg-white border border-blue-200 rounded-xl shadow-xs">
@@ -365,7 +366,7 @@ export const UsersPage: React.FC = () => {
           <span className="text-2xl font-bold text-emerald-900 mt-1 block">{stats.owners}</span>
         </div>
         <div className="p-3.5 bg-white border border-amber-200 rounded-xl shadow-xs">
-          <span className="text-[11px] font-semibold text-amber-700 uppercase tracking-wider block">Nhân công (Farmer)</span>
+          <span className="text-[11px] font-semibold text-amber-700 uppercase tracking-wider block">Nhân công</span>
           <span className="text-2xl font-bold text-amber-900 mt-1 block">{stats.farmers}</span>
         </div>
       </div>
@@ -521,7 +522,7 @@ export const UsersPage: React.FC = () => {
 
                         {/* Lock / Unlock Toggle Button */}
                         <button
-                          onClick={() => handleToggleStatus(u)}
+                          onClick={() => handleOpenStatus(u)}
                           disabled={isCurrent}
                           className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
                             isCurrent
@@ -821,6 +822,25 @@ export const UsersPage: React.FC = () => {
       </Modal>
 
       {/* ─── MODAL 4: XÁC NHẬN XÓA TÀI KHOẢN ─── */}
+      <Modal isOpen={isStatusOpen} onClose={() => setIsStatusOpen(false)} title={selectedUser?.status === 'Active' ? 'Xác nhận khóa tài khoản' : 'Xác nhận mở khóa tài khoản'}>
+        <div className="space-y-4 text-xs">
+              <div className={`p-4 rounded-xl border space-y-2 ${selectedUser?.status === 'Active' ? 'bg-amber-50 border-amber-200 text-amber-900' : 'bg-emerald-50 border-emerald-200 text-emerald-900'}`}>
+            <div className="flex items-center gap-2 font-bold text-sm">
+              <AlertTriangle size={18} />
+                  <span>{selectedUser?.status === 'Active' ? 'Khóa tài khoản?' : 'Mở khóa tài khoản?'}</span>
+            </div>
+            <p><strong>{selectedUser?.fullName}</strong> · {selectedUser?.email}</p>
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+            <Button variant="ghost" onClick={() => setIsStatusOpen(false)}>Hủy</Button>
+            <Button disabled={isSubmitting} onClick={handleToggleStatus}>
+              {isSubmitting ? 'Đang xử lý...' : selectedUser?.status === 'Active' ? 'Khóa' : 'Mở khóa'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* ─── MODAL 5: XÁC NHẬN XÓA TÀI KHOẢN ─── */}
       <Modal isOpen={isDeleteOpen} onClose={() => setIsDeleteOpen(false)} title="Xác nhận xóa tài khoản">
         <div className="space-y-4 text-xs">
           {modalError && (
@@ -833,20 +853,20 @@ export const UsersPage: React.FC = () => {
           <div className="p-4 bg-rose-50 border border-rose-200 rounded-xl text-rose-900 space-y-2">
             <div className="flex items-center gap-2 font-bold text-sm">
               <ShieldAlert size={18} className="text-rose-600" />
-              <span>Hành động không thể hoàn tác!</span>
+              <span>Xóa tài khoản?</span>
             </div>
             <p>
-              Bạn có chắc chắn muốn xóa vĩnh viễn tài khoản <strong>{selectedUser?.fullName}</strong> ({selectedUser?.email})?
+              <strong>{selectedUser?.fullName}</strong> · {selectedUser?.email}
             </p>
             <p className="text-[11px] text-rose-700">
-              Mọi quyền truy cập và phiên đăng nhập của người dùng này sẽ bị hủy bỏ ngay lập tức.
+              Thao tác này không thể hoàn tác.
             </p>
           </div>
 
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
             <Button variant="ghost" onClick={() => setIsDeleteOpen(false)}>Hủy</Button>
             <Button variant="danger" disabled={isSubmitting} onClick={handleDeleteSubmit}>
-              {isSubmitting ? 'Đang xóa...' : 'Xác nhận Xóa'}
+              {isSubmitting ? 'Đang xóa...' : 'Xóa'}
             </Button>
           </div>
         </div>

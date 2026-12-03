@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { Activity, ArrowLeft, Calendar, RefreshCw } from 'lucide-react';
 import { Button } from '../../components/ui/BaseUI';
-import { telemetryService } from '../../services';
+import { telemetryService, zoneService } from '../../services';
 import { useAuth } from '../../app/providers/AuthContext';
 import { useNavigate } from 'react-router-dom';
 
@@ -30,6 +30,7 @@ const DEFAULT_PARAMETERS = [
 
 export const MonitoringHistory: React.FC = () => {
   const { zones } = useAuth();
+  const [historyZones, setHistoryZones] = useState<any[]>(zones ?? []);
   const navigate = useNavigate();
   const [zoneId, setZoneId] = useState('');
   const [deviceId, setDeviceId] = useState('ALL');
@@ -41,7 +42,16 @@ export const MonitoringHistory: React.FC = () => {
   const [data, setData] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('Chọn Zone để tải lịch sử telemetry thật từ Backend.');
-  useEffect(() => { if (!zoneId && zones.length > 0) setZoneId(zones[0].zoneId); }, [zones, zoneId]);
+  useEffect(() => {
+    let active = true;
+    zoneService.getZones().then((items: any[]) => {
+      if (active && Array.isArray(items) && items.length > 0) setHistoryZones(items);
+    }).catch(() => { if (active) setHistoryZones(zones ?? []); });
+    return () => { active = false; };
+  }, [zones]);
+  useEffect(() => {
+    if (!zoneId && historyZones.length > 0) setZoneId(historyZones[0].zoneId || historyZones[0].id);
+  }, [historyZones, zoneId]);
   useEffect(() => {
     if (!zoneId) return;
     telemetryService.getLatestByDevice(zoneId).then((result: any) => {
@@ -100,7 +110,7 @@ export const MonitoringHistory: React.FC = () => {
       </div>
       <div className="p-5 bg-white border border-slate-200 rounded-xl shadow-xs space-y-4">
         <div className="flex flex-col md:flex-row md:items-center gap-3">
-          <select value={zoneId} onChange={e => setZoneId(e.target.value)} className="border border-slate-300 rounded-lg px-3 py-2 text-xs"><option value="">-- Chọn Zone --</option>{zones.map(zone => <option key={zone.zoneId} value={zone.zoneId}>{zone.name}</option>)}</select>
+          <select value={zoneId} onChange={e => setZoneId(e.target.value)} className="border border-slate-300 rounded-lg px-3 py-2 text-xs"><option value="">-- Chọn Zone --</option>{historyZones.map((zone: any) => <option key={zone.zoneId || zone.id} value={zone.zoneId || zone.id}>{zone.name}</option>)}</select>
           <select value={deviceId} onChange={e => setDeviceId(e.target.value)} className="border border-slate-300 rounded-lg px-3 py-2 text-xs"><option value="ALL">Tất cả node</option>{devices.map(device => <option key={device.deviceId} value={device.deviceId}>{device.hardwareAddress || device.deviceId}</option>)}</select>
           <select value={parameter} onChange={e => setParameter(e.target.value)} className="border border-slate-300 rounded-lg px-3 py-2 text-xs"><option value="ALL">Tất cả chỉ số</option>{parameters.map(item => <option key={item.code} value={item.code}>{item.label}</option>)}</select>
           <select value={rangeHours} onChange={e => setRangeHours(Number(e.target.value))} className="border border-slate-300 rounded-lg px-3 py-2 text-xs"><option value={6}>6 giờ qua</option><option value={12}>12 giờ qua</option><option value={24}>24 giờ qua</option><option value={72}>3 ngày qua</option><option value={168}>7 ngày qua</option></select>

@@ -190,6 +190,24 @@ const normalizeNodeStatus = (value: any) =>
     ? "ONLINE"
     : "OFFLINE";
 
+const isPointInsidePolygon = (
+  latitude: number,
+  longitude: number,
+  polygon: [number, number][],
+) => {
+  if (polygon.length < 3) return false;
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const [yi, xi] = polygon[i];
+    const [yj, xj] = polygon[j];
+    const intersects =
+      xi > longitude !== xj > longitude &&
+      latitude < ((yj - yi) * (longitude - xi)) / (xj - xi) + yi;
+    if (intersects) inside = !inside;
+  }
+  return inside;
+};
+
 // Map Controller for click events and auto fit zoom
 const MapEventsAndFitter: React.FC<{
   onMapClick: (lat: number, lng: number) => void;
@@ -1208,11 +1226,27 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
                   ? "ONLINE"
                   : "OFFLINE";
               const nodeCode =
-                matchedContract?.code || loc.hardwareAddress || "NODE";
+                addressDevice?.nodeCode ||
+                addressDevice?.code ||
+                matchedDevice?.nodeCode ||
+                liveDevice?.nodeCode ||
+                loc.hardwareAddress ||
+                "NODE";
               const name =
-                matchedContract?.name || loc.deviceName || "Node thiết bị";
+                addressDevice?.name ||
+                matchedDevice?.name ||
+                liveDevice?.name ||
+                loc.deviceName ||
+                matchedContract?.name ||
+                loc.hardwareAddress ||
+                "Node thiết bị";
               const serialNumber =
-                loc.hardwareAddress || matchedContract?.mac || "—";
+                addressDevice?.hardwareAddress ||
+                matchedDevice?.hardwareAddress ||
+                liveDevice?.hardwareAddress ||
+                loc.hardwareAddress ||
+                matchedContract?.mac ||
+                "—";
 
               return {
                 nodeId: loc.deviceId,
@@ -1364,17 +1398,14 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
               item.hardwareAddress === node.serialNumber,
           );
           if (!source) return node;
-          // Telemetry is the runtime source of truth.  A gateway can publish
-          // fresh metrics before the device heartbeat/status projection is
-          // refreshed, so do not mark a node offline solely because the
-          // status field is stale or serialized differently.
           const sourceMetrics = Array.isArray(source.metrics)
             ? source.metrics
             : [];
-          const hasTelemetry = sourceMetrics.length > 0;
           return {
             ...node,
-            status: (hasTelemetry || normalizeNodeStatus(source.status) === "ONLINE"
+            // Backend resolves this from fresh telemetry/heartbeat. Do not
+            // infer ONLINE merely because historical metrics exist.
+            status: (normalizeNodeStatus(source.status) === "ONLINE"
               ? "ONLINE"
               : "OFFLINE") as any,
             batteryLevel: source.batteryLevel ?? node.batteryLevel,
@@ -1405,7 +1436,7 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
         (item: any) =>
           String(item.farmId) === String(request.farmId) &&
           String(item.zoneId) === String(request.zoneId) &&
-          !["Draft", "Completed", "MaintenanceRequired"].includes(
+          !["Draft", "MaintenanceRequired"].includes(
             String(item.status),
           ),
       );
@@ -1415,9 +1446,18 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
           .filter(Boolean)
           .map(String),
       );
+      // A completed deployment can still be reopened from the GIS screen.
+      // Keep the request currently being edited in scope so its already
+      // assigned Gateway is shown instead of falling back to "Chưa kết nối".
+      [request.serviceRequestId, request.deploymentRequestId]
+        .filter(Boolean)
+        .forEach((id) => validRequestIds.add(String(id)));
       const matchedRequest = validDeploymentRequests[0];
       const matchedRequestId =
-        matchedRequest?.requestId || matchedRequest?.deploymentRequestId || "";
+        matchedRequest?.requestId ||
+        matchedRequest?.deploymentRequestId ||
+        request.deploymentRequestId ||
+        "";
       setDeploymentRequestId(matchedRequestId);
 
       // GIS chỉ nhận Gateway đã hoàn tất Hardware Preparation và sẵn sàng triển khai.
@@ -1440,6 +1480,12 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
       const registeredGateways = (
         Array.isArray(registered) ? registered : []
       ).filter((gateway: any) => {
+        // A reset/cancelled deployment request must not make its old gateway
+        // appear as assigned to the current Zone.
+        const requestStatus = String(request.status || request.deploymentStatus || "")
+          .replace(/[_\s-]/g, "")
+          .toUpperCase();
+        const requestIsClosed = ["DRAFT", "CANCELLED", "CANCELED", "REJECTED"].includes(requestStatus);
         const gatewayFarmId = gateway.farmId || gateway.farm?.farmId;
         const gatewayZoneId = gateway.zoneId || gateway.zone?.zoneId;
         const gatewayRequestId =
@@ -1449,8 +1495,18 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
         const belongsToZone =
           !gatewayZoneId || String(gatewayZoneId) === String(request.zoneId);
         const belongsToRequest =
+          !requestIsClosed &&
           Boolean(gatewayRequestId) &&
           validRequestIds.has(String(gatewayRequestId));
+        const isAssignedToCurrentZone =
+          belongsToFarm &&
+          belongsToZone &&
+          Boolean(gatewayRequestId) &&
+          ["READYFORDEPLOYMENT", "PROVISIONED", "ONLINE", "OFFLINE", "WARNING", "CRITICAL"].includes(
+            String(gateway.readinessStatus || gateway.status || "")
+              .replace(/[_\s-]/g, "")
+              .toUpperCase(),
+          );
         const isReady =
           !gateway.inventorySource &&
           Boolean(gateway.gatewayId || gateway.id) &&
@@ -1461,10 +1517,8 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
           );
         return (
           isReady &&
-          belongsToFarm &&
-          belongsToZone &&
-          belongsToRequest &&
-          contractRequiresGateway
+          (!gatewayRequestId ||
+            (belongsToFarm && belongsToZone && (belongsToRequest || isAssignedToCurrentZone)))
         );
       });
       const byId = new Map<string, any>();
@@ -1474,8 +1528,16 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
       });
       const gatewayList = Array.from(byId.values());
       setGateways(gatewayList);
+      // Restore only a Gateway that was explicitly persisted for this
+      // deployment request. An available Gateway without a saved assignment
+      // must remain unselected until the user chooses it.
+      const savedGateway = gatewayList.find(
+        (gateway: any) =>
+          Boolean(gateway.deploymentRequestId) &&
+          validRequestIds.has(String(gateway.deploymentRequestId)),
+      );
       const initialGatewayId = String(
-        gatewayList[0]?.gatewayId || gatewayList[0]?.id || "",
+        savedGateway?.gatewayId || savedGateway?.id || "",
       );
       if (initialGatewayId) {
         const persisted = await deviceService
@@ -1503,9 +1565,7 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
         const stillExists = gatewayList.some(
           (item) => String(item.gatewayId || item.id) === String(previous),
         );
-        return stillExists
-          ? previous
-          : String(gatewayList[0]?.gatewayId || gatewayList[0]?.id || "");
+        return stillExists ? previous : initialGatewayId;
       });
     };
     loadGateways();
@@ -1523,6 +1583,31 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
     // kết nối thật sau khi người dùng chọn Gateway và bấm kiểm tra.
     if (!isOpen) setGatewayConnected(false);
   }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || !selectedGatewayId) {
+      setGatewayConnected(false);
+      return;
+    }
+    let cancelled = false;
+    const refreshGatewayConnection = async () => {
+      const selected = gateways.find(
+        (item) => String(item.gatewayId || item.id) === String(selectedGatewayId),
+      );
+      if (selected?.inventorySource) {
+        if (!cancelled) setGatewayConnected(false);
+        return;
+      }
+      try {
+        const status = await deviceService.getGatewayMqttStatus(selectedGatewayId);
+        if (!cancelled) setGatewayConnected(status?.mqttConnected === true);
+      } catch {
+        if (!cancelled) setGatewayConnected(false);
+      }
+    };
+    void refreshGatewayConnection();
+    return () => { cancelled = true; };
+  }, [isOpen, selectedGatewayId, gateways]);
 
   const verifyGatewayConnection = async () => {
     if (!selectedGatewayId) {
@@ -1644,7 +1729,9 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
         const status = String(item.status || "")
           .replace(/[\s_-]/g, "")
           .toLowerCase();
-        return status === "readyfordeployment" && item.hardwareItemId;
+        const stockItem = stockById.get(String(item.hardwareItemId));
+        const identity = `${item.nodeId || ""} ${stockItem?.code || ""} ${stockItem?.name || ""} ${stockItem?.category || ""}`.toUpperCase();
+        return status === "readyfordeployment" && item.hardwareItemId && !/GATEWAY|GATE-\d|ESP32/.test(identity);
       })
       .map((item: any) => {
         const stockItem = stockById.get(String(item.hardwareItemId));
@@ -1666,23 +1753,6 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
         };
       })
       .filter((item: any) => item.hardwareAddress);
-    // Recovery path for an already allocated Technician Stock item: older
-    // sessions may not be returned by the preparation endpoint although the
-    // physical Node is still in this technician's stock. It is safe to expose
-    // it here because the provision API revalidates ownership and status.
-    const stockNodes = (Array.isArray(technicianStock) ? technicianStock : [])
-      .filter((item: any) => {
-        const category = String(item.category || item.deviceType || "").toUpperCase();
-        return item.id && (item.code || item.serialNumber) &&
-          (category.includes("NODE") || String(item.code || "").toUpperCase().startsWith("NODE-"));
-      })
-      .map((item: any) => ({
-        deviceId: item.id,
-        hardwareItemId: item.id,
-        hardwareAddress: String(item.code || item.serialNumber).trim().toUpperCase(),
-        deviceType: String(item.category || item.deviceType || "").toUpperCase().includes("ACTUATOR") ? "ActuatorNode" : "SensorNode",
-        readyForDeployment: true,
-      }));
     // GIS assignment changes a node from ReadyForDeployment to Assigned. The
     // Gateway popup must still show that node; otherwise chấm GIS makes it
     // disappear from the Gateway configuration dialog.
@@ -1714,7 +1784,7 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
       .filter((item: any) => item.deviceId && item.hardwareItemId);
     const readyNodes = Array.from(
       new Map(
-        [...preparedNodes, ...assignedNodes, ...(preparedNodes.length ? [] : stockNodes)].map((node) => [
+        [...preparedNodes, ...assignedNodes].map((node) => [
           node.hardwareAddress,
           node,
         ]),
@@ -1760,13 +1830,12 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
       gateway?.configuredAtUtc != null ||
       Array.isArray(gateway?.configuredNodeIds);
     setSelectedGatewayNodeIds(
-      displayReadyNodes
-        .filter(
-          (node: any) =>
-            !hasPersistedConfiguration ||
-            (node.provisionedDeviceId &&
-              configuredIds.has(String(node.provisionedDeviceId))),
-        )
+      displayReadyNodes.filter(
+        (node: any) =>
+          hasPersistedConfiguration &&
+          node.provisionedDeviceId &&
+          configuredIds.has(String(node.provisionedDeviceId)),
+      )
         .map((node: any) => node.deviceId),
     );
     setConfiguredGatewayHardwareAddresses(
@@ -1978,6 +2047,10 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
 
   // Click on map to place selected Node into Zone
   const handleMapClick = (lat: number, lng: number) => {
+    if (!isPointInsidePolygon(lat, lng, zonePolygon)) {
+      alert("Vị trí Node phải nằm bên trong vùng xanh của Zone.");
+      return;
+    }
     if (!selectedDevice) {
       if (unassignedDevices.length > 0) {
         setSelectedDevice(unassignedDevices[0]);
@@ -2089,7 +2162,10 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
   const openSensorConfiguration = async (node: SensorNode) => {
     setSensorConfigNode(node);
     setComponentConfigTab("SENSORS");
-    let persistedSensors = node.sensorParameters || [];
+    // Display/contract sensor requirements are not an existing Node
+    // configuration. Start empty and only restore sensors returned by the
+    // persisted Device record from the backend.
+    let persistedSensors: any[] = [];
     try {
       const farmDevices = await deviceService.getFarmDevices(request.farmId);
       const persistedDevice = (Array.isArray(farmDevices) ? farmDevices : []).find(
@@ -2132,7 +2208,7 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
       ratedPowerWatt: Number(a.ratedPowerWatt || 1),
       flowRateLitersPerMinute: Number(a.flowRateLitersPerMinute || 1),
       maxDurationMinutes: Number(a.maxDurationMinutes || 30),
-    })) : [{ actuatorType: "RELAY", relayChannel: 1, ratedPowerWatt: 1, flowRateLitersPerMinute: 1, maxDurationMinutes: 30 }]);
+    })) : []);
     deviceService
       .getComponents(node.nodeId)
       .then((rows: any[]) => {
@@ -2510,25 +2586,52 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <div className="font-bold text-amber-950 flex items-center gap-1.5">
-                      <Wifi size={14} /> Gateway hạ tầng ngoài Zone
+                      <Wifi size={14} /> Gateway hạ tầng
                     </div>
-                    <div className="text-amber-900/80 mt-0.5">
-                      Gateway đặt tại nhà kho/cột anten, không chấm lên bản đồ
-                      Zone.
+                    <div className="text-slate-700 mt-0.5 font-semibold">
+                      {selectedGatewayId
+                        ? gateways.find(
+                            (item) =>
+                              String(item.gatewayId || item.id) ===
+                              String(selectedGatewayId),
+                          )?.gatewayName ||
+                          gateways.find(
+                            (item) =>
+                              String(item.gatewayId || item.id) ===
+                              String(selectedGatewayId),
+                          )?.name ||
+                          gateways.find(
+                            (item) =>
+                              String(item.gatewayId || item.id) ===
+                              String(selectedGatewayId),
+                          )?.gatewaySerial ||
+                          "Gateway đã gán"
+                        : "Chưa gán Gateway"}
                     </div>
                   </div>
                   <span
-                    className={`px-2 py-1 rounded-full font-bold ${gatewayConnected ? "bg-emerald-600 text-white" : "bg-slate-200 text-slate-700"}`}
-                  >
-                    {gatewayConnected ? "MQTT ONLINE" : "CHƯA KẾT NỐI"}
-                  </span>
+                    aria-label={
+                      !selectedGatewayId
+                        ? "Chưa gán Gateway"
+                        : gatewayConnected
+                          ? "Gateway trực tuyến"
+                          : "Gateway mất kết nối"
+                    }
+                    className={`inline-block h-3 w-3 rounded-full border ${
+                      !selectedGatewayId
+                        ? "bg-white border-slate-300"
+                        : gatewayConnected
+                          ? "bg-emerald-500 border-emerald-600"
+                          : "bg-red-500 border-red-600"
+                    }`}
+                  />
                 </div>
                 <Button
                   type="button"
                   onClick={() => void openGatewayConfiguration()}
                   className="w-full bg-amber-600 text-white"
                 >
-                  Chọn Gateway & kết nối
+                  {selectedGatewayId ? "Xem cấu hình Gateway" : "Chọn Gateway & kết nối"}
                 </Button>
                 {gatewayConnected && (
                   <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-2 text-emerald-800">
@@ -2983,7 +3086,7 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
                   Cảm biến & Vi khí hậu Trả về (Live Telemetry)
                 </h4>
                 <span className="text-[10px] px-2 py-0.5 rounded font-mono font-bold bg-sky-50 text-sky-700 border border-sky-200">
-                  {nodes.length} Node kết nối
+                  {nodes.filter((node) => node.status === "ONLINE").length}/{nodes.length} Node trực tuyến
                 </span>
               </div>
 
@@ -3197,14 +3300,36 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
             <>
               <p className="text-slate-600">Chọn relay trong kho và khai báo kênh điều khiển trên Node.</p>
               <div className="border rounded-lg divide-y">
-                {selectedActuators.map((actuator, index) => (
-                  <div key={index} className="grid grid-cols-2 gap-2 p-3">
-                    <select className="border rounded p-2" value={actuator.actuatorType} onChange={e => setSelectedActuators(rows => rows.map((r, i) => i === index ? { ...r, actuatorType: e.target.value } : r))}>
-                      {technicianRelayStock.length === 0 ? <option value="RELAY">RELAY</option> : technicianRelayStock.map((relay: any) => <option key={relay.code} value={relay.code}>{relay.name || relay.code} · Tồn: {Number(relay.quantityInStock ?? 0)}</option>)}
-                    </select>
-                    <input className="border rounded p-2" type="number" min={1} max={8} placeholder="Kênh" value={actuator.relayChannel} onChange={e => setSelectedActuators(rows => rows.map((r, i) => i === index ? { ...r, relayChannel: Number(e.target.value) } : r))} />
-                  </div>
-                ))}
+                {technicianRelayStock.length === 0 ? (
+                  <div className="p-3 text-slate-500">Kho Technician chưa có relay.</div>
+                ) : technicianRelayStock.map((relay: any) => {
+                  const code = relay.code || relay.serialNumber || relay.name;
+                  const selectedIndex = selectedActuators.findIndex((item: any) => item.actuatorType === code);
+                  const selected = selectedIndex >= 0;
+                  const actuator = selected ? selectedActuators[selectedIndex] : null;
+                  return (
+                    <div key={code} className="flex items-center gap-3 p-3">
+                      <input
+                        type="checkbox"
+                        checked={selected}
+                        onChange={(event) => setSelectedActuators((rows) => {
+                          if (event.target.checked) return [...rows, { actuatorType: code, relayChannel: 1, ratedPowerWatt: 1, flowRateLitersPerMinute: 1, maxDurationMinutes: 30 }];
+                          return rows.filter((item: any) => item.actuatorType !== code);
+                        })}
+                      />
+                      <span className="flex-1">
+                        <strong>{relay.name || code}</strong>
+                        <small className="block text-slate-500">Mã: {code} · Tồn: {Number(relay.quantityInStock ?? 0)}</small>
+                      </span>
+                      {actuator && (
+                        <label className="flex items-center gap-1.5 text-[11px] text-slate-600 whitespace-nowrap">
+                          <span>Kênh điều khiển</span>
+                          <input className="w-16 border rounded p-2 text-slate-900" type="number" min={1} max={8} aria-label="Kênh điều khiển" value={actuator.relayChannel} onChange={e => setSelectedActuators(rows => rows.map((item: any) => item.actuatorType === code ? { ...item, relayChannel: Number(e.target.value) } : item))} />
+                        </label>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
               <div className="flex justify-end gap-2 border-t pt-3">
                 <Button type="button" variant="outline" onClick={closeSensorConfiguration}>Hủy</Button>
@@ -3401,7 +3526,7 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
           <>
             <div>
               <label className="block font-bold text-slate-800 mb-1">
-                Các Node đã hoàn tất OTA, sẵn sàng cấu hình
+                Các Node đã chuẩn bị, sẵn sàng cấu hình
               </label>
               <div className="max-h-44 overflow-y-auto rounded-lg border border-slate-200 divide-y">
                 {gatewayConfigNodes.length === 0 ? (
@@ -3446,7 +3571,7 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
                 )}
               </div>
               <div className="mt-1 text-[10px] text-slate-500">
-                Đã chọn {selectedGatewayNodeIds.length}/{gatewayConfigNodes.length} Node. Chỉ thiết bị đã hoàn tất OTA mới được đưa vào cấu hình.
+                Đã chọn {selectedGatewayNodeIds.length}/{gatewayConfigNodes.length} Node. Chỉ thiết bị đã chuẩn bị mới được đưa vào cấu hình.
               </div>
             </div>
             <div className="grid grid-cols-2 gap-3">

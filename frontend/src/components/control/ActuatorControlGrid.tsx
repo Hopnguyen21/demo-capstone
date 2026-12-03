@@ -229,7 +229,7 @@ export const ActuatorControlGrid: React.FC<ActuatorControlGridProps> = ({
                         {act.name}
                       </h4>
                       <p className="text-[11px] text-slate-500 mt-0.5">
-                        {act.zoneName || 'Zone Canh tác'}
+                        Thuộc Node: {act.nodeCode || act.nodeId || 'Chưa xác định'}
                       </p>
                     </div>
                   </div>

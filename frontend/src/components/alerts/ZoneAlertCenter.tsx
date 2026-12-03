@@ -34,6 +34,8 @@ interface AlertRule {
   actuatorId?: string;
   actionMode?: 'TurnOn' | 'TurnOff';
   durationSeconds?: number;
+  triggerAfterViolations?: number;
+  maxActionAttempts?: number;
 }
 
 interface LiveAlert {
@@ -172,8 +174,11 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
   }, [zoneId, targetZone?.name]);
 
   const displayRules = React.useMemo(() => {
-    return rules.filter(r => activeMetricKeys.has(r.metric));
-  }, [rules, activeMetricKeys]);
+    // Keep persisted rules visible even when a sensor is temporarily offline
+    // or telemetry has not arrived yet. Active metrics only control realtime
+    // evaluation, not whether a saved configuration exists.
+    return rules;
+  }, [rules]);
 
   const [historicAlerts, setHistoricAlerts] = useState<Alert[]>([]);
 
@@ -324,6 +329,8 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
       actuatorId: zoneActuators[0]?.actuatorId,
       actionMode: 'TurnOn',
       durationSeconds: 60,
+      triggerAfterViolations: 2,
+      maxActionAttempts: 3,
       enabled: true,
     });
     setShowRuleModal(true);
@@ -373,6 +380,8 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
         maxThreshold: rule.maxThreshold,
         severity: rule.severity === 'CRITICAL' ? 'Critical' : 'Warning',
         cooldownMinutes: 30,
+        triggerAfterViolations: Number(ruleForm.triggerAfterViolations ?? 2),
+        maxActionAttempts: Number(ruleForm.maxActionAttempts ?? 3),
         isActive: rule.enabled,
       };
       if (editingRule && /^[0-9a-f-]{36}$/i.test(editingRule.id)) {
@@ -398,7 +407,9 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
           action: rule.actionMode || 'TurnOn',
           durationSeconds: Math.max(1, Math.min(1800, Number(rule.durationSeconds || 60))),
           priority: rule.severity === 'CRITICAL' ? 1 : 2,
-          cooldownMinutes: 30,
+          // Cho phép đánh giá lại sau khi một chu kỳ hành động kết thúc;
+          // ưu tiên phản hồi thực tế của relay thay vì khóa 30 phút.
+          cooldownMinutes: 1,
           enableRainDelay: true,
           rainThresholdPercent: 70,
           isActive: rule.enabled,
@@ -610,7 +621,7 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
       <div className="order-2 bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
         <div className="flex items-center justify-between px-5 py-3.5 bg-gradient-to-r from-[#119653] via-emerald-600 to-emerald-500 text-white">
           <div className="flex items-center gap-2 font-bold text-sm">
-            <Settings size={16} className="text-white" /> Cấu hình Quy tắc Cảnh báo An toàn Zone ({displayRules.length} luật phù hợp)
+            <Settings size={16} className="text-white" /> Cấu hình Quy tắc Cảnh báo An toàn Zone ({displayRules.length} luật đã cấu hình)
           </div>
           <Button onClick={openNewRule} size="sm" className="bg-white/20 hover:bg-white/30 border border-white/30 text-white text-xs font-semibold">
             <Plus size={13} className="mr-1" /> Thêm quy tắc mới
@@ -620,7 +631,7 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
         <div className="divide-y divide-slate-100">
           {displayRules.length === 0 ? (
             <div className="p-6 text-center text-slate-500 text-xs italic">
-              Chưa có luật cảnh báo nào được cấu hình cho các cảm biến đang hoạt động ({activeMetrics.map(m => m.label).join(', ')}). Bấm "Thêm quy tắc mới" để thiết lập ngưỡng an toàn!
+              Chưa có luật cảnh báo nào được cấu hình cho zone này. Bấm "Thêm quy tắc mới" để thiết lập ngưỡng an toàn!
             </div>
           ) : (
             displayRules.map(rule => {
@@ -856,6 +867,19 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
                 <option value="WARNING">Cảnh báo (WARNING)</option>
                 <option value="CRITICAL">Nguy hiểm khẩn cấp (CRITICAL)</option>
               </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block font-bold text-slate-800 mb-1">Số lần vượt ngưỡng để chạy hành động</label>
+              <input type="number" min={1} max={100} value={ruleForm.triggerAfterViolations ?? 2} onChange={e => setRuleForm({ ...ruleForm, triggerAfterViolations: Number(e.target.value) })} className="w-full p-2.5 border border-slate-300 rounded-xl bg-white font-medium text-xs text-slate-900" />
+              <p className="text-[10px] text-slate-500 mt-1">Ví dụ: 2 mẫu liên tiếp.</p>
+            </div>
+            <div>
+              <label className="block font-bold text-slate-800 mb-1">Số lần hành động tối đa</label>
+              <input type="number" min={1} max={20} value={ruleForm.maxActionAttempts ?? 3} onChange={e => setRuleForm({ ...ruleForm, maxActionAttempts: Number(e.target.value) })} className="w-full p-2.5 border border-slate-300 rounded-xl bg-white font-medium text-xs text-slate-900" />
+              <p className="text-[10px] text-slate-500 mt-1">Quá giới hạn sẽ đánh dấu có vấn đề.</p>
             </div>
           </div>
 

@@ -14,7 +14,6 @@ import {
   Clock,
   CheckCircle,
   AlertCircle,
-  MapPin,
   ChevronRight,
   ShieldCheck
 } from 'lucide-react';
@@ -135,11 +134,8 @@ export const FieldSurveyReportsPage: React.FC = () => {
             </div>
             <div>
               <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
-                Quản lý Phiếu Báo Cáo Khảo Sát Thực Địa
+                Quản lý khảo sát thực địa
               </h1>
-              <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-                Ghi nhận hiện trạng trang trại, vi khí hậu, thiết bị IoT và đề xuất kỹ thuật trước khi ký kết hợp đồng.
-              </p>
             </div>
           </div>
         </div>
@@ -273,39 +269,27 @@ export const FieldSurveyReportsPage: React.FC = () => {
       ) : (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs sm:text-sm">
+            <table className="min-w-[1020px] w-full text-left border-collapse text-xs sm:text-sm">
               <thead>
                 <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-600 font-semibold uppercase text-[11px] tracking-wider">
-                  <th className="py-3 px-4">Tiêu đề Báo cáo</th>
-                  <th className="py-3 px-4">Trang trại & Khu vực</th>
-                  <th className="py-3 px-4">Ngày khảo sát</th>
-                  <th className="py-3 px-4">Kỹ thuật viên</th>
-                  <th className="py-3 px-4">Đại diện trang trại</th>
-                  <th className="py-3 px-4">Trạng thái</th>
-                  <th className="py-3 px-4 text-right">Thao tác</th>
+                  <th className="py-3 px-4 w-[28%]">Tiêu đề báo cáo</th>
+                  <th className="py-3 px-4 w-[16%]">Trang trại & khu vực</th>
+                  <th className="py-3 px-4 w-[13%]">Ngày khảo sát</th>
+                  <th className="py-3 px-4 w-[16%]">Kỹ thuật viên</th>
+                  <th className="py-3 px-4 w-[10%]">Trạng thái</th>
+                  <th className="sticky right-0 z-20 py-3 px-4 w-[12%] text-right bg-slate-50/95 border-l border-slate-200">Thao tác</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {reports.map((report) => (
-                  <tr key={report.id} className="hover:bg-slate-50/80 transition-colors">
-                    <td className="py-3.5 px-4 font-medium text-slate-900 max-w-xs">
+                  <tr key={report.id} className="hover:bg-slate-50/80 transition-colors align-top">
+                    <td className="py-4 px-4 font-medium text-slate-900">
                       <div className="flex flex-col">
-                        <span className="font-semibold text-slate-900 line-clamp-1">{report.title}</span>
-                        {report.serviceRequestTitle && (
-                          <span className="text-[11px] text-slate-500 font-mono">
-                            Req: {report.serviceRequestTitle}
-                          </span>
-                        )}
-                        {report.location && (
-                          <span className="text-[11px] text-slate-400 flex items-center gap-1 mt-0.5">
-                            <MapPin className="w-3 h-3 shrink-0" />
-                            <span className="truncate">{report.location}</span>
-                          </span>
-                        )}
+                        <span className="font-semibold text-slate-900 line-clamp-2 leading-5">{report.title}</span>
                       </div>
                     </td>
 
-                    <td className="py-3.5 px-4 text-slate-600">
+                    <td className="py-4 px-4 text-slate-600">
                       <div className="flex flex-col">
                         <span className="font-medium text-slate-800">{report.farmName}</span>
                         {report.zoneName && (
@@ -316,25 +300,21 @@ export const FieldSurveyReportsPage: React.FC = () => {
                       </div>
                     </td>
 
-                    <td className="py-3.5 px-4 text-slate-600 whitespace-nowrap">
+                    <td className="py-4 px-4 text-slate-600 whitespace-nowrap">
                       <div className="flex items-center gap-1.5">
                         <Calendar className="w-3.5 h-3.5 text-slate-400" />
                         <span>{new Date(report.surveyDate).toLocaleDateString('vi-VN')}</span>
                       </div>
                     </td>
 
-                    <td className="py-3.5 px-4 text-slate-700 whitespace-nowrap">
+                    <td className="py-4 px-4 text-slate-700 whitespace-nowrap">
                       <div className="flex items-center gap-1.5">
                         <User className="w-3.5 h-3.5 text-slate-400" />
                         <span>{report.surveyorName || 'Kỹ thuật viên'}</span>
                       </div>
                     </td>
 
-                    <td className="py-3.5 px-4 text-slate-600 whitespace-nowrap">
-                      <span>{report.representativeName || '—'}</span>
-                    </td>
-
-                    <td className="py-3.5 px-4 whitespace-nowrap">
+                    <td className="py-4 px-4 whitespace-nowrap">
                       <span
                         className={`px-2.5 py-1 text-[11px] font-semibold rounded-full uppercase tracking-wider inline-flex items-center gap-1 ${
                           report.status === 'Approved'
@@ -363,7 +343,7 @@ export const FieldSurveyReportsPage: React.FC = () => {
                       </span>
                     </td>
 
-                    <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                    <td className="sticky right-0 z-10 py-4 px-4 text-right whitespace-nowrap bg-white border-l border-slate-100 shadow-[-6px_0_10px_-8px_rgba(15,23,42,0.35)]">
                       <div className="flex items-center justify-end gap-1.5">
                         <button
                           onClick={() => handleOpenView(report)}
