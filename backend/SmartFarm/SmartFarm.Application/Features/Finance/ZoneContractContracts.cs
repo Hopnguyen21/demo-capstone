@@ -90,7 +90,24 @@ public sealed record RenewZoneContractCommand(
     decimal? NewMonthlyRentVnd = null,
     decimal? DiscountPercent = null,
     decimal? DiscountAmount = null,
+    string? Notes = null,
+    Guid? ContractPackageId = null);
+
+public sealed record RenewPackageRequestCommand(
+    Guid ContractPackageId,
+    decimal? DiscountPercent = null,
+    decimal? DiscountAmount = null,
+    string? DiscountCode = null,
+    string? PaymentMethod = null,
     string? Notes = null);
+
+public sealed record RenewPackageBillResult(
+    ZoneContractView Contract,
+    BillView Bill,
+    string PackageName,
+    int DurationMonths,
+    DateOnly ProposedEndDate,
+    decimal RenewalAmount);
 
 public sealed record DeviceDepreciationView(
     Guid Id,
@@ -142,6 +159,7 @@ public interface IZoneContractService
     Task<ZoneContractView> GetContractByIdAsync(Guid ownerId, Guid? tenantId, Guid contractId, CancellationToken ct);
     Task<ZoneContractView> CreateContractAsync(Guid ownerId, Guid? tenantId, Guid zoneId, CreateZoneContractCommand command, CancellationToken ct);
     Task<ZoneContractView> RenewContractAsync(Guid ownerId, Guid? tenantId, Guid contractId, RenewZoneContractCommand command, CancellationToken ct);
+    Task<RenewPackageBillResult> RequestPackageRenewalAsync(Guid userId, Guid? tenantId, Guid contractId, RenewPackageRequestCommand command, CancellationToken ct);
     Task<IReadOnlyList<ExpiringContractAlertView>> GetExpiringContractsAsync(Guid ownerId, Guid? tenantId, Guid? farmId, int daysThreshold, CancellationToken ct, Guid? zoneId = null);
     Task<IReadOnlyList<DeviceDepreciationView>> GetDepreciationsByZoneAsync(Guid ownerId, Guid? tenantId, Guid zoneId, CancellationToken ct);
     Task<IReadOnlyList<DeviceDepreciationView>> GetDepreciationsByFarmAsync(Guid ownerId, Guid? tenantId, Guid farmId, CancellationToken ct);

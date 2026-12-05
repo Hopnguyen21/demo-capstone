@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using SmartFarm.Application.Common.Exceptions;
 using SmartFarm.Application.Features.Finance;
@@ -325,14 +326,23 @@ public sealed class ZoneContractService(SmartFarmDbContext db, TimeProvider cloc
             ?? throw new KeyNotFoundException($"Không tìm thấy hợp đồng #{contractId} hoặc bạn không có quyền thao tác.");
 
         var baseEndDate = contract.EndDate;
-        DateOnly newEndDate = command.DurationPreset switch
+        ContractPackage? renewalPackage = null;
+        if (command.ContractPackageId.HasValue && command.ContractPackageId.Value != Guid.Empty)
         {
-            "6_MONTHS" => baseEndDate.AddMonths(6),
-            "1_YEAR" => baseEndDate.AddYears(1),
-            "3_YEARS" => baseEndDate.AddYears(3),
-            "CUSTOM" => command.CustomEndDate ?? baseEndDate.AddMonths(6),
-            _ => command.CustomEndDate ?? baseEndDate.AddYears(1)
-        };
+            renewalPackage = await db.ContractPackages.FirstOrDefaultAsync(p => p.Id == command.ContractPackageId.Value, ct)
+                ?? throw new ResourceNotFoundException($"Không tìm thấy gói dịch vụ #{command.ContractPackageId.Value}.");
+        }
+
+        DateOnly newEndDate = renewalPackage != null
+            ? baseEndDate.AddMonths(Math.Max(1, renewalPackage.DurationMonths))
+            : command.DurationPreset switch
+            {
+                "6_MONTHS" => baseEndDate.AddMonths(6),
+                "1_YEAR" => baseEndDate.AddYears(1),
+                "3_YEARS" => baseEndDate.AddYears(3),
+                "CUSTOM" => command.CustomEndDate ?? baseEndDate.AddMonths(6),
+                _ => command.CustomEndDate ?? baseEndDate.AddYears(1)
+            };
 
         // Check if renewing / purchasing for 2nd time within 2 months (60 days)
         var twoMonthsAgo = DateTime.UtcNow.AddDays(-60);
@@ -345,11 +355,19 @@ public sealed class ZoneContractService(SmartFarmDbContext db, TimeProvider cloc
         var discountPercent = command.DiscountPercent ?? (isRepeatWithinTwoMonths ? repeatDiscountPercent : renewalDiscountPercent);
         var monthsAdded = Math.Max(1, ((newEndDate.Year - baseEndDate.Year) * 12) + newEndDate.Month - baseEndDate.Month);
         var rentPerMonth = command.NewMonthlyRentVnd ?? contract.MonthlyRentVnd;
-        // Hợp đồng sinh từ báo giá lắp đặt chưa có phí dịch vụ/tháng (không còn suy từ tổng báo giá): phải nhập phí mới để gia hạn,
-        // tránh gia hạn thu lại tiền thiết bị hay gia hạn 0 đồng.
-        if (rentPerMonth <= 0)
-            throw new RequestValidationException("newMonthlyRentVnd", "Hợp đồng chưa có phí dịch vụ/tháng. Nhập phí dịch vụ/tháng để gia hạn.");
-        var rawRenewalValue = rentPerMonth * monthsAdded;
+        decimal rawRenewalValue;
+        if (renewalPackage != null)
+        {
+            rawRenewalValue = renewalPackage.Price;
+        }
+        else
+        {
+            // Hợp đồng sinh từ báo giá lắp đặt chưa có phí dịch vụ/tháng (không còn suy từ tổng báo giá): phải nhập phí mới để gia hạn,
+            // tránh gia hạn thu lại tiền thiết bị hay gia hạn 0 đồng.
+            if (rentPerMonth <= 0)
+                throw new RequestValidationException("newMonthlyRentVnd", "Hợp đồng chưa có phí dịch vụ/tháng. Nhập phí dịch vụ/tháng hoặc chọn gói dịch vụ để gia hạn.");
+            rawRenewalValue = rentPerMonth * monthsAdded;
+        }
         var discount = command.DiscountAmount ?? (discountPercent > 0 ? rawRenewalValue * (discountPercent / 100m) : 0m);
         var finalRenewalValue = Math.Max(0, rawRenewalValue - discount);
 
@@ -367,13 +385,19 @@ public sealed class ZoneContractService(SmartFarmDbContext db, TimeProvider cloc
             NewEndDate = newEndDate,
             NewMonthlyRentVnd = command.NewMonthlyRentVnd,
             RenewalValueVnd = finalRenewalValue,
-            Notes = notes ?? $"Gia hạn thêm {monthsAdded} tháng (đến {newEndDate:dd/MM/yyyy}). Chiết khấu: {discount:N0} VNĐ."
+            Notes = notes ?? (renewalPackage != null
+                ? $"Gia hạn gói dịch vụ \"{renewalPackage.PackageName}\" (+{monthsAdded} tháng, đến {newEndDate:dd/MM/yyyy}). Chiết khấu: {discount:N0} VNĐ."
+                : $"Gia hạn thêm {monthsAdded} tháng (đến {newEndDate:dd/MM/yyyy}). Chiết khấu: {discount:N0} VNĐ.")
         };
 
         db.ZoneContractRenewals.Add(renewal);
 
-        // Update contract end date and active status
+        // Update contract end date, package and active status
         contract.EndDate = newEndDate;
+        if (renewalPackage != null)
+        {
+            contract.ContractPackageId = renewalPackage.Id;
+        }
         if (command.NewMonthlyRentVnd.HasValue && command.NewMonthlyRentVnd.Value > 0)
         {
             contract.MonthlyRentVnd = command.NewMonthlyRentVnd.Value;
@@ -390,6 +414,170 @@ public sealed class ZoneContractService(SmartFarmDbContext db, TimeProvider cloc
 
         return await GetContractByIdAsync(ownerId, tenantId, contract.Id, ct);
     }
+
+    public async Task<RenewPackageBillResult> RequestPackageRenewalAsync(Guid userId, Guid? tenantId, Guid contractId, RenewPackageRequestCommand command, CancellationToken ct)
+    {
+        var query = db.ZoneContracts.Include(c => c.Renewals).AsQueryable();
+        if (tenantId.HasValue && tenantId.Value != Guid.Empty)
+        {
+            query = query.Where(c => c.TenantId == tenantId.Value);
+        }
+
+        var visible = await VisibleZoneIdsAsync(userId, ct);
+        if (visible != null) query = query.Where(c => visible.Contains(c.ZoneId));
+        var contract = await query.FirstOrDefaultAsync(c => c.Id == contractId, ct)
+            ?? throw new KeyNotFoundException($"Không tìm thấy hợp đồng #{contractId} hoặc bạn không có quyền thao tác.");
+
+        var package = await db.ContractPackages.AsNoTracking()
+            .FirstOrDefaultAsync(p => p.Id == command.ContractPackageId && p.Status == PackageStatus.Active, ct)
+            ?? throw new ResourceNotFoundException($"Không tìm thấy gói dịch vụ #{command.ContractPackageId} đang hoạt động.");
+
+        var monthsAdded = Math.Max(1, package.DurationMonths);
+        var today = DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime);
+        var effectiveBaseDate = contract.EndDate >= today ? contract.EndDate : today;
+        var proposedEndDate = effectiveBaseDate.AddMonths(monthsAdded);
+
+        var twoMonthsAgo = DateTime.UtcNow.AddDays(-60);
+        var isRepeatWithinTwoMonths = contract.CreatedAtUtc >= twoMonthsAgo ||
+            (contract.SignedAtUtc.HasValue && contract.SignedAtUtc.Value >= twoMonthsAgo) ||
+            (contract.Renewals != null && contract.Renewals.Any(r => r.CreatedAtUtc >= twoMonthsAgo));
+
+        var repeatDiscountPercent = await PlatformSettingsStore.GetDecimalAsync(db, PlatformSettingKeys.RepeatPurchaseDiscountPercent, ct);
+        var renewalDiscountPercent = await PlatformSettingsStore.GetDecimalAsync(db, PlatformSettingKeys.RenewalDiscountPercent, ct);
+        var discountPercent = command.DiscountPercent ?? (isRepeatWithinTwoMonths ? repeatDiscountPercent : renewalDiscountPercent);
+
+        var rawAmount = package.Price;
+        var discount = command.DiscountAmount ?? (discountPercent > 0 ? Math.Round(rawAmount * (discountPercent / 100m)) : 0m);
+        var finalAmount = Math.Max(0m, rawAmount - discount);
+
+        var now = clock.GetUtcNow().UtcDateTime;
+        var prefix = $"BILL-{now:yyyyMM}";
+        var billCode = $"{prefix}-{Random.Shared.Next(100, 999)}";
+        while (await db.Bills.AnyAsync(b => b.TenantId == contract.TenantId && b.BillCode == billCode, ct))
+        {
+            billCode = $"{prefix}-{Random.Shared.Next(100, 999)}-{Guid.NewGuid().ToString("N")[..3].ToUpperInvariant()}";
+        }
+
+        var metaPayload = JsonSerializer.Serialize(new PackageRenewalBillMeta(
+            package.Id,
+            package.PackageName,
+            monthsAdded,
+            proposedEndDate.ToString("yyyy-MM-dd"),
+            discount,
+            command.Notes?.Trim()));
+
+        var readableNote = $"Gia hạn gói dịch vụ \"{package.PackageName}\" (+{monthsAdded} tháng, đến {proposedEndDate:dd/MM/yyyy}) cho HĐ #{contract.ContractNumber}.";
+        if (!string.IsNullOrWhiteSpace(command.Notes))
+            readableNote += $" {command.Notes.Trim()}";
+
+        var bill = new Bill
+        {
+            TenantId = contract.TenantId,
+            BillCode = billCode,
+            ContractId = contract.Id,
+            CustomerTenantId = contract.TenantId,
+            LesseeName = contract.LesseeName,
+            Amount = finalAmount,
+            PaidAmount = finalAmount == 0m ? 0m : 0m,
+            RemainingAmount = finalAmount,
+            Status = finalAmount == 0m ? BillStatus.Paid : BillStatus.Issued,
+            IssueDate = today,
+            DueDate = today.AddDays(7),
+            PaidDate = finalAmount == 0m ? now : null,
+            PaymentMethod = string.IsNullOrWhiteSpace(command.PaymentMethod) ? "PayOS (VietQR)" : command.PaymentMethod.Trim(),
+            Notes = $"{readableNote} [RENEW_PACKAGE:{metaPayload}]",
+            CreatedByUserId = userId
+        };
+
+        db.Bills.Add(bill);
+        if (bill.Status == BillStatus.Paid)
+        {
+            await ApplyPackageRenewalIfApplicableAsync(db, bill, userId, now, ct);
+        }
+        await db.SaveChangesAsync(ct);
+
+        var createdBill = await db.Bills.Include(b => b.Contract).Include(b => b.CreatedByUser).AsNoTracking()
+            .FirstAsync(b => b.Id == bill.Id, ct);
+        var billView = new BillView(
+            createdBill.Id,
+            createdBill.TenantId,
+            createdBill.BillCode,
+            createdBill.ContractId,
+            createdBill.Contract?.ContractNumber ?? contract.ContractNumber,
+            createdBill.CustomerTenantId,
+            createdBill.LesseeName,
+            createdBill.Amount,
+            createdBill.PaidAmount,
+            createdBill.RemainingAmount,
+            createdBill.Status,
+            createdBill.Status == BillStatus.Paid ? "Đã thanh toán đủ" : "Đã phát hành / Chờ thanh toán",
+            createdBill.IssueDate,
+            createdBill.DueDate,
+            createdBill.PaidDate,
+            createdBill.PaymentMethod,
+            createdBill.Notes,
+            createdBill.CreatedByUserId,
+            createdBill.CreatedByUser?.FullName ?? "Hệ thống",
+            createdBill.CreatedAtUtc,
+            createdBill.UpdatedAtUtc);
+
+        var contractView = await GetContractByIdAsync(userId, tenantId, contract.Id, ct);
+        return new RenewPackageBillResult(contractView, billView, package.PackageName, monthsAdded, proposedEndDate, finalAmount);
+    }
+
+    public static async Task ApplyPackageRenewalIfApplicableAsync(SmartFarmDbContext db, Bill bill, Guid actorUserId, DateTime now, CancellationToken ct)
+    {
+        if (bill.Status != BillStatus.Paid || string.IsNullOrWhiteSpace(bill.Notes)) return;
+        const string marker = "[RENEW_PACKAGE:";
+        if (bill.Notes.Contains("[RENEWED_APPLIED]", StringComparison.Ordinal)) return;
+
+        var startIdx = bill.Notes.IndexOf(marker, StringComparison.Ordinal);
+        if (startIdx < 0) return;
+        var jsonStart = startIdx + marker.Length;
+        var endIdx = bill.Notes.IndexOf(']', jsonStart);
+        if (endIdx < 0) return;
+
+        var json = bill.Notes[jsonStart..endIdx];
+        PackageRenewalBillMeta? meta;
+        try { meta = JsonSerializer.Deserialize<PackageRenewalBillMeta>(json); }
+        catch { return; }
+        if (meta is null || !DateOnly.TryParse(meta.NewEndDate, out var newEndDate)) return;
+
+        var contract = await db.ZoneContracts.FirstOrDefaultAsync(c => c.Id == bill.ContractId, ct);
+        if (contract is null) return;
+
+        var renewalNote = $"Thanh toán thành công HĐ #{bill.BillCode}: Gia hạn gói dịch vụ \"{meta.PackageName}\" (+{meta.DurationMonths} tháng, đến {newEndDate:dd/MM/yyyy}). Chiết khấu: {meta.DiscountAmount:N0} VNĐ.";
+        if (!string.IsNullOrWhiteSpace(meta.UserNotes)) renewalNote += $" {meta.UserNotes}";
+
+        db.ZoneContractRenewals.Add(new ZoneContractRenewal
+        {
+            ContractId = contract.Id,
+            CreatedByOwnerId = actorUserId == Guid.Empty ? contract.CreatedByOwnerId : actorUserId,
+            NewEndDate = newEndDate,
+            NewMonthlyRentVnd = null,
+            RenewalValueVnd = bill.Amount,
+            Notes = renewalNote
+        });
+
+        contract.ContractPackageId = meta.PackageId;
+        contract.EndDate = newEndDate;
+        contract.TotalContractValueVnd += bill.Amount;
+        var today = DateOnly.FromDateTime(now);
+        contract.Status = newEndDate < today
+            ? ZoneContractStatus.Expired
+            : (newEndDate.DayNumber - today.DayNumber <= 30 ? ZoneContractStatus.ExpiringSoon : ZoneContractStatus.Active);
+        contract.UpdatedAtUtc = now;
+
+        bill.Notes += " [RENEWED_APPLIED]";
+    }
+
+    private sealed record PackageRenewalBillMeta(
+        Guid PackageId,
+        string PackageName,
+        int DurationMonths,
+        string NewEndDate,
+        decimal DiscountAmount,
+        string? UserNotes);
 
     public async Task<IReadOnlyList<ExpiringContractAlertView>> GetExpiringContractsAsync(Guid ownerId, Guid? tenantId, Guid? farmId, int daysThreshold, CancellationToken ct, Guid? zoneId = null)
     {

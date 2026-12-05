@@ -7,7 +7,7 @@ namespace SmartFarm.Api.Controllers;
 
 [ApiController]
 [Route("api/v1/contract-packages")]
-[Authorize(Roles = "PlatformAdmin,PlatformTechnician")]
+[Authorize(Roles = "FarmOwner,PlatformAdmin,PlatformTechnician")]
 public sealed class ContractPackagesController(IContractPackageService packageService) : ControllerBase
 {
     /// <summary>Danh sách gói hợp đồng (mặc định lấy tất cả gói chuẩn, hoặc lọc activeOnly=true, isCustom=false)</summary>

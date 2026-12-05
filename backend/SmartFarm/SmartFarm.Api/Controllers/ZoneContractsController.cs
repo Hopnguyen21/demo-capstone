@@ -80,6 +80,17 @@ public sealed class ZoneContractsController(IZoneContractService contractService
         return Ok(await contractService.RenewContractAsync(User.GetUserId(), GetEnforcedTenantId(), id, command, ct));
     }
 
+    /// <summary>Yêu cầu gia hạn gói dịch vụ cho hợp đồng và tạo hóa đơn thanh toán (hợp đồng chỉ gia hạn khi hóa đơn được thanh toán đủ)</summary>
+    [HttpPost("api/v1/zone-contracts/{id:guid}/renew-package")]
+    [Authorize(Roles = "FarmOwner,PlatformAdmin,PlatformTechnician")]
+    public async Task<ActionResult<RenewPackageBillResult>> RequestPackageRenewal(
+        Guid id,
+        [FromBody] RenewPackageRequestCommand command,
+        CancellationToken ct)
+    {
+        return Ok(await contractService.RequestPackageRenewalAsync(User.GetUserId(), GetEnforcedTenantId(), id, command, ct));
+    }
+
     /// <summary>Cảnh báo các hợp đồng sắp hết hạn (mặc định nhắc trước ít nhất 30 ngày)</summary>
     [HttpGet("api/v1/zone-contracts/expiring")]
     [Authorize(Roles = "FarmOwner,PlatformAdmin,PlatformTechnician")]

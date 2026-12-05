@@ -2,15 +2,15 @@
 // Replaces all mock data imports from ./mocks/mockData
 
 import { apiClient, setTokens, clearTokens, extractApiError } from './api';
-import type { 
-  FarmingSeason, 
-  PlantingSeason, 
-  CropVariety, 
-  AgricultureDocumentSummary, 
-  AgricultureDocumentDetail, 
+import type {
+  FarmingSeason,
+  PlantingSeason,
+  CropVariety,
+  AgricultureDocumentSummary,
+  AgricultureDocumentDetail,
   DocumentVersionView,
   DocumentPreviewResult,
-  DocumentUpdateResult, 
+  DocumentUpdateResult,
   KnowledgePassage,
   FieldSurveyReport,
   CreateFieldSurveyReportPayload,
@@ -1141,27 +1141,27 @@ export const telemetryService = {
       zoneId: raw?.zoneId ?? raw?.ZoneId ?? zoneId,
       devices: Array.isArray(devices)
         ? devices.map((device: any) => {
-            const metrics = device?.metrics ?? device?.Metrics ?? [];
-            return {
-              ...device,
-              deviceId: device?.deviceId ?? device?.DeviceId,
-              hardwareAddress: device?.hardwareAddress ?? device?.HardwareAddress,
-              status: device?.status ?? device?.Status,
-              batteryLevel: device?.batteryLevel ?? device?.BatteryLevel,
-              rssi: device?.rssi ?? device?.Rssi,
-              metrics: Array.isArray(metrics)
-                ? metrics.map((metric: any) => ({
-                    ...metric,
-                    parameterCode: metric?.parameterCode ?? metric?.ParameterCode,
-                    value: metric?.value ?? metric?.Value,
-                    unit: metric?.unit ?? metric?.Unit,
-                    capturedAtUtc: metric?.capturedAtUtc ?? metric?.CapturedAtUtc,
-                    receivedAtUtc: metric?.receivedAtUtc ?? metric?.ReceivedAtUtc,
-                    isFresh: metric?.isFresh ?? metric?.IsFresh,
-                  }))
-                : [],
-            };
-          })
+          const metrics = device?.metrics ?? device?.Metrics ?? [];
+          return {
+            ...device,
+            deviceId: device?.deviceId ?? device?.DeviceId,
+            hardwareAddress: device?.hardwareAddress ?? device?.HardwareAddress,
+            status: device?.status ?? device?.Status,
+            batteryLevel: device?.batteryLevel ?? device?.BatteryLevel,
+            rssi: device?.rssi ?? device?.Rssi,
+            metrics: Array.isArray(metrics)
+              ? metrics.map((metric: any) => ({
+                ...metric,
+                parameterCode: metric?.parameterCode ?? metric?.ParameterCode,
+                value: metric?.value ?? metric?.Value,
+                unit: metric?.unit ?? metric?.Unit,
+                capturedAtUtc: metric?.capturedAtUtc ?? metric?.CapturedAtUtc,
+                receivedAtUtc: metric?.receivedAtUtc ?? metric?.ReceivedAtUtc,
+                isFresh: metric?.isFresh ?? metric?.IsFresh,
+              }))
+              : [],
+          };
+        })
         : [],
     };
   },
@@ -1177,14 +1177,14 @@ export const telemetryService = {
       hasFreshTelemetry: raw?.hasFreshTelemetry ?? raw?.HasFreshTelemetry,
       metrics: Array.isArray(metrics)
         ? metrics.map((metric: any) => ({
-            ...metric,
-            parameterCode: metric?.parameterCode ?? metric?.ParameterCode,
-            value: metric?.value ?? metric?.Value,
-            unit: metric?.unit ?? metric?.Unit,
-            capturedAtUtc: metric?.capturedAtUtc ?? metric?.CapturedAtUtc,
-            receivedAtUtc: metric?.receivedAtUtc ?? metric?.ReceivedAtUtc,
-            isFresh: metric?.isFresh ?? metric?.IsFresh,
-          }))
+          ...metric,
+          parameterCode: metric?.parameterCode ?? metric?.ParameterCode,
+          value: metric?.value ?? metric?.Value,
+          unit: metric?.unit ?? metric?.Unit,
+          capturedAtUtc: metric?.capturedAtUtc ?? metric?.CapturedAtUtc,
+          receivedAtUtc: metric?.receivedAtUtc ?? metric?.ReceivedAtUtc,
+          isFresh: metric?.isFresh ?? metric?.IsFresh,
+        }))
         : [],
     };
   },
@@ -1418,14 +1418,14 @@ export const controlService = {
 
     const res = await apiClient.post(
       `/api/v1/zones/${zoneId}/actuators/${actuatorId}/command`,
-        {
-          action,
-          durationSeconds: (durationMinutesOrSeconds ?? 15) * 60,
-          overrideActiveSchedules: false,
-          idempotencyKey: `${actuatorId}-${Date.now()}`,
-          notes: 'Manual command from SmartFarm dashboard',
-        }
-      );
+      {
+        action,
+        durationSeconds: (durationMinutesOrSeconds ?? 15) * 60,
+        overrideActiveSchedules: false,
+        idempotencyKey: `${actuatorId}-${Date.now()}`,
+        notes: 'Manual command from SmartFarm dashboard',
+      }
+    );
     return res.data;
   },
 
@@ -1625,10 +1625,10 @@ export const knowledgeService = {
   /** GET /api/v1/ai/knowledge/search */
   search: async (query: string, cropName?: string, topK: number = 5) => {
     const res = await apiClient.get('/api/v1/ai/knowledge/search', {
-      params: { 
-        query: query.trim(), 
-        cropName: cropName?.trim() || undefined, 
-        topK 
+      params: {
+        query: query.trim(),
+        cropName: cropName?.trim() || undefined,
+        topK
       },
     });
     const list = res.data?.value ?? res.data ?? [];
@@ -1911,9 +1911,9 @@ export const supportService = {
           }
         }
 
-        const resolvedZoneName = zoneObj?.name 
+        const resolvedZoneName = zoneObj?.name
           || (extractedZone ? (extractedZone.toLowerCase().startsWith('nhà màng') ? extractedZone : `Nhà màng "${extractedZone}"`) : '')
-          || sr.zoneName 
+          || sr.zoneName
           || (zoneObj ? `Zone ${zoneObj.name}` : 'Nhà màng');
 
         const resolvedFarmName = farmObj?.name || sr.farmName || 'Chưa xác định trang trại';
@@ -2430,6 +2430,19 @@ export const zoneContractService = {
     return res.data;
   },
 
+  /** POST /api/v1/zone-contracts/{id}/renew-package */
+  requestPackageRenewal: async (id: string, data: {
+    contractPackageId: string;
+    discountPercent?: number;
+    discountAmount?: number;
+    discountCode?: string;
+    paymentMethod?: string;
+    notes?: string;
+  }): Promise<any> => {
+    const res = await apiClient.post(`/api/v1/zone-contracts/${id}/renew-package`, data);
+    return res.data;
+  },
+
   /** GET /api/v1/zone-contracts/expiring */
   getExpiringContracts: async (farmId?: string, daysThreshold: number = 30): Promise<any[]> => {
     try {
@@ -2501,23 +2514,40 @@ export interface ResourceUsageReport { total: number; unit: string; countedComma
 export interface FarmOverviewReport { activeSeasonCount: number; onlineDeviceCount: number; alertsLast7Days: number; openAlertCount: number; openTaskCount: number; zoneCount: number }
 export interface TaskReport { total: number; approved: number; failed: number; overdue: number; completionRatePercent: number }
 
-export const gisProxyService = {
-  /** POST /api/v1/gis/reverse-geocode (dùng POST để bảo vệ tọa độ không bị ghi vào reverse proxy access logs) */
-  reverseGeocode: async (latitude: number, longitude: number) => {
-    const res = await apiClient.post('/api/v1/gis/reverse-geocode', {
-      latitude,
-      longitude
-    });
-    return res.data;
-  },
-
-  /** POST /api/v1/gis/search-location (dùng POST để địa chỉ tìm kiếm không bị ghi vào reverse proxy access logs) */
-  searchLocation: async (query: string) => {
-    const res = await apiClient.post('/api/v1/gis/search-location', {
-      query
-    });
-    return res.data ?? [];
-  },
+export const gisProxyService = {
+
+  /** POST /api/v1/gis/reverse-geocode (dùng POST để bảo vệ tọa độ không bị ghi vào reverse proxy access logs) */
+
+  reverseGeocode: async (latitude: number, longitude: number) => {
+
+    const res = await apiClient.post('/api/v1/gis/reverse-geocode', {
+
+      latitude,
+
+      longitude
+
+    });
+
+    return res.data;
+
+  },
+
+
+
+  /** POST /api/v1/gis/search-location (dùng POST để địa chỉ tìm kiếm không bị ghi vào reverse proxy access logs) */
+
+  searchLocation: async (query: string) => {
+
+    const res = await apiClient.post('/api/v1/gis/search-location', {
+
+      query
+
+    });
+
+    return res.data ?? [];
+
+  },
+
 };
 
 export const reportService = {

@@ -178,9 +178,14 @@ public sealed class BillService(SmartFarmDbContext db, TimeProvider clock) : IBi
             bill.Status = BillStatus.PartiallyPaid;
         }
 
-        var paymentLog = $"[Thanh toán: +{command.PaymentAmount:N0} VND lúc {now:dd/MM/yyyy HH:mm} via {command.PaymentMethod ?? "N/A"}]";
-        bill.Notes = string.IsNullOrWhiteSpace(bill.Notes) ? paymentLog : $"{bill.Notes} | {paymentLog}";
+        var logPayment = $"[Thanh toán: +{command.PaymentAmount:N0} VND lúc {now:dd/MM/yyyy HH:mm} via {command.PaymentMethod ?? "N/A"}]";
+        bill.Notes = string.IsNullOrWhiteSpace(bill.Notes) ? logPayment : $"{bill.Notes} | {logPayment}";
         bill.UpdatedAtUtc = now;
+
+        if (bill.Status == BillStatus.Paid)
+        {
+            await ZoneContractService.ApplyPackageRenewalIfApplicableAsync(db, bill, userId, now, ct);
+        }
 
         // Ghi nhận thanh toán
         await db.SaveChangesAsync(ct);
@@ -212,7 +217,13 @@ public sealed class BillService(SmartFarmDbContext db, TimeProvider clock) : IBi
             bill.Notes = (bill.Notes + " " + command.Notes).Trim();
         }
 
-        bill.UpdatedAtUtc = clock.GetUtcNow().UtcDateTime;
+        var statusNow = clock.GetUtcNow().UtcDateTime;
+        bill.UpdatedAtUtc = statusNow;
+
+        if (bill.Status == BillStatus.Paid)
+        {
+            await ZoneContractService.ApplyPackageRenewalIfApplicableAsync(db, bill, userId, statusNow, ct);
+        }
 
         // Tự động tạo Phiếu Xuất Kho Thiết Bị IoT nếu hóa đơn cọc/hợp đồng thiết bị được chuyển trạng thái Đã thanh toán
         await db.SaveChangesAsync(ct);
@@ -247,7 +258,13 @@ public sealed class BillService(SmartFarmDbContext db, TimeProvider clock) : IBi
         if (!string.IsNullOrWhiteSpace(command.PaymentMethod)) bill.PaymentMethod = command.PaymentMethod;
         if (!string.IsNullOrWhiteSpace(command.Notes)) bill.Notes = command.Notes.Trim();
 
-        bill.UpdatedAtUtc = clock.GetUtcNow().UtcDateTime;
+        var statusNow = clock.GetUtcNow().UtcDateTime;
+        bill.UpdatedAtUtc = statusNow;
+
+        if (bill.Status == BillStatus.Paid)
+        {
+            await ZoneContractService.ApplyPackageRenewalIfApplicableAsync(db, bill, userId, statusNow, ct);
+        }
 
         // Tự động tạo Phiếu Xuất Kho Thiết Bị IoT nếu hóa đơn cọc/hợp đồng thiết bị được chuyển trạng thái Đã thanh toán
         await db.SaveChangesAsync(ct);

@@ -556,6 +556,11 @@ public sealed class PayOSService(
                 var log = $"[PayOS: +{paidAmount:N0} đ lúc {now:dd/MM/yyyy HH:mm} - GD #{transaction.OrderCode}]";
                 bill.Notes = string.IsNullOrWhiteSpace(bill.Notes) ? log : $"{bill.Notes} | {log}";
                 bill.UpdatedAtUtc = now;
+
+                if (bill.Status == BillStatus.Paid)
+                {
+                    await ZoneContractService.ApplyPackageRenewalIfApplicableAsync(db, bill, transaction.CreatedByUserId, now, ct);
+                }
             }
         }
 
