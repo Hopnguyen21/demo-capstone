@@ -4,6 +4,7 @@ import { useAuth } from '@/app/providers/AuthContext';
 import { UserProfileModal } from '../profile/UserProfileModal';
 import { UserRole, Alert } from '../../types';
 import { alertService, supportService, notificationService, NotificationItem, isAuthenticated, zoneContractService } from '../../services';
+import { fetchBusinessParameters, FALLBACK_BUSINESS_PARAMETERS } from '../../services/businessParameters';
 import {
   Sprout, Bell, LogOut, User,
   ChevronDown, Check, ExternalLink, Clock,
@@ -64,19 +65,21 @@ export const Topbar: React.FC<TopbarProps> = ({ onToggleMobileMenu, isMobileMenu
       return;
     }
     try {
+      const bizParams = await fetchBusinessParameters().catch(() => FALLBACK_BUSINESS_PARAMETERS);
+      const warningDays = bizParams.contractExpiryWarningDays || 30;
       const [list, count, expContracts] = await Promise.all([
         notificationService.getNotifications(undefined, 1, 15).catch(() => []),
         notificationService.getUnreadCount().catch(() => 0),
-        role !== 'FARMER' ? zoneContractService.getExpiringContracts(undefined, 30).catch(() => []) : Promise.resolve([]),
+        role !== 'FARMER' ? zoneContractService.getExpiringContracts(undefined, warningDays).catch(() => []) : Promise.resolve([]),
       ]);
       const currentAlerts = await alertService.getAlerts().catch(() => []);
       setAlerts(Array.isArray(currentAlerts) ? currentAlerts : []);
 
-      // Deduplicate contracts by contractNumber and only show actively expiring ones (0 to 30 days)
+      // Deduplicate contracts by contractNumber and only show actively expiring ones (0 to warningDays)
       const validContracts = Array.from(
         new Map(
           (expContracts || [])
-            .filter((c: any) => c.daysRemaining >= 0 && c.daysRemaining <= 30)
+            .filter((c: any) => c.daysRemaining >= 0 && c.daysRemaining <= warningDays)
             .map((c: any) => [c.contractNumber || c.contractId, c])
         ).values()
       );

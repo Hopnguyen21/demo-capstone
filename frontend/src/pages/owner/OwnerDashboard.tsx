@@ -7,6 +7,7 @@ import {
   alertService, supportService, seasonService, telemetryService, aiService, zoneContractService
 } from '../../services';
 import { openMeteoService } from '../../services/openMeteoService';
+import { useBusinessParameters } from '../../services/businessParameters';
 import { Farm, Field, Zone, Alert, ExpiringContractAlert } from '../../types';
 import {
   Building2, MapPin, Sprout, Layers, ArrowUpRight, Cpu, Radio,
@@ -20,6 +21,7 @@ import { StatusBadge, Button } from '../../components/ui/BaseUI';
 
 export const OwnerDashboard: React.FC = () => {
   const navigate = useNavigate();
+  const { contractExpiryWarningDays } = useBusinessParameters();
   const { user, farms: authFarms, zones: authZones, selectedFarmId, selectedZoneId, setSelectedFarmId } = useAuth();
 
   const [farms, setFarms] = useState<Farm[]>([]);
@@ -49,7 +51,7 @@ export const OwnerDashboard: React.FC = () => {
         deviceService.getNodes().catch(() => []),
         deviceService.getActuators().catch(() => []),
         alertService.getAlerts().catch(() => []),
-        zoneContractService.getExpiringContracts(selectedFarmId, 30).catch(() => []),
+        zoneContractService.getExpiringContracts(selectedFarmId).catch(() => []),
         (selectedFarmId ? zoneContractService.getContractsByFarm(selectedFarmId) : zoneContractService.getAllContracts()).catch(() => []),
         (selectedFarmId ? zoneContractService.getDepreciationsByFarm(selectedFarmId) : Promise.resolve([])).catch(() => []),
       ]);
@@ -372,7 +374,7 @@ export const OwnerDashboard: React.FC = () => {
                 <h3 className="text-sm sm:text-base font-bold text-amber-950 flex items-center gap-2">
                   <span>NHẮC NHỞ: CÓ {expiringContracts.length} HỢP ĐỒNG SẮP HẾT HẠN (CẦN XỬ LÝ)</span>
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-200 text-amber-900 border border-amber-300">
-                    Cảnh báo trước 30 ngày
+                    Cảnh báo trước {contractExpiryWarningDays} ngày
                   </span>
                 </h3>
                 <p className="text-xs text-amber-900/80 mt-0.5">

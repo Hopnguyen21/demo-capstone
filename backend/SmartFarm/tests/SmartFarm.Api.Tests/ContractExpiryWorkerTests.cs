@@ -5,6 +5,7 @@ using SmartFarm.Application.Common.Interfaces;
 using SmartFarm.Domain.Entities;
 using SmartFarm.Domain.Enums;
 using SmartFarm.Infrastructure.Persistence;
+using SmartFarm.Infrastructure.Platform;
 using Xunit;
 
 namespace SmartFarm.Api.Tests;
@@ -129,5 +130,27 @@ public sealed class ContractExpiryWorkerTests
         Assert.Equal(0, await RunAsync(f, today.AddDays(30)));
         Assert.True(await RunAsync(f, today.AddYears(1).AddDays(-20)) > 0); // kỳ mới còn 20 ngày → nhắc lại
         Assert.Equal(2, (await ContractNotesAsync(f, "owner-a@example.com")).Count);
+    }
+
+    [Fact]
+    public async Task Configured_expiry_warning_days_controls_when_owner_is_notified()
+    {
+        using var f = new TestApplicationFactory(); var seed = await f.SeedAsync();
+        using (var scope = f.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+            await PlatformSettingsStore.EnsureDefaultsAsync(db, CancellationToken.None);
+            (await db.PlatformSettings.SingleAsync(x => x.Key == PlatformSettingKeys.ContractExpiryWarningDays)).Value = "45";
+            await db.SaveChangesAsync();
+        }
+
+        var today = new DateOnly(2026, 11, 18);
+        await AddContractAsync(f, seed, today.AddDays(40), "HD-EXP-45");
+
+        Assert.True(await RunAsync(f, today) >= 2);
+        var ownerNote = Assert.Single(await ContractNotesAsync(f, "owner-a@example.com"));
+        Assert.Contains("HD-EXP-45", ownerNote.Message);
+        Assert.Contains("còn 40 ngày", ownerNote.Message);
+        Assert.Equal(45, ContractExpiryWorker.MilestoneFor(40, 45));
     }
 }

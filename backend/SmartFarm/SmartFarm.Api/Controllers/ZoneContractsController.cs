@@ -91,16 +91,16 @@ public sealed class ZoneContractsController(IZoneContractService contractService
         return Ok(await contractService.RequestPackageRenewalAsync(User.GetUserId(), GetEnforcedTenantId(), id, command, ct));
     }
 
-    /// <summary>Cảnh báo các hợp đồng sắp hết hạn (mặc định nhắc trước ít nhất 30 ngày)</summary>
+    /// <summary>Cảnh báo các hợp đồng sắp hết hạn (mặc định dùng cấu hình contract.expiry_warning_days nếu không truyền daysThreshold)</summary>
     [HttpGet("api/v1/zone-contracts/expiring")]
     [Authorize(Roles = "FarmOwner,PlatformAdmin,PlatformTechnician")]
     public async Task<ActionResult<IReadOnlyList<ExpiringContractAlertView>>> GetExpiring(
         [FromQuery] Guid? farmId = null,
-        [FromQuery] int daysThreshold = 30,
+        [FromQuery] int? daysThreshold = null,
         CancellationToken ct = default,
         [FromQuery] Guid? zoneId = null)
     {
-        return Ok(await contractService.GetExpiringContractsAsync(User.GetUserId(), GetEnforcedTenantId(), farmId, daysThreshold, ct, zoneId));
+        return Ok(await contractService.GetExpiringContractsAsync(User.GetUserId(), GetEnforcedTenantId(), farmId, daysThreshold ?? 0, ct, zoneId));
     }
 
     /// <summary>Danh sách khấu hao thiết bị theo Zone</summary>

@@ -581,8 +581,12 @@ public sealed class ZoneContractService(SmartFarmDbContext db, TimeProvider cloc
 
     public async Task<IReadOnlyList<ExpiringContractAlertView>> GetExpiringContractsAsync(Guid ownerId, Guid? tenantId, Guid? farmId, int daysThreshold, CancellationToken ct, Guid? zoneId = null)
     {
+        var effectiveDays = daysThreshold > 0
+            ? daysThreshold
+            : (int)Math.Round(await Platform.PlatformSettingsStore.GetDecimalAsync(db, Platform.PlatformSettingKeys.ContractExpiryWarningDays, ct), MidpointRounding.AwayFromZero);
+        effectiveDays = Math.Clamp(effectiveDays, 1, 365);
         var today = DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime);
-        var thresholdDate = today.AddDays(daysThreshold);
+        var thresholdDate = today.AddDays(effectiveDays);
 
         var query = db.ZoneContracts
             .Include(c => c.Farm)

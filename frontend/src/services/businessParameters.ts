@@ -7,6 +7,7 @@ export interface BusinessParameters {
   rainGuardThresholdPercent: number;
   repeatPurchaseDiscountPercent: number;
   renewalDiscountPercent: number;
+  contractExpiryWarningDays: number;
 }
 
 /** Chỉ dùng tạm khi chưa tải xong hoặc server không trả lời; khớp giá trị mặc định ở backend. */
@@ -15,6 +16,7 @@ export const FALLBACK_BUSINESS_PARAMETERS: BusinessParameters = {
   rainGuardThresholdPercent: 70,
   repeatPurchaseDiscountPercent: 15,
   renewalDiscountPercent: 10,
+  contractExpiryWarningDays: 30,
 };
 
 let cached: BusinessParameters | null = null;
@@ -32,6 +34,7 @@ export const fetchBusinessParameters = async (force = false): Promise<BusinessPa
           rainGuardThresholdPercent: Number(d.rainGuardThresholdPercent ?? FALLBACK_BUSINESS_PARAMETERS.rainGuardThresholdPercent),
           repeatPurchaseDiscountPercent: Number(d.repeatPurchaseDiscountPercent ?? FALLBACK_BUSINESS_PARAMETERS.repeatPurchaseDiscountPercent),
           renewalDiscountPercent: Number(d.renewalDiscountPercent ?? FALLBACK_BUSINESS_PARAMETERS.renewalDiscountPercent),
+          contractExpiryWarningDays: Number(d.contractExpiryWarningDays ?? FALLBACK_BUSINESS_PARAMETERS.contractExpiryWarningDays),
         };
         return cached;
       })

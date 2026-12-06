@@ -101,7 +101,8 @@ public sealed class PlatformAdminService(
         await PlatformSettingsStore.GetDecimalAsync(db, PlatformSettingKeys.DepositPercent, ct),
         await PlatformSettingsStore.GetDecimalAsync(db, PlatformSettingKeys.RainGuardThresholdPercent, ct),
         await PlatformSettingsStore.GetDecimalAsync(db, PlatformSettingKeys.RepeatPurchaseDiscountPercent, ct),
-        await PlatformSettingsStore.GetDecimalAsync(db, PlatformSettingKeys.RenewalDiscountPercent, ct));
+        await PlatformSettingsStore.GetDecimalAsync(db, PlatformSettingKeys.RenewalDiscountPercent, ct),
+        await PlatformSettingsStore.GetDecimalAsync(db, PlatformSettingKeys.ContractExpiryWarningDays, ct));
 
     public async Task<IReadOnlyList<PlatformSettingView>> UpdateSettingsAsync(IReadOnlyList<UpdatePlatformSettingItem> updates, Guid updatedByUserId, CancellationToken ct)
     {

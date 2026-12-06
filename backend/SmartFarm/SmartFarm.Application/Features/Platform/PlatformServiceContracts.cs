@@ -17,7 +17,12 @@ public sealed record AuditLogPagedResult(IReadOnlyList<AuditLogView> Items, int 
 
 // ─── Platform Settings ────────────────────────────────────────────────────────
 /// <summary>Tham số nghiệp vụ hiện hành mà web/mobile cần để hiển thị; đọc từ platform_settings (mọi vai trò đã đăng nhập đều đọc được).</summary>
-public sealed record BusinessParametersView(decimal DepositPercent, decimal RainGuardThresholdPercent, decimal RepeatPurchaseDiscountPercent, decimal RenewalDiscountPercent);
+public sealed record BusinessParametersView(
+    decimal DepositPercent,
+    decimal RainGuardThresholdPercent,
+    decimal RepeatPurchaseDiscountPercent,
+    decimal RenewalDiscountPercent,
+    decimal ContractExpiryWarningDays = 30);
 public sealed record PlatformSettingView(string Key, string Value, string Group, string DataType, string? Description, bool IsSecret, DateTime? UpdatedAtUtc);
 public sealed record UpdatePlatformSettingItem(string Key, string Value);
 

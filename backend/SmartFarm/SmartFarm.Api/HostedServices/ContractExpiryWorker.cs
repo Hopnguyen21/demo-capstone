@@ -4,13 +4,14 @@ using SmartFarm.Application.Features.Notifications;
 using SmartFarm.Domain.Entities;
 using SmartFarm.Domain.Enums;
 using SmartFarm.Infrastructure.Persistence;
+using SmartFarm.Infrastructure.Platform;
 
 namespace SmartFarm.Api.HostedServices;
 
 /// <summary>
 /// Gửi thông báo khi hợp đồng Zone sắp hết hạn hoặc vừa hết hạn, cho Chủ trang trại của Tenant và các Admin (Admin là người gia hạn).
-/// Mốc nhắc: còn 30, 14, 7 ngày và khi đã hết hạn (trong 7 ngày đầu). Mỗi (hợp đồng, ngày hết hạn, mốc, người nhận) chỉ nhắc MỘT lần,
-/// kể cả khi đã đọc; gia hạn xong ngày hết hạn đổi nên kỳ sau nhắc lại từ đầu.
+/// Mốc nhắc: còn xx ngày (cấu hình qua contract.expiry_warning_days, mặc định 30), 14, 7 ngày và khi đã hết hạn (trong 7 ngày đầu).
+/// Mỗi (hợp đồng, ngày hết hạn, mốc, người nhận) chỉ nhắc MỘT lần, kể cả khi đã đọc; gia hạn xong ngày hết hạn đổi nên kỳ sau nhắc lại từ đầu.
 /// </summary>
 public sealed class ContractExpiryWorker(
     IServiceScopeFactory scopes,
@@ -48,7 +49,9 @@ public sealed class ContractExpiryWorker(
     /// <summary>Một lượt quét (gọi trực tiếp được khi kiểm thử với đồng hồ giả). Trả số thông báo MỚI được tạo.</summary>
     public static async Task<int> NotifyOnceAsync(SmartFarmDbContext db, INotificationService notifications, DateOnly today, CancellationToken ct)
     {
-        var limit = today.AddDays(Milestones[0]);
+        var configuredDays = await PlatformSettingsStore.GetDecimalAsync(db, PlatformSettingKeys.ContractExpiryWarningDays, ct);
+        var warningDays = Math.Clamp((int)Math.Round(configuredDays, MidpointRounding.AwayFromZero), 1, 365);
+        var limit = today.AddDays(warningDays);
         var oldest = today.AddDays(-7);
         var contracts = await db.ZoneContracts.AsNoTracking()
             .Include(c => c.Zone)
@@ -70,7 +73,7 @@ public sealed class ContractExpiryWorker(
         foreach (var c in contracts)
         {
             var days = c.EndDate.DayNumber - today.DayNumber;
-            var milestone = MilestoneFor(days);
+            var milestone = MilestoneFor(days, warningDays);
             var expired = days < 0;
             var title = expired ? "Hợp đồng đã hết hạn" : "Hợp đồng sắp hết hạn";
             var zone = c.Zone?.Name ?? "Zone";
@@ -98,11 +101,23 @@ public sealed class ContractExpiryWorker(
         return created;
     }
 
-    /// <summary>Mốc đang áp dụng cho số ngày còn lại: mốc nhỏ nhất mà ngày còn lại đã chạm tới (30 → 14 → 7 → 0).</summary>
-    public static int MilestoneFor(int daysRemaining)
+    /// <summary>Danh sách mốc nhắc (giảm dần) theo ngưỡng cảnh báo xx ngày của Admin.</summary>
+    public static int[] BuildMilestones(int warningDays)
     {
-        var current = Milestones[0];
-        foreach (var m in Milestones)
+        var clamped = Math.Clamp(warningDays, 1, 365);
+        var list = new List<int> { clamped };
+        if (clamped > 14) list.Add(14);
+        if (clamped > 7) list.Add(7);
+        list.Add(0);
+        return [.. list];
+    }
+
+    /// <summary>Mốc đang áp dụng cho số ngày còn lại: mốc nhỏ nhất mà ngày còn lại đã chạm tới (xx → 14 → 7 → 0).</summary>
+    public static int MilestoneFor(int daysRemaining, int warningDays = 30)
+    {
+        var milestones = BuildMilestones(warningDays);
+        var current = milestones[0];
+        foreach (var m in milestones)
             if (daysRemaining <= m) current = m;
         return current;
     }

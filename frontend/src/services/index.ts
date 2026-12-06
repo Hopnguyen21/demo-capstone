@@ -2444,9 +2444,10 @@ export const zoneContractService = {
   },
 
   /** GET /api/v1/zone-contracts/expiring */
-  getExpiringContracts: async (farmId?: string, daysThreshold: number = 30): Promise<any[]> => {
+  getExpiringContracts: async (farmId?: string, daysThreshold?: number): Promise<any[]> => {
     try {
-      const params: any = { daysThreshold };
+      const params: any = {};
+      if (daysThreshold != null && daysThreshold > 0) params.daysThreshold = daysThreshold;
       if (farmId) params.farmId = farmId;
       const res = await apiClient.get('/api/v1/zone-contracts/expiring', { params });
       return res.data ?? [];

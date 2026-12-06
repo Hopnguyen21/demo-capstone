@@ -15,6 +15,7 @@ public static class PlatformSettingKeys
     public const string DepositPercent = "contract.deposit_percent";
     public const string RepeatPurchaseDiscountPercent = "contract.repeat_purchase_discount_percent";
     public const string RenewalDiscountPercent = "contract.renewal_discount_percent";
+    public const string ContractExpiryWarningDays = "contract.expiry_warning_days";
     public const string AiMinimumConfidence = "ai.minimum_confidence";
     public const string AiTelemetryFreshnessMinutes = "ai.telemetry_freshness_minutes";
     /// <summary>Khoá Gemini do Admin nhập (lưu mã hoá, xem SecretProtector) và model; ưu tiên hơn cấu hình môi trường.</summary>
@@ -46,6 +47,8 @@ public static class PlatformSettingsStore
             "Giảm giá (%) khi cùng Zone mua lại trong 2 tháng."),
         new(PlatformSettingKeys.RenewalDiscountPercent, 10m, 0m, 100m, "Contract", "Decimal",
             "Giảm giá (%) khi gia hạn từ hợp đồng gốc."),
+        new(PlatformSettingKeys.ContractExpiryWarningDays, 30m, 1m, 365m, "Contract", "Integer",
+            "Số ngày trước khi hết hạn hợp đồng để bắt đầu gửi thông báo nhắc nhở cho Chủ trang trại và Admin."),
         new(PlatformSettingKeys.AiMinimumConfidence, 0.70m, 0m, 1m, "Ai", "Decimal",
             "Độ tin cậy tối thiểu (0–1) để đề xuất của AI được coi là Ready và có thể chấp nhận."),
         new(PlatformSettingKeys.AiTelemetryFreshnessMinutes, 5m, 1m, 1440m, "Ai", "Integer",
