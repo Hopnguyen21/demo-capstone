@@ -27,21 +27,21 @@ export const HomePage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#f8faf9] text-slate-800 font-sans selection:bg-emerald-500 selection:text-white">
+    <div className="min-h-screen overflow-x-hidden bg-[#f8faf9] text-slate-800 font-sans selection:bg-emerald-500 selection:text-white">
       {/* ─────────────────────────────────────────────────────────── */}
       {/* 1. TOP ANNOUNCEMENT BAR                                     */}
       {/* ─────────────────────────────────────────────────────────── */}
       <div className="bg-gradient-to-r from-emerald-800 via-emerald-700 to-emerald-800 text-emerald-100 text-xs py-2 px-4 border-b border-emerald-600/50">
-        <div className="max-w-7xl mx-auto flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-400 text-slate-950 uppercase tracking-wider">
+        <div className="max-w-7xl mx-auto flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <span className="inline-flex shrink-0 whitespace-nowrap items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-400 text-slate-950 uppercase tracking-wider">
               Mới 2026
             </span>
-            <span className="truncate">
+            <span className="truncate min-w-0">
               Khởi tạo Nông trang số hóa chuẩn VietGAP & Tích hợp Trợ lý AI Gemini Nông học chuyên sâu.
             </span>
           </div>
-          <div className="hidden md:flex items-center gap-4 text-[11px] text-emerald-200">
+          <div className="hidden md:flex shrink-0 items-center gap-4 text-[11px] text-emerald-200">
             <span className="flex items-center gap-1"><Phone size={12} /> Hotline hỗ trợ: 1900 6899</span>
             <span>•</span>
             <span className="flex items-center gap-1"><ShieldCheck size={12} /> Bảo hành phần cứng LoRa 24 tháng</span>
@@ -53,16 +53,16 @@ export const HomePage: React.FC = () => {
       {/* 2. STICKY GLASSMORPHIC HEADER NAVIGATION                     */}
       {/* ─────────────────────────────────────────────────────────── */}
       <header className="sticky top-0 z-50 backdrop-blur-md bg-white/90 border-b border-emerald-100 shadow-xs transition-all">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-20 flex items-center justify-between">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-16 sm:h-20 flex items-center justify-between gap-2">
           {/* Logo Brand */}
-          <Link to="/" className="flex items-center gap-3 group">
-            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#119653] to-emerald-700 flex items-center justify-center text-white shadow-md shadow-emerald-700/20 group-hover:scale-105 transition-transform">
-              <Sprout size={24} className="stroke-[2.2]" />
+          <Link to="/" className="flex items-center gap-2 sm:gap-3 group shrink-0">
+            <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-gradient-to-br from-[#119653] to-emerald-700 flex items-center justify-center text-white shadow-md shadow-emerald-700/20 group-hover:scale-105 transition-transform shrink-0">
+              <Sprout size={20} className="sm:w-6 sm:h-6 stroke-[2.2]" />
             </div>
             <div>
-              <div className="flex items-center gap-1.5">
-                <span className="text-xl font-black tracking-tight text-[#119653]">SmartFarm</span>
-                <span className="text-xs font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-[#119653] border border-emerald-300">
+              <div className="flex items-center gap-1 sm:gap-1.5">
+                <span className="text-lg sm:text-xl font-black tracking-tight text-[#119653]">SmartFarm</span>
+                <span className="text-[10px] sm:text-xs font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-[#119653] border border-emerald-300">
                   IoT
                 </span>
               </div>
@@ -81,10 +81,10 @@ export const HomePage: React.FC = () => {
           </nav>
 
           {/* Action Buttons: Đăng nhập, Đăng ký */}
-          <div className="flex items-center gap-2.5 sm:gap-3">
+          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
             <Link
               to="/login"
-              className="px-3.5 py-2 text-xs sm:text-sm font-bold text-slate-700 hover:text-[#119653] hover:bg-slate-100 rounded-xl transition-all border border-transparent"
+              className="px-2.5 sm:px-3.5 py-2 text-xs sm:text-sm font-bold text-slate-700 hover:text-[#119653] hover:bg-slate-100 rounded-xl transition-all border border-transparent whitespace-nowrap"
               id="btn-login-nav"
             >
               Đăng nhập
@@ -92,11 +92,11 @@ export const HomePage: React.FC = () => {
 
             <Link
               to="/register"
-              className="px-4 sm:px-5 py-2 sm:py-2.5 text-xs sm:text-sm font-bold text-white bg-gradient-to-r from-[#119653] via-emerald-600 to-emerald-500 hover:opacity-95 rounded-xl shadow-md shadow-emerald-700/20 transition-all transform hover:-translate-y-0.5 flex items-center gap-1.5"
+              className="px-3 sm:px-5 py-2 sm:py-2.5 text-xs sm:text-sm font-bold text-white bg-gradient-to-r from-[#119653] via-emerald-600 to-emerald-500 hover:opacity-95 rounded-xl shadow-md shadow-emerald-700/20 transition-all transform hover:-translate-y-0.5 flex items-center gap-1 sm:gap-1.5 whitespace-nowrap"
               id="btn-register-nav"
             >
               <span>Đăng ký ngay</span>
-              <ArrowRight size={15} />
+              <ArrowRight size={14} className="sm:w-[15px] sm:h-[15px] shrink-0" />
             </Link>
           </div>
         </div>
@@ -114,12 +114,12 @@ export const HomePage: React.FC = () => {
             {/* Left Content */}
             <div className="lg:col-span-7 space-y-6 text-left">
               {/* Asian Cultural & High-Tech Badge */}
-              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white border border-emerald-200/90 shadow-xs">
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-600 animate-pulse" />
-                <span className="text-xs font-bold text-[#119653] tracking-wide">
+              <div className="inline-flex items-center gap-2 px-3 sm:px-3.5 py-1.5 rounded-full bg-white border border-emerald-200/90 shadow-xs max-w-full">
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-600 animate-pulse shrink-0" />
+                <span className="text-[11px] sm:text-xs font-bold text-[#119653] tracking-wide">
                   HỆ THỐNG QUẢN TRỊ NÔNG NGHIỆP THÔNG MINH SỐ 1
                 </span>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 shrink-0 whitespace-nowrap">
                   Chuẩn VietGAP
                 </span>
               </div>
