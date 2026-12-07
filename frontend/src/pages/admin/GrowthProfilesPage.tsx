@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect } from 'react';
 import { CropRangeBand } from '../../components/ui/BaseUI';
 import {
@@ -356,14 +357,11 @@ export const GrowthProfilesPage: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* Header & Bộ chọn Hồ sơ Sinh trưởng */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <PageHeader>
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 flex items-center gap-2">
-            <Activity className="text-[#119653]" size={24} /> Cấu hình Hồ sơ Sinh trưởng & Ngưỡng Vi khí hậu Mẫu
+          <h1 className={pageTitleClassName}>
+            <Activity className="text-[#119653]" size={24} /> Hồ sơ sinh trưởng
           </h1>
-          <p className="text-xs sm:text-sm text-slate-600 mt-1">
-            Cơ chế Crop-aware 4 tầng: Cây ➔ Giống ➔ Hồ sơ sinh trưởng ➔ Giai đoạn ➔ Dải ngưỡng vi khí hậu thích ứng tự động IoT.
-          </p>
         </div>
 
         {/* Dropdown Selector chọn Hồ sơ Sinh trưởng */}
@@ -389,7 +387,7 @@ export const GrowthProfilesPage: React.FC = () => {
           </select>
           {loadingStages && <RefreshCw className="w-4 h-4 text-emerald-600 animate-spin mr-1" />}
         </div>
-      </div>
+      </PageHeader>
 
       {/* Profile Overview Banner */}
       <div className="p-5 sm:p-6 bg-white border border-slate-200 rounded-2xl shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">

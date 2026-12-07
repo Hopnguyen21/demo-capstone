@@ -8,7 +8,7 @@ import { Actuator } from '../../types';
 
 interface ActuatorControlGridProps {
   actuators: Actuator[];
-  onToggleActuator: (actuatorId: string, targetState: 'ON' | 'OFF', durationMinutes?: number) => Promise<void>;
+  onToggleActuator: (actuatorId: string, targetState: 'ON' | 'OFF', durationMinutes?: number, overrideActiveSchedules?: boolean) => Promise<void>;
   isProcessing?: boolean;
 }
 
@@ -49,7 +49,7 @@ export const ActuatorControlGrid: React.FC<ActuatorControlGridProps> = ({
   const handleRequestClick = (act: Actuator, state: 'ON' | 'OFF') => {
     setSelectedActuator(act);
     setTargetState(state);
-    setDurationMinutes(15);
+    setDurationMinutes(Math.min(15, act.maxDurationMinutes ?? 30));
     checkInterlockSafety(act, state);
     setIsModalOpen(true);
   };
@@ -61,7 +61,7 @@ export const ActuatorControlGrid: React.FC<ActuatorControlGridProps> = ({
     }
     setIsModalOpen(false);
 
-    await onToggleActuator(selectedActuator.actuatorId, targetState, durationMinutes);
+    await onToggleActuator(selectedActuator.actuatorId, targetState, durationMinutes, targetState === "ON" && selectedActuator.status === "ON");
   };
 
   const getActuatorTypeIcon = (type: Actuator['actuatorType'], isOn: boolean) => {
@@ -109,6 +109,8 @@ export const ActuatorControlGrid: React.FC<ActuatorControlGridProps> = ({
     }
   };
 
+  const lockedActuators = effectiveActuators.filter(actuator => actuator.emergencyLocked);
+  const confirmedStops = lockedActuators.filter(actuator => ['Cancelled', 'Acknowledged'].includes(actuator.emergencyStopStatus ?? '')).length;
   const onCount = effectiveActuators.filter(a => a.status === 'ON').length;
   const offCount = effectiveActuators.filter(a => a.status === 'OFF').length;
 
@@ -192,6 +194,11 @@ export const ActuatorControlGrid: React.FC<ActuatorControlGridProps> = ({
       ) : (
         /* Grid of Actuator Cards */
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {lockedActuators.length > 0 && (
+            <p className="col-span-full rounded-lg bg-rose-50 p-3 text-sm font-semibold text-rose-800">
+              Đã xác nhận dừng {confirmedStops}/{lockedActuators.length} thiết bị
+            </p>
+          )}
           {effectiveActuators.map(act => {
             const isOn = act.status === 'ON';
             const isError = act.status === 'ERROR';
@@ -278,11 +285,37 @@ export const ActuatorControlGrid: React.FC<ActuatorControlGridProps> = ({
                       size="sm"
                       className="w-full font-bold shadow-xs py-2 text-xs flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-700"
                       onClick={() => handleRequestClick(act, 'ON')}
-                      disabled={isProcessing}
+                      disabled={isProcessing || act.emergencyLocked}
                     >
                       <Power size={15} />
                       KÍCH HOẠT BẬT
                     </Button>
+                  )}
+                  {isOn && act.activeSource && act.activeSource !== 'Manual' && !act.emergencyLocked && (
+                    <Button variant="success" size="sm" className="mt-2 w-full"
+                      onClick={() => handleRequestClick(act, 'ON')} disabled={isProcessing}>
+                      Dừng lượt hiện tại và tưới thủ công
+                    </Button>
+                  )}
+                  {isOn && act.activeSource && (
+                    <p className="mt-2 text-slate-600">
+                      {act.activeSource === 'Manual' ? 'Đang tưới thủ công'
+                        : act.activeSource === 'Schedule' ? 'Đang tưới theo lịch'
+                          : act.activeSource === 'AutoRule' ? 'Đang tưới theo quy tắc tự động'
+                            : 'Đang chạy'}
+                    </p>
+                  )}
+                  {act.emergencyLocked && (
+                    <p className="mt-2 text-rose-700">
+                      Đang khóa dừng khẩn cấp · {['Cancelled', 'Acknowledged'].includes(act.emergencyStopStatus ?? '')
+                        ? 'Đã xác nhận dừng'
+                        : ['Failed', 'TimedOut'].includes(act.emergencyStopStatus ?? '')
+                          ? 'Chưa xác nhận dừng'
+                          : 'Đang chờ xác nhận dừng'}
+                    </p>
+                  )}
+                  {act.automationHoldUntilUtc && Date.parse(act.automationHoldUntilUtc) > Date.now() && (
+                    <p className="mt-2 text-amber-800">Tạm giữ tự động đến {new Date(act.automationHoldUntilUtc).toLocaleTimeString('vi-VN')}</p>
                   )}
                 </div>
               </div>
@@ -334,13 +367,13 @@ export const ActuatorControlGrid: React.FC<ActuatorControlGridProps> = ({
                 <input
                   type="range"
                   min={1}
-                  max={30}
+                  max={Math.min(30, selectedActuator?.maxDurationMinutes ?? 30)}
                   value={durationMinutes}
                   onChange={(e) => setDurationMinutes(Number(e.target.value))}
                   className="w-full accent-amber-600 cursor-pointer"
                 />
                 <p className="text-[11px] text-amber-800 leading-tight">
-                  Tối đa 30 phút/lần kích hoạt. Rơ-le tự ngắt cứng ngay cả khi mất kết nối mạng.
+                  Tối đa {Math.min(30, selectedActuator?.maxDurationMinutes ?? 30)} phút/lần kích hoạt. Rơ-le tự ngắt cứng ngay cả khi mất kết nối mạng.
                 </p>
               </div>
             )}

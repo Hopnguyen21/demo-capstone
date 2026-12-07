@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect } from 'react';
 import {
   Database, Download, RotateCcw, Plus, ShieldCheck, AlertTriangle,
@@ -141,18 +142,10 @@ export const BackupRestorePage: React.FC = () => {
   return (
     <div className="space-y-6 pb-12">
       {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-6 rounded-2xl border border-slate-200 shadow-xs">
-        <div className="flex items-center gap-3">
-          <div className="p-3 bg-emerald-50 text-[#119653] rounded-xl border border-emerald-100">
-            <Database size={24} />
-          </div>
-          <div>
-            <h1 className="text-xl font-bold text-slate-900 tracking-tight">Sao Lưu &amp; Khôi Phục Dữ Liệu Toàn Hệ Thống</h1>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Tạo bản sao lưu nén (.sfbackup) chuẩn định dạng 2 tệp (manifest + data), kiểm tra toàn vẹn SHA-256 độc lập và khôi phục an toàn.
-            </p>
-          </div>
-        </div>
+      <PageHeader>
+        <h1 className={pageTitleClassName}>
+          <Database size={24} /> Sao lưu và khôi phục
+        </h1>
 
         <div className="flex items-center gap-2">
           <Button
@@ -173,7 +166,7 @@ export const BackupRestorePage: React.FC = () => {
             <span>{creating ? 'Đang tạo sao lưu...' : 'Tạo Bản Sao Lưu Mới'}</span>
           </Button>
         </div>
-      </div>
+      </PageHeader>
 
       {/* System Status Banner */}
       {status && (

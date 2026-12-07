@@ -59,6 +59,50 @@ public sealed class AiAdvisoryService(
         return await AskInternalAsync(ownerId, tenantId, zoneId, command, true, cancellationToken);
     }
 
+    public async Task<IReadOnlyList<AiConversationView>> ListConversationsAsync(Guid ownerId, Guid tenantId, Guid zoneId, CancellationToken ct)
+    {
+        await EnsureZoneAccessAsync(ownerId, tenantId, zoneId, ownerOnly: true, ct);
+        var legacy = await db.AiConsultationRequests.Where(x => x.TenantId == tenantId && x.ZoneId == zoneId && x.RequestedByUserId == ownerId && x.ConversationId == null && x.HiddenAtUtc == null).OrderBy(x => x.CreatedAtUtc).ToListAsync(ct);
+        if (legacy.Count > 0)
+        {
+            var conversation = new AiConversation { TenantId = tenantId, ZoneId = zoneId, OwnerUserId = ownerId, Title = "Lịch sử trước đây" };
+            db.AiConversations.Add(conversation);
+            foreach (var request in legacy) request.Conversation = conversation;
+            await db.SaveChangesAsync(ct);
+        }
+        return await db.AiConversations.AsNoTracking().Where(x => x.OwnerUserId == ownerId && x.TenantId == tenantId && x.ZoneId == zoneId && x.ArchivedAtUtc == null && db.AiConsultationRequests.Any(r => r.ConversationId == x.Id && r.HiddenAtUtc == null))
+            .OrderByDescending(x => x.UpdatedAtUtc ?? x.CreatedAtUtc).Select(x => new AiConversationView(x.Id, x.ZoneId, x.Title, x.CreatedAtUtc, x.UpdatedAtUtc)).ToListAsync(ct);
+    }
+
+    public async Task<AiHistoryView> GetConversationHistoryAsync(Guid ownerId, Guid tenantId, Guid zoneId, Guid conversationId, CancellationToken ct)
+    {
+        await EnsureZoneAccessAsync(ownerId, tenantId, zoneId, ownerOnly: true, ct);
+        if (!await db.AiConversations.AnyAsync(x => x.Id == conversationId && x.OwnerUserId == ownerId && x.TenantId == tenantId && x.ZoneId == zoneId && x.ArchivedAtUtc == null, ct))
+            throw new ResourceNotFoundException("AI conversation was not found.");
+        var rows = await db.AiRecommendations.AsNoTracking().Include(x => x.ConsultationRequest)
+            .Where(x => x.TenantId == tenantId && x.ZoneId == zoneId && x.ConsultationRequest.ConversationId == conversationId && x.ConsultationRequest.HiddenAtUtc == null)
+            .OrderBy(x => x.CreatedAtUtc).ToListAsync(ct);
+        return new AiHistoryView(zoneId, rows.Select(ToView).ToList());
+    }
+
+    public async Task<AiConversationView> CreateConversationAsync(Guid ownerId, Guid tenantId, Guid zoneId, string? title, CancellationToken ct)
+    {
+        var zone = await EnsureZoneAccessAsync(ownerId, tenantId, zoneId, ownerOnly: true, ct);
+        var conversation = new AiConversation { TenantId = tenantId, ZoneId = zoneId, OwnerUserId = ownerId, Title = string.IsNullOrWhiteSpace(title) ? "Cuộc trò chuyện mới" : title.Trim() };
+        db.AiConversations.Add(conversation);
+        await db.SaveChangesAsync(ct);
+        return new(conversation.Id, zoneId, conversation.Title, conversation.CreatedAtUtc, conversation.UpdatedAtUtc);
+    }
+
+    public async Task ArchiveConversationAsync(Guid ownerId, Guid tenantId, Guid zoneId, Guid conversationId, CancellationToken ct)
+    {
+        await EnsureZoneAccessAsync(ownerId, tenantId, zoneId, ownerOnly: true, ct);
+        var conversation = await db.AiConversations.SingleOrDefaultAsync(x => x.Id == conversationId && x.OwnerUserId == ownerId && x.TenantId == tenantId && x.ZoneId == zoneId && x.ArchivedAtUtc == null, ct)
+            ?? throw new ResourceNotFoundException("AI conversation was not found.");
+        conversation.ArchivedAtUtc = clock.GetUtcNow().UtcDateTime;
+        await db.SaveChangesAsync(ct);
+    }
+
     public async Task<AiDecisionResult> DecideAsync(Guid ownerId, Guid tenantId, Guid zoneId, DecideRecommendationCommand command, CancellationToken cancellationToken)
     {
         await RefreshSettingsAsync(cancellationToken);
@@ -124,7 +168,7 @@ public sealed class AiAdvisoryService(
                 recommendation.Status = AiRecommendationStatus.Superseded;
                 db.AiRecommendationDecisions.Add(decision);
                 await db.SaveChangesAsync(cancellationToken);
-                followUp = await AskInternalAsync(ownerId, tenantId, zoneId, new AskAiCommand(followUpQuestion, recommendation.Id), false, cancellationToken);
+                followUp = await AskInternalAsync(ownerId, tenantId, zoneId, new AskAiCommand(followUpQuestion, recommendation.Id, recommendation.ConsultationRequest.ConversationId), false, cancellationToken);
                 decision.FollowUpConsultationId = followUp.ConsultationRequestId;
                 await db.SaveChangesAsync(cancellationToken);
                 break;
@@ -163,6 +207,10 @@ public sealed class AiAdvisoryService(
     private async Task<AiRecommendationView> AskInternalAsync(Guid ownerId, Guid tenantId, Guid zoneId, AskAiCommand command, bool checkRateLimit, CancellationToken cancellationToken)
     {
         var question = Required(command.Question, "question", 2000, 3);
+        var conversation = command.ConversationId.HasValue
+            ? await db.AiConversations.SingleOrDefaultAsync(x => x.Id == command.ConversationId && x.OwnerUserId == ownerId && x.TenantId == tenantId && x.ZoneId == zoneId && x.ArchivedAtUtc == null, cancellationToken)
+                ?? throw new ResourceNotFoundException("AI conversation was not found.")
+            : null;
 
         RejectPromptInjection(question);
 
@@ -224,6 +272,7 @@ public sealed class AiAdvisoryService(
             };
         var request = new AiConsultationRequest
         {
+            ConversationId = conversation?.Id,
             TenantId = tenantId,
             FarmId = zone.Field.FarmId,
             ZoneId = zoneId,
@@ -234,6 +283,11 @@ public sealed class AiAdvisoryService(
             MissingDataCsv = context.MissingData.Count == 0 ? null : string.Join(',', context.MissingData),
             Status = AiConsultationStatus.Pending
         };
+        if (conversation is not null)
+        {
+            conversation.UpdatedAtUtc = clock.GetUtcNow().UtcDateTime;
+            if (conversation.Title == "Cuộc trò chuyện mới") conversation.Title = question.Length > 80 ? question[..80] : question;
+        }
         db.AiConsultationRequests.Add(request);
         await db.SaveChangesAsync(cancellationToken);
 
@@ -2155,6 +2209,7 @@ public sealed class AiAdvisoryService(
 
     private static AiRecommendationView ToView(AiRecommendation x) => new(
         x.Id, x.ConsultationRequestId, x.ZoneId, x.ConsultationRequest?.Question ?? string.Empty,
+        x.ConsultationRequest?.ConversationId,
         x.Summary, x.Details, ParseLimitations(x.Limitations), x.Confidence,
         x.Status, x.IsActionable, x.ValidUntilUtc, x.ProposedActuatorId,
         x.ProposedAction, x.ProposedDurationSeconds, x.CreatedAtUtc,

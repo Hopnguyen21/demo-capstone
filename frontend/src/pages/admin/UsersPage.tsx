@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from '@/app/providers/AuthContext';
 import { userService, tenantService } from '../../services';
@@ -5,9 +6,11 @@ import { extractApiError } from '../../services/api';
 import { Button, Input, Modal, StatusBadge } from '../../components/ui/BaseUI';
 import {
   Users, Plus, Search, ShieldCheck, Mail, Phone, Edit2, Lock,
-  Unlock, KeyRound, Trash2, RefreshCw, AlertTriangle, CheckCircle2,
+  Unlock, KeyRound, UserX, UserCheck, RefreshCw, AlertTriangle, CheckCircle2,
   Building2, Wrench, Sprout, HardHat, ShieldAlert, X
 } from 'lucide-react';
+
+const usersPerPage = 10;
 
 interface UserItem {
   userId: string;
@@ -60,6 +63,7 @@ export const UsersPage: React.FC = () => {
   const [tenants, setTenants] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
   const [roleFilter, setRoleFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
 
@@ -74,7 +78,8 @@ export const UsersPage: React.FC = () => {
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [isResetPassOpen, setIsResetPassOpen] = useState(false);
-  const [isDeleteOpen, setIsDeleteOpen] = useState(false);
+  const [isAccountStateOpen, setIsAccountStateOpen] = useState(false);
+  const [accountStateReason, setAccountStateReason] = useState('');
   const [isStatusOpen, setIsStatusOpen] = useState(false);
 
   const [selectedUser, setSelectedUser] = useState<UserItem | null>(null);
@@ -165,6 +170,36 @@ export const UsersPage: React.FC = () => {
       return matchSearch && matchRole && matchStatus;
     });
   }, [users, search, roleFilter, statusFilter]);
+
+  const pageCount = Math.max(1, Math.ceil(filteredUsers.length / usersPerPage));
+  const currentPage = Math.min(page, pageCount);
+  const pageStart = (currentPage - 1) * usersPerPage;
+  const visibleUsers = filteredUsers.slice(pageStart, pageStart + usersPerPage);
+
+  useEffect(() => {
+    setPage(previous => Math.min(previous, pageCount));
+  }, [pageCount]);
+
+  const pagination = (
+    <nav aria-label="Phân trang người dùng"
+      className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-4 py-3 text-xs text-slate-600"
+    >
+      <span>
+        {visibleUsers.length ? `${pageStart + 1}–${pageStart + visibleUsers.length} / ${filteredUsers.length} tài khoản` : '0 tài khoản'}
+      </span>
+      <div className="flex items-center gap-3">
+        <button type="button" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}
+          className="rounded-lg border border-slate-200 px-3 py-1.5 font-medium enabled:hover:bg-slate-50 disabled:opacity-40">
+          Trước
+        </button>
+        <span className="tabular-nums" aria-live="polite">Trang {currentPage} / {pageCount}</span>
+        <button type="button" disabled={currentPage === pageCount} onClick={() => setPage(currentPage + 1)}
+          className="rounded-lg border border-slate-200 px-3 py-1.5 font-medium enabled:hover:bg-slate-50 disabled:opacity-40">
+          Sau
+        </button>
+      </div>
+    </nav>
+  );
 
   // Handlers
   const handleOpenCreate = () => {
@@ -295,26 +330,26 @@ export const UsersPage: React.FC = () => {
     }
   };
 
-  const handleOpenDelete = (user: UserItem) => {
-    if (user.userId === currentUser?.userId) {
-      showToast('error', 'Bạn không thể xóa tài khoản của chính mình.');
-      return;
-    }
+  const reactivating = selectedUser?.status === 'Disabled';
+
+  const handleOpenAccountState = (user: UserItem) => {
     setSelectedUser(user);
     setModalError(null);
-    setIsDeleteOpen(true);
+    setAccountStateReason('');
+    setIsAccountStateOpen(true);
   };
 
-  const handleDeleteSubmit = async () => {
-    if (!selectedUser) return;
+  const handleAccountStateSubmit = async () => {
+    if (!selectedUser || !accountStateReason.trim()) return;
     setIsSubmitting(true);
+    setModalError(null);
     try {
-      await userService.deleteUser(selectedUser.userId);
-      showToast('success', `Đã xóa tài khoản ${selectedUser.fullName} khỏi hệ thống.`);
-      setIsDeleteOpen(false);
+      await userService.setUserEnabled(selectedUser.userId, reactivating, accountStateReason.trim());
+      showToast('success', reactivating ? 'Đã kích hoạt lại tài khoản.' : 'Đã vô hiệu hóa tài khoản.');
+      setIsAccountStateOpen(false);
       await loadData();
     } catch (err) {
-      setModalError(extractApiError(err) || 'Không thể xóa tài khoản này.');
+      setModalError(extractApiError(err) || 'Không thể cập nhật trạng thái tài khoản.');
     } finally {
       setIsSubmitting(false);
     }
@@ -322,6 +357,19 @@ export const UsersPage: React.FC = () => {
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
+      {/* Header Banner */}
+      <PageHeader>
+        <div>
+          <h1 className={pageTitleClassName}>
+            <Users className="text-[#119653]" size={24} /> Tài khoản và phân quyền
+          </h1>
+        </div>
+
+        <Button onClick={handleOpenCreate} className="shrink-0 shadow-sm">
+          <Plus size={16} className="mr-1.5" /> Thêm tài khoản mới
+        </Button>
+      </PageHeader>
+
       {/* Toast Alert */}
       {toast && (
         <div className={`fixed bottom-6 right-6 z-50 p-4 rounded-xl shadow-lg border flex items-center gap-2.5 text-xs font-semibold ${
@@ -333,19 +381,6 @@ export const UsersPage: React.FC = () => {
           <span>{toast.message}</span>
         </div>
       )}
-
-      {/* Header Banner */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-            <Users className="text-[#119653]" size={24} /> Quản lý Tài khoản & Phân quyền Hệ thống
-          </h1>
-        </div>
-
-        <Button onClick={handleOpenCreate} className="shrink-0 shadow-sm">
-          <Plus size={16} className="mr-1.5" /> Thêm tài khoản mới
-        </Button>
-      </div>
 
       {/* Stats Counter Bar */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
@@ -378,7 +413,7 @@ export const UsersPage: React.FC = () => {
           <Input
             placeholder="Tìm theo họ tên, email, sđt..."
             value={search}
-            onChange={e => setSearch(e.target.value)}
+            onChange={e => { setSearch(e.target.value); setPage(1); }}
             className="pl-9.5 text-xs"
           />
         </div>
@@ -389,7 +424,7 @@ export const UsersPage: React.FC = () => {
             <span className="font-medium">Vai trò:</span>
             <select
               value={roleFilter}
-              onChange={e => setRoleFilter(e.target.value)}
+              onChange={e => { setRoleFilter(e.target.value); setPage(1); }}
               className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white focus:ring-1 focus:ring-[#119653]"
             >
               <option value="ALL">Tất cả vai trò</option>
@@ -405,7 +440,7 @@ export const UsersPage: React.FC = () => {
             <span className="font-medium">Trạng thái:</span>
             <select
               value={statusFilter}
-              onChange={e => setStatusFilter(e.target.value)}
+              onChange={e => { setStatusFilter(e.target.value); setPage(1); }}
               className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white focus:ring-1 focus:ring-[#119653]"
             >
               <option value="ALL">Tất cả trạng thái</option>
@@ -440,14 +475,14 @@ export const UsersPage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
-              {filteredUsers.length === 0 ? (
+              {visibleUsers.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="text-center py-12 text-slate-400 italic">
                     {loading ? 'Đang tải danh sách tài khoản...' : 'Không tìm thấy người dùng phù hợp với bộ lọc.'}
                   </td>
                 </tr>
               ) : (
-                filteredUsers.map(u => {
+                visibleUsers.map(u => {
                   const roleCfg = ROLE_OPTIONS.find(r => r.value === u.role);
                   const isCurrent = u.userId === currentUser?.userId;
 
@@ -523,29 +558,30 @@ export const UsersPage: React.FC = () => {
                         {/* Lock / Unlock Toggle Button */}
                         <button
                           onClick={() => handleOpenStatus(u)}
-                          disabled={isCurrent}
+                          disabled={isCurrent || u.status === 'Disabled'}
                           className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                            isCurrent
+                            isCurrent || u.status === 'Disabled'
                               ? 'text-slate-300 cursor-not-allowed'
                               : u.status === 'Active'
                               ? 'text-amber-600 hover:text-amber-800 hover:bg-amber-50'
                               : 'text-emerald-600 hover:text-emerald-800 hover:bg-emerald-50'
                           }`}
-                          title={isCurrent ? 'Không thể tự khóa tài khoản' : u.status === 'Active' ? 'Khóa tài khoản này' : 'Mở khóa tài khoản'}
+                          title={u.status === 'Disabled' ? 'Dùng thao tác kích hoạt lại' : isCurrent ? 'Không thể tự khóa tài khoản' : u.status === 'Active' ? 'Khóa tài khoản này' : 'Mở khóa tài khoản'}
                         >
                           {u.status === 'Active' ? <Lock size={15} /> : <Unlock size={15} />}
                         </button>
 
-                        {/* Delete Button */}
+                        {/* Vô hiệu hóa / Kích hoạt lại */}
                         <button
-                          onClick={() => handleOpenDelete(u)}
+                          onClick={() => handleOpenAccountState(u)}
                           disabled={isCurrent}
                           className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                            isCurrent ? 'text-slate-300 cursor-not-allowed' : 'text-rose-600 hover:text-rose-800 hover:bg-rose-50'
+                            isCurrent ? 'text-slate-300 cursor-not-allowed' : u.status === 'Disabled' ? 'text-emerald-600 hover:bg-emerald-50' : 'text-rose-600 hover:bg-rose-50'
                           }`}
-                          title={isCurrent ? 'Không thể tự xóa tài khoản' : 'Xóa tài khoản này'}
+                          title={u.status === 'Disabled' ? 'Kích hoạt lại tài khoản' : 'Vô hiệu hóa tài khoản'}
+                          aria-label={u.status === 'Disabled' ? 'Kích hoạt lại tài khoản' : 'Vô hiệu hóa tài khoản'}
                         >
-                          <Trash2 size={15} />
+                          {u.status === 'Disabled' ? <UserCheck size={15} /> : <UserX size={15} />}
                         </button>
                       </td>
                     </tr>
@@ -555,6 +591,7 @@ export const UsersPage: React.FC = () => {
             </tbody>
           </table>
         </div>
+        {pagination}
       </div>
 
       {/* ─── MODAL 1: TẠO TÀI KHOẢN MỚI ─── */}
@@ -738,12 +775,13 @@ export const UsersPage: React.FC = () => {
               <label className="block text-slate-800 font-bold mb-1">Trạng thái tài khoản *</label>
               <select
                 value={editForm.status}
+                disabled={selectedUser?.status === 'Disabled'}
                 onChange={e => setEditForm({ ...editForm, status: e.target.value })}
                 className="w-full p-2.5 border border-slate-300 rounded-lg text-xs bg-white"
               >
                 <option value="Active">Đang hoạt động (Active)</option>
                 <option value="Locked">Đã bị khóa (Locked)</option>
-                <option value="Disabled">Vô hiệu hóa (Disabled)</option>
+                {selectedUser?.status === 'Disabled' && <option value="Disabled">Vô hiệu hóa</option>}
               </select>
             </div>
 
@@ -821,7 +859,7 @@ export const UsersPage: React.FC = () => {
         </form>
       </Modal>
 
-      {/* ─── MODAL 4: XÁC NHẬN XÓA TÀI KHOẢN ─── */}
+      {/* ─── MODAL 4: XÁC NHẬN VÔ HIỆU HÓA / KÍCH HOẠT LẠI ─── */}
       <Modal isOpen={isStatusOpen} onClose={() => setIsStatusOpen(false)} title={selectedUser?.status === 'Active' ? 'Xác nhận khóa tài khoản' : 'Xác nhận mở khóa tài khoản'}>
         <div className="space-y-4 text-xs">
               <div className={`p-4 rounded-xl border space-y-2 ${selectedUser?.status === 'Active' ? 'bg-amber-50 border-amber-200 text-amber-900' : 'bg-emerald-50 border-emerald-200 text-emerald-900'}`}>
@@ -840,8 +878,8 @@ export const UsersPage: React.FC = () => {
         </div>
       </Modal>
 
-      {/* ─── MODAL 5: XÁC NHẬN XÓA TÀI KHOẢN ─── */}
-      <Modal isOpen={isDeleteOpen} onClose={() => setIsDeleteOpen(false)} title="Xác nhận xóa tài khoản">
+      {/* ─── MODAL 5: XÁC NHẬN VÔ HIỆU HÓA / KÍCH HOẠT LẠI ─── */}
+      <Modal isOpen={isAccountStateOpen} onClose={() => setIsAccountStateOpen(false)} title={reactivating ? 'Kích hoạt lại tài khoản' : 'Vô hiệu hóa tài khoản'}>
         <div className="space-y-4 text-xs">
           {modalError && (
             <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-800 flex items-start gap-2">
@@ -853,20 +891,24 @@ export const UsersPage: React.FC = () => {
           <div className="p-4 bg-rose-50 border border-rose-200 rounded-xl text-rose-900 space-y-2">
             <div className="flex items-center gap-2 font-bold text-sm">
               <ShieldAlert size={18} className="text-rose-600" />
-              <span>Xóa tài khoản?</span>
+              <span>{reactivating ? 'Cho phép tài khoản đăng nhập lại?' : 'Ngừng quyền truy cập của tài khoản?'}</span>
             </div>
             <p>
               <strong>{selectedUser?.fullName}</strong> · {selectedUser?.email}
             </p>
             <p className="text-[11px] text-rose-700">
-              Thao tác này không thể hoàn tác.
+              {reactivating ? 'Tài khoản cần đăng nhập lại.' : 'Các phiên đăng nhập sẽ kết thúc. Hồ sơ và dữ liệu liên kết được giữ lại.'}
             </p>
           </div>
 
+          <label className="block space-y-1 font-medium text-slate-700">
+            <span>Lý do</span>
+            <Input value={accountStateReason} onChange={event => setAccountStateReason(event.target.value)} maxLength={500} />
+          </label>
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
-            <Button variant="ghost" onClick={() => setIsDeleteOpen(false)}>Hủy</Button>
-            <Button variant="danger" disabled={isSubmitting} onClick={handleDeleteSubmit}>
-              {isSubmitting ? 'Đang xóa...' : 'Xóa'}
+            <Button variant="ghost" onClick={() => setIsAccountStateOpen(false)}>Hủy</Button>
+            <Button variant={reactivating ? 'primary' : 'danger'} disabled={isSubmitting || !accountStateReason.trim()} onClick={handleAccountStateSubmit}>
+              {isSubmitting ? 'Đang lưu...' : reactivating ? 'Kích hoạt lại' : 'Vô hiệu hóa'}
             </Button>
           </div>
         </div>

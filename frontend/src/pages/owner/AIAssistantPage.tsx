@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { 
@@ -28,6 +29,7 @@ import {
   FileText,
   Layers,
   Radio
+  ,Plus, History as HistoryIcon
 } from 'lucide-react';
 import { Button, Input } from '../../components/ui/BaseUI';
 import { aiService, controlService, knowledgeService, zoneService } from '../../services';
@@ -498,7 +500,6 @@ export const AIAssistantPage: React.FC = () => {
   const { user, zones, farms, selectedFarmId, setSelectedFarmId, selectedZoneId, setSelectedZoneId, refreshFarmsAndZones } = useAuth();
   const isPrivileged = user?.role === 'PLATFORM_ADMIN' || user?.role === 'PLATFORM_TECHNICIAN';
   const [isRefreshingZones, setIsRefreshingZones] = useState(false);
-  const [isClearingHistory, setIsClearingHistory] = useState(false);
   const pollTimersRef = useRef<NodeJS.Timeout[]>([]);
   const [allZones, setAllZones] = useState<any[]>([]);
 
@@ -545,6 +546,11 @@ export const AIAssistantPage: React.FC = () => {
   const [messages, setMessages] = useState<any[]>([
     { messageId: 'm1', sender: 'AI', text: 'Xin chào! Tôi là Trợ lý AI Nông học VietGAP. Tôi có thể hỗ trợ bạn theo dõi vi khí hậu, tưới tiêu và phát hiện sâu bệnh.', timestamp: 'Hôm nay' }
   ]);
+  const [showHistory, setShowHistory] = useState(false);
+  const [conversations, setConversations] = useState<any[]>([]);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [showRecommendations, setShowRecommendations] = useState(false);
+  const [expandedRecommendationId, setExpandedRecommendationId] = useState<string | null>(null);
   const [inputText, setInputText] = useState('');
   const [recommendations, setRecommendations] = useState<any[]>([]);
   const [isSending, setIsSending] = useState(false);
@@ -564,6 +570,7 @@ export const AIAssistantPage: React.FC = () => {
     let active = true;
     let contextTimer: any = null;
     if (currentZoneId) {
+      setActiveConversationId(null);
       setLoadingContext(true);
       setAiContext(null);
       // Immediately reset chat and recommendations to prevent showing old zone data
@@ -589,59 +596,18 @@ export const AIAssistantPage: React.FC = () => {
       aiService.getMessages(currentZoneId)
         .then(hist => {
           if (!active) return;
-          if (Array.isArray(hist) && hist.length > 0) {
-            // Restore chat messages from history (oldest first)
-            const sortedHist = [...hist].sort((a: any, b: any) => 
-              new Date(a.createdAtUtc || 0).getTime() - new Date(b.createdAtUtc || 0).getTime()
-            );
-
-            const restoredChat: any[] = [];
-            sortedHist.forEach((h: any, idx: number) => {
-              const timeStr = h.createdAtUtc ? new Date(h.createdAtUtc).toLocaleTimeString() : 'Trước';
-              if (h.question) {
-                restoredChat.push({
-                  messageId: `hist-q-${h.recommendationId || idx}`,
-                  sender: 'USER',
-                  text: h.question,
-                  timestamp: timeStr
-                });
-              }
-              const hasAction = h.isActionable && h.proposedAction;
-              restoredChat.push({
-                messageId: `hist-a-${h.recommendationId || idx}`,
-                sender: 'AI',
-                text: h.details || h.summary || 'Khuyến nghị đã được ghi nhận.',
-                recommendation: hasAction ? toRecommendationCard(h) : undefined,
-                sources: Array.isArray(h.sources) && h.sources.length > 0 ? h.sources : undefined,
-                contextSnapshotJson: h.contextSnapshotJson,
-                timestamp: timeStr
-              });
-            });
-
-            if (restoredChat.length > 0) {
-              setMessages([
-                { messageId: 'm1', sender: 'AI', text: 'Xin chào! Tôi là Trợ lý AI Nông học VietGAP. Tôi có thể hỗ trợ bạn theo dõi vi khí hậu, tưới tiêu và phát hiện sâu bệnh.', timestamp: 'Hôm nay' },
-                ...restoredChat
-              ]);
-            }
-
-            // Restore actionable queue for right column: ONLY pending/ready items & not expired
-            const mapped = hist
-              .filter((h: any) => 
-                h.isActionable && 
-                h.proposedAction && 
-                (h.status === 'Ready' || h.status === 'READY') &&
-                (!h.validUntilUtc || new Date(h.validUntilUtc).getTime() > Date.now())
-              )
-              .map(toRecommendationCard);
-            setRecommendations(mapped);
-          } else {
-            setRecommendations([]);
-          }
+          // The sidebar owns conversation history; keep the active chat isolated.
+          const mapped = (Array.isArray(hist) ? hist : [])
+            .filter((h: any) => h.isActionable && h.proposedAction &&
+              (h.status === 'Ready' || h.status === 'READY') &&
+              (!h.validUntilUtc || new Date(h.validUntilUtc).getTime() > Date.now()))
+            .map(toRecommendationCard);
+          setRecommendations(mapped);
         })
         .catch(() => {
           if (active) setRecommendations([]);
         });
+      aiService.listConversations(currentZoneId).then((items: any[]) => { if (active) setConversations(items || []); }).catch(() => {});
     } else {
       setAiContext(null);
       setLoadingContext(false);
@@ -655,28 +621,44 @@ export const AIAssistantPage: React.FC = () => {
     };
   }, [currentZoneId]);
 
-  const handleClearHistory = async () => {
-    if (!currentZoneId || isClearingHistory) return;
-    const ok = window.confirm('Bạn có chắc chắn muốn xóa toàn bộ lịch sử trò chuyện và khuyến nghị AI của khu vực này?');
-    if (!ok) return;
+  const handleNewChat = () => {
+    if (!currentZoneId) return;
+    setActiveConversationId(null);
+    setMessages([{ messageId: `new-${Date.now()}`, sender: 'AI', text: 'Cuộc trò chuyện mới đã sẵn sàng. Bạn muốn kiểm tra vấn đề nào trên phân khu này?', timestamp: new Date().toLocaleTimeString() }]);
+    setRecommendations([]);
+    setInputText('');
+  };
 
-    setIsClearingHistory(true);
+  const openConversation = async (conversationId: string) => {
+    if (!currentZoneId) return;
+    const hist = await aiService.getConversationMessages(currentZoneId, conversationId);
+    const items: any[] = [];
+    hist.sort((a: any, b: any) => new Date(a.createdAtUtc || 0).getTime() - new Date(b.createdAtUtc || 0).getTime()).forEach((h: any, idx: number) => {
+      const ts = h.createdAtUtc ? new Date(h.createdAtUtc).toLocaleTimeString() : '';
+      items.push({ messageId: `q-${idx}`, sender: 'USER', text: h.question, timestamp: ts });
+      items.push({ messageId: `a-${idx}`, sender: 'AI', text: h.details || h.summary, timestamp: ts, recommendation: h.isActionable ? toRecommendationCard(h) : undefined });
+    });
+    setActiveConversationId(conversationId);
+    setMessages(items.length ? items : [{ messageId: `empty-${conversationId}`, sender: 'AI', text: 'Bắt đầu cuộc trò chuyện này bằng cách gửi câu hỏi.', timestamp: '' }]);
+  };
+
+  const handleArchiveConversation = async (conversationId: string) => {
+    if (!currentZoneId) return;
+    const conversation = conversations.find((item: any) => item.id === conversationId);
+    if (!window.confirm(`Xóa “${conversation?.title || 'cuộc trò chuyện này'}” khỏi lịch sử? Nội dung sẽ được lưu trữ, không xóa vĩnh viễn.`)) return;
     try {
-      await aiService.hideHistory(currentZoneId);
-      setMessages([
-        { 
-          messageId: `m-reset-${Date.now()}`, 
-          sender: 'AI', 
-          text: 'Lịch sử tư vấn đã được làm mới. Tôi sẵn sàng phân tích vi khí hậu và trả lời các câu hỏi mới của bạn!', 
-          timestamp: new Date().toLocaleTimeString() 
-        }
-      ]);
-      setRecommendations([]);
-    } catch (err: any) {
-      console.error('Failed to clear AI history:', err);
-      alert('Không thể xóa lịch sử tư vấn AI lúc này. Vui lòng thử lại sau.');
-    } finally {
-      setIsClearingHistory(false);
+      await aiService.archiveConversation(currentZoneId, conversationId);
+      setConversations((prev: any[]) => prev.filter(c => c.id !== conversationId));
+      if (activeConversationId === conversationId) {
+        setActiveConversationId(null);
+        setMessages([
+          { messageId: `m-reset-${Date.now()}`, sender: 'AI', text: 'Cuộc trò chuyện đã được xóa khỏi lịch sử. Bạn có thể bắt đầu cuộc trò chuyện mới.', timestamp: new Date().toLocaleTimeString() }
+        ]);
+        setRecommendations([]);
+      }
+    } catch (error) {
+      console.error('Failed to archive AI conversation:', error);
+      alert('Không thể xóa cuộc trò chuyện khỏi lịch sử lúc này. Vui lòng thử lại.');
     }
   };
 
@@ -692,7 +674,15 @@ export const AIAssistantPage: React.FC = () => {
     setIsSending(true);
     setMessages(prev => [...prev, { messageId: `msg-${Date.now()}`, sender: 'USER', text: userText, timestamp: new Date().toLocaleTimeString() }]);
     try {
-      const reply = await aiService.sendMessage(currentZoneId, userText);
+      let conversationId = activeConversationId;
+      if (!conversationId) {
+        const created = await aiService.createConversation(currentZoneId, userText.slice(0, 80));
+        conversationId = created.id;
+        setActiveConversationId(conversationId);
+        setConversations((prev: any[]) => [created, ...prev]);
+      }
+      const reply = await aiService.sendMessage(currentZoneId, userText, conversationId || undefined);
+      aiService.listConversations(currentZoneId).then((items: any[]) => setConversations(items || []));
       const textToDisplay = reply?.details || reply?.summary || reply?.text || reply?.answer || 'Mô hình AI Nông học đã ghi nhận yêu cầu.';
       const hasActionableRec = reply?.recommendationId && reply?.isActionable && reply?.proposedAction;
       const recCard = hasActionableRec ? toRecommendationCard(reply) : undefined;
@@ -821,71 +811,88 @@ export const AIAssistantPage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="space-y-4">
+      <PageHeader>
         <div>
-          <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-            <Bot className="text-[#119653]" size={24} /> Trợ lý AI Nông học VietGAP
+          <h1 className={pageTitleClassName}>
+            <Bot className="text-[#119653]" size={24} /> Trợ lý AI nông học
           </h1>
-          <p className="text-xs text-slate-600 mt-1">Phân tích vi khí hậu thời gian thực, chẩn đoán sâu bệnh và đề xuất tưới thông minh theo từng Khu vực trồng (Zone).</p>
         </div>
+      </PageHeader>
 
-        {/* Top Controls: Zone Selector, Refresh & Clear History */}
-        <div className="flex items-center gap-2 flex-wrap">
-          {effectiveZones.length > 0 ? (
-            <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-xl border border-slate-200 shadow-xs">
-              <span className="text-xs font-semibold text-slate-500 whitespace-nowrap">Chọn Khu Vực (Zone):</span>
-              <select
-                value={currentZoneId}
-                onChange={(e) => {
-                  const newZId = e.target.value;
-                  setSelectedZoneId(newZId);
-                  const picked = effectiveZones.find((z: any) => (z.zoneId || z.id) === newZId);
-                  if (picked?.farmId && setSelectedFarmId && picked.farmId !== selectedFarmId) {
-                    setSelectedFarmId(picked.farmId);
-                  }
-                }}
-                className="text-xs font-bold text-slate-800 bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 focus:outline-hidden focus:ring-2 focus:ring-emerald-500 cursor-pointer max-w-[340px] truncate"
-              >
-                {effectiveZones.map((z: any) => {
-                  const zId = z.zoneId || z.id;
-                  const farm = farms?.find((f: any) => f.farmId === z.farmId);
-                  return (
-                    <option key={zId} value={zId}>
-                      {farm ? `[${farm.name}] ` : ''}{z.name || `Zone ${zId?.slice(0, 8)}`}
-                    </option>
-                  );
-                })}
-              </select>
+      <div className="flex flex-col xl:flex-row gap-3 items-stretch">
+        <div className="flex-1 min-w-0 bg-white border border-slate-200 rounded-2xl shadow-sm flex flex-col h-[min(78vh,900px)] min-h-[600px] overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[10px] uppercase tracking-wide font-semibold text-slate-400">Đang trò chuyện</p>
+              <h2 className="text-sm font-semibold text-slate-900 truncate">
+                {conversations.find((conversation: any) => conversation.id === activeConversationId)?.title || 'Cuộc trò chuyện mới'}
+              </h2>
             </div>
-          ) : (
-            <button
-              onClick={handleRefreshZones}
-              disabled={isRefreshingZones}
-              className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 px-3 py-1.5 rounded-xl transition-colors cursor-pointer"
-            >
-              <RefreshCw size={13} className={isRefreshingZones ? 'animate-spin' : ''} />
-              {isRefreshingZones ? 'Đang tải dữ liệu...' : 'Tải lại danh sách Zone'}
-            </button>
-          )}
-
-          {currentZoneId && (
-            <button
-              onClick={handleClearHistory}
-              disabled={isClearingHistory}
-              title="Xóa lịch sử tư vấn AI của Zone này"
-              className="flex items-center gap-1.5 text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 px-3 py-2 rounded-xl transition-colors cursor-pointer disabled:opacity-50"
-            >
-              <Trash2 size={13} className={isClearingHistory ? 'animate-spin' : ''} />
-              <span className="hidden sm:inline">{isClearingHistory ? 'Đang xóa...' : 'Xóa lịch sử'}</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        {/* Left Col: Wider Chat Interface with optimal height */}
-        <div className="xl:col-span-8 2xl:col-span-9 bg-white border border-slate-200/90 rounded-2xl shadow-sm flex flex-col h-[660px] md:h-[680px] lg:h-[700px] overflow-hidden">
+            <div className="flex items-center justify-end gap-1.5 flex-wrap shrink-0">
+              {effectiveZones.length > 0 ? (
+                <div className="flex items-center gap-1.5 bg-white px-2 py-1 rounded-lg border border-slate-200">
+                  <span className="text-[11px] font-semibold text-slate-500 whitespace-nowrap">Khu vực</span>
+                  <select
+                    aria-label="Khu vực"
+                    value={currentZoneId}
+                    onChange={(e) => {
+                      const newZId = e.target.value;
+                      setSelectedZoneId(newZId);
+                      const picked = effectiveZones.find((z: any) => (z.zoneId || z.id) === newZId);
+                      if (picked?.farmId && setSelectedFarmId && picked.farmId !== selectedFarmId) {
+                        setSelectedFarmId(picked.farmId);
+                      }
+                    }}
+                    className="max-w-[200px] truncate bg-transparent text-xs font-semibold text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                  >
+                    {effectiveZones.map((z: any) => {
+                      const zId = z.zoneId || z.id;
+                      const farm = farms?.find((f: any) => f.farmId === z.farmId);
+                      return <option key={zId} value={zId}>{farm ? `[${farm.name}] ` : ''}{z.name || `Zone ${zId?.slice(0, 8)}`}</option>;
+                    })}
+                  </select>
+                </div>
+              ) : (
+                <button
+                  onClick={handleRefreshZones}
+                  disabled={isRefreshingZones}
+                  className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer"
+                >
+                  <RefreshCw size={13} className={isRefreshingZones ? 'animate-spin' : ''} />
+                  {isRefreshingZones ? 'Đang tải...' : 'Tải lại khu vực'}
+                </button>
+              )}
+              {currentZoneId && (
+                <button
+                  onClick={handleNewChat}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold shadow-xs hover:bg-emerald-800"
+                >
+                  <Plus size={13} /> Chat mới
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowHistory(value => !value)}
+                aria-label={showHistory ? 'Thu gọn lịch sử chat' : 'Mở lịch sử chat'}
+                aria-pressed={showHistory}
+                title={showHistory ? 'Thu gọn lịch sử chat' : 'Mở lịch sử chat'}
+                className={`w-8 h-8 inline-flex items-center justify-center rounded-lg border transition-colors ${showHistory ? 'bg-emerald-700 text-white border-emerald-700' : 'bg-white text-slate-600 border-slate-200 hover:bg-emerald-50 hover:text-emerald-800'}`}
+              >
+                <HistoryIcon size={15} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowRecommendations(value => !value)}
+                aria-label={showRecommendations ? 'Thu gọn khuyến nghị' : 'Mở khuyến nghị'}
+                aria-pressed={showRecommendations}
+                title={showRecommendations ? 'Thu gọn khuyến nghị' : 'Mở khuyến nghị'}
+                className={`w-8 h-8 inline-flex items-center justify-center rounded-lg border transition-colors ${showRecommendations ? 'bg-emerald-700 text-white border-emerald-700' : 'bg-white text-slate-600 border-slate-200 hover:bg-emerald-50 hover:text-emerald-800'}`}
+              >
+                <Sparkles size={15} />
+              </button>
+            </div>
+          </div>
           {/* Chat Context Header */}
           <div className="p-3 bg-slate-50/90 border-b border-slate-200 text-sm space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -916,7 +923,7 @@ export const AIAssistantPage: React.FC = () => {
                   {loadingContext 
                     ? 'Đang cập nhật...' 
                     : aiContext 
-                      ? `${aiContext.deviceNodes?.filter((n: any) => n.deviceType === 'SensorNode').length || 1} trạm đo · ${aiContext.telemetry?.length ?? 0} thông số vi khí hậu ${aiContext.weather?.available ? '· 🌤️ Thời tiết' : ''}` 
+                      ? (() => { const sensorCount = aiContext.deviceNodes?.filter((n: any) => n.deviceType === 'SensorNode').length ?? 0; return `${sensorCount > 0 ? `${sensorCount} trạm đo` : 'Chưa có trạm đo'} · ${aiContext.telemetry?.length ?? 0} thông số vi khí hậu ${aiContext.weather?.available ? '· 🌤️ Thời tiết' : ''}`; })()
                       : (zones.length === 0 ? 'Vui lòng bấm tải lại Zone' : 'Chưa tải được dữ liệu')}
                 </span>
                 {showSensorDetails ? <ChevronUp size={13} className="text-white" /> : <ChevronDown size={13} className="text-emerald-700" />}
@@ -961,7 +968,7 @@ export const AIAssistantPage: React.FC = () => {
                 {aiContext.weather?.temperatureCelsius !== undefined && (
                   <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-50 border border-sky-200 text-sky-800 shadow-2xs whitespace-nowrap text-xs font-medium">
                     <span>Dự báo 6h:</span>
-                    <strong className="font-bold text-sky-900">{aiContext.weather.rainProbabilityNext6HoursMaxPercent ?? 0}% mưa</strong>
+                    <strong className="font-bold text-sky-900">{aiContext.weather.rainProbabilityNext6HoursMaxPercent !== undefined && aiContext.weather.rainProbabilityNext6HoursMaxPercent !== null ? `${aiContext.weather.rainProbabilityNext6HoursMaxPercent}% mưa` : 'Chưa có dữ liệu mưa'}</strong>
                   </div>
                 )}
               </div>
@@ -1327,70 +1334,95 @@ export const AIAssistantPage: React.FC = () => {
         </div>
 
         {/* Right Col: Active Recommendation Cards Inbox */}
-        <div className="xl:col-span-4 2xl:col-span-3 space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-              <Sparkles size={16} className="text-emerald-600" /> Hàng đợi Duyệt Khuyến nghị
-            </h3>
-            {recommendations.length > 0 && (
-              <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
-                {recommendations.length}
-              </span>
+        {(showHistory || showRecommendations) && <aside className="w-full xl:w-[min(25vw,340px)] xl:shrink-0 min-w-0 flex flex-col gap-3 xl:h-[min(78vh,900px)] xl:min-h-[600px]">
+        {showHistory && (
+          <section className={`min-h-0 max-h-72 xl:max-h-none ${showRecommendations ? 'xl:flex-[0_0_42%]' : 'xl:flex-1'} xl:min-h-0 bg-white border border-slate-200 rounded-2xl shadow-sm p-3 flex flex-col overflow-hidden`}>
+            <div className="flex items-center justify-between px-1 pb-3 border-b border-slate-100">
+              <h3 className="text-sm font-bold text-slate-900">Lịch sử chat</h3>
+            </div>
+            {conversations.length === 0 ? (
+              <div className="flex-1 min-h-24 flex flex-col items-center justify-center text-center px-3 text-slate-500">
+                <HistoryIcon size={20} className="mb-2 text-slate-300" />
+                <p className="text-xs font-medium">Chưa có cuộc trò chuyện</p>
+                <p className="text-[11px] mt-1">Gửi câu hỏi đầu tiên để bắt đầu.</p>
+              </div>
+            ) : (
+              <div className="flex-1 min-h-0 overflow-y-auto pt-2 space-y-1.5">
+                {conversations.map((c: any) => (
+                  <div key={c.id} className={`group flex items-center gap-1 p-1.5 rounded-lg border text-xs transition-colors ${activeConversationId === c.id ? 'border-emerald-200 bg-emerald-50 text-emerald-950' : 'border-transparent text-slate-700 hover:border-slate-200 hover:bg-slate-50'}`}>
+                    <button onClick={() => void openConversation(c.id)} className="flex-1 min-w-0 text-left focus:outline-hidden focus-visible:ring-2 focus-visible:ring-emerald-500 rounded-md px-1 py-0.5">
+                      <div className="truncate font-semibold leading-5">{c.title}</div>
+                      <div className="text-[10px] text-slate-400">{new Date(c.updatedAtUtc || c.createdAtUtc).toLocaleDateString()}</div>
+                    </button>
+                    <button onClick={() => void handleArchiveConversation(c.id)} aria-label={`Xóa ${c.title} khỏi lịch sử`} title="Xóa khỏi lịch sử" className="shrink-0 p-1.5 rounded-md text-slate-400 hover:text-rose-700 hover:bg-rose-50 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-rose-400">
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                ))}
+              </div>
             )}
+          </section>
+        )}
+        {showRecommendations && <section className="min-h-0 xl:flex-1 xl:overflow-y-auto bg-white border border-slate-200 rounded-2xl shadow-sm p-2.5 flex flex-col">
+          <div className="flex items-center justify-between gap-2 px-1.5 py-1.5">
+            <span className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <Sparkles size={15} className="text-emerald-600" /> Khuyến nghị
+              {recommendations.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] leading-none font-bold bg-emerald-100 text-emerald-800">{recommendations.length}</span>
+              )}
+            </span>
           </div>
 
-          {recommendations.length === 0 ? (
-            <div className="p-6 bg-white border border-dashed border-slate-300 rounded-xl text-center space-y-2">
-              <Sprout size={28} className="mx-auto text-slate-400" />
-              <p className="text-xs text-slate-600 font-medium">Chưa có khuyến nghị mới cần duyệt</p>
-              <p className="text-[11px] text-slate-400">Các đề xuất tưới tiêu hoặc vi khí hậu từ AI sẽ xuất hiện tại đây.</p>
-            </div>
-          ) : (
-            recommendations.map((rec, idx) => (
-              <div key={rec.recommendationId || rec.id || `rec-${idx}`} className="p-4 bg-white border border-emerald-200 hover:border-emerald-300 rounded-xl space-y-3 shadow-xs hover:shadow-sm transition-all">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
-                    {rec.recommendationType || 'NÔNG HỌC VIETGAP'}
-                  </span>
-                  <span className="text-xs font-mono font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                    {rec.confidenceScore}% Tin cậy
-                  </span>
+            <div className="mt-2 space-y-1.5">
+              {recommendations.length === 0 ? (
+                <div className="px-3 py-4 border border-dashed border-slate-200 rounded-lg text-center">
+                  <p className="text-[11px] text-slate-500">Chưa có khuyến nghị cần duyệt</p>
                 </div>
-
-                <h4 className="text-xs font-bold text-slate-900 leading-snug">{rec.title}</h4>
-                <p className="text-[11px] text-slate-600 line-clamp-3 leading-relaxed">{rec.recommendationText}</p>
-
-                {rec.reasoning && (
-                  <div className="p-2.5 bg-slate-50/80 rounded-lg text-[10px] text-slate-600 font-mono leading-relaxed border border-slate-200">
-                    <strong className="text-slate-700">Căn cứ:</strong> {rec.reasoning}
+              ) : recommendations.map((rec, idx) => {
+                const recommendationId = rec.recommendationId || rec.id || `rec-${idx}`;
+                const isExpanded = expandedRecommendationId === recommendationId;
+                return (
+                  <div key={recommendationId} className="border border-slate-200 hover:border-emerald-200 rounded-lg transition-colors">
+                    <button
+                      type="button"
+                      onClick={() => setExpandedRecommendationId(isExpanded ? null : recommendationId)}
+                      aria-expanded={isExpanded}
+                      className="w-full min-w-0 flex items-center gap-2 px-2.5 py-2 text-left"
+                    >
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${rec.status === 'ACCEPTED' ? 'bg-emerald-500' : 'bg-amber-400'}`} />
+                      <span className="flex-1 min-w-0 truncate text-[11px] font-semibold text-slate-800">{rec.title}</span>
+                      {rec.status === 'ACCEPTED' ? (
+                        <span className="shrink-0 text-[9px] font-medium text-emerald-700">Đã duyệt</span>
+                      ) : (
+                        <span className="shrink-0 text-[9px] font-medium text-slate-500">{rec.confidenceScore}%</span>
+                      )}
+                      {isExpanded ? <ChevronUp size={13} className="shrink-0 text-slate-400" /> : <ChevronDown size={13} className="shrink-0 text-slate-400" />}
+                    </button>
+                    {isExpanded && (
+                      <div className="px-2.5 pb-2.5 pt-1 border-t border-slate-100 space-y-2">
+                        <p className="text-[11px] text-slate-600 leading-relaxed">{rec.recommendationText}</p>
+                        {rec.reasoning && <p className="text-[10px] text-slate-500 leading-relaxed"><strong className="text-slate-700">Căn cứ:</strong> {rec.reasoning}</p>}
+                        {rec.status === 'ACCEPTED' ? (
+                          <span className="text-[10px] text-emerald-700 font-semibold flex items-center gap-1"><CheckCircle2 size={12} /> Đã phê duyệt</span>
+                        ) : (
+                          <div className="flex gap-1.5">
+                            <Button size="sm" variant="outline" className="flex-1 h-7 text-[10px] px-2" onClick={() => handleReject(rec.recommendationId || rec.id)}>
+                              <XCircle size={12} className="mr-1" /> Bỏ qua
+                            </Button>
+                            <Button size="sm" className="flex-1 h-7 text-[10px] px-2 bg-emerald-700 hover:bg-emerald-800 text-white" onClick={() => handleApply(rec.recommendationId || rec.id)}>
+                              <CheckCircle2 size={12} className="mr-1" />
+                              {rec.proposedAction === 'TurnOn' ? 'Duyệt bật bơm' : rec.proposedAction === 'TurnOff' ? 'Duyệt tắt bơm' : 'Duyệt'}
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
-                )}
-
-
-
-                <div className="flex items-center justify-between pt-1">
-                  {rec.status === 'ACCEPTED' ? (
-                    <span className="text-xs text-emerald-700 font-bold flex items-center gap-1"><CheckCircle2 size={14} /> Đã phê duyệt</span>
-                  ) : (
-                    <div className="flex gap-2 w-full">
-                      <Button size="sm" variant="outline" className="w-1/2 text-xs" onClick={() => handleReject(rec.recommendationId || rec.id)}>
-                        <XCircle size={13} className="mr-1 text-slate-500" /> Bỏ qua
-                      </Button>
-                      <Button size="sm" className="w-1/2 text-xs bg-emerald-700 hover:bg-emerald-800 text-white font-medium" onClick={() => handleApply(rec.recommendationId || rec.id)}>
-                        <CheckCircle2 size={13} className="mr-1" /> 
-                        {rec.proposedAction === 'TurnOn' 
-                          ? 'Duyệt bật bơm' 
-                          : rec.proposedAction === 'TurnOff' 
-                            ? 'Duyệt tắt bơm' 
-                            : 'Duyệt'}
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            ))
-          )}
-        </div>
+                );
+              })}
+            </div>
+        </section>}
+        </aside>}
       </div>
     </div>
   );

@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useEffect, useMemo, useState } from 'react';
 import { FileText, Download, Droplets, Zap, CheckCircle2, AlertTriangle, Info, FileSpreadsheet, ChevronDown } from 'lucide-react';
 import { Button } from '../../components/ui/BaseUI';
@@ -163,13 +164,13 @@ export const ReportsPage: React.FC = () => {
 
   return (
     <div className="space-y-6 pb-12">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs">
+      <PageHeader>
         <div className="flex items-center gap-2.5">
           <div className="p-2.5 bg-emerald-50 text-[#119653] rounded-xl border border-emerald-100">
             <FileText size={22} />
           </div>
           <div>
-            <h1 className="text-xl font-bold text-slate-900 tracking-tight">Báo Cáo Tài Nguyên & Năng Suất</h1>
+            <h1 className={pageTitleClassName}>Báo cáo trang trại</h1>
             <p className="text-xs text-slate-500 mt-0.5">
               Lượng nước tưới và điện năng tính từ các lệnh điều khiển đã được thiết bị xác nhận, cùng tình hình công việc và cảnh báo của nông trại.
             </p>
@@ -283,7 +284,7 @@ export const ReportsPage: React.FC = () => {
             <span>{isExporting ? 'Đang xuất PDF...' : 'Xuất Báo Cáo PDF'}</span>
           </Button>
         </div>
-      </div>
+      </PageHeader>
 
       {!selectedFarmId && (
         <div className="bg-white p-6 rounded-2xl border border-slate-200/80 text-sm text-slate-500">Chưa chọn nông trại để xem báo cáo.</div>

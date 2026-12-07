@@ -170,10 +170,11 @@ public sealed record AiProviderResult(
     IReadOnlyList<string>? Sources = null);
 public sealed record AiWeatherResult(bool Available, string? Summary, decimal? RainProbabilityNext6HoursMaxPercent, decimal? TemperatureCelsius, DateTime? ObservedAtUtc, string? Limitation);
 
-public sealed record AskAiCommand(string Question, Guid? ParentRecommendationId = null);
+public sealed record AskAiCommand(string Question, Guid? ParentRecommendationId = null, Guid? ConversationId = null);
 public sealed record DecideRecommendationCommand(Guid RecommendationId, AiRecommendationDecisionType Decision, string? Reason, string? FollowUpQuestion);
 public sealed record AiRecommendationView(
     Guid RecommendationId, Guid ConsultationRequestId, Guid ZoneId, string Question,
+    Guid? ConversationId,
     string Summary, string Details, IReadOnlyList<string> Limitations, decimal Confidence,
     AiRecommendationStatus Status, bool IsActionable, DateTime ValidUntilUtc,
     Guid? ProposedActuatorId, ActuatorCommandAction? ProposedAction, int? ProposedDurationSeconds,
@@ -183,6 +184,7 @@ public sealed record AiRecommendationView(
 public sealed record AiDecisionView(Guid DecisionId, Guid RecommendationId, AiRecommendationDecisionType Decision, string? Reason, DateTime CreatedAtUtc, Guid? CommandId, Guid? FollowUpConsultationId);
 public sealed record AiDecisionResult(AiRecommendationView Recommendation, AiDecisionView Decision, ActuatorCommandView? Command, AiRecommendationView? FollowUpRecommendation);
 public sealed record AiHistoryView(Guid ZoneId, IReadOnlyList<AiRecommendationView> Recommendations);
+public sealed record AiConversationView(Guid Id, Guid ZoneId, string Title, DateTime CreatedAtUtc, DateTime? UpdatedAtUtc);
 
 public sealed class AiOptions
 {

@@ -4,7 +4,13 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.Tokens;
+using SmartFarm.Domain.Entities;
+using SmartFarm.Domain.Enums;
+using SmartFarm.Application.Features.Platform;
+using SmartFarm.Infrastructure.Persistence;
 using Xunit;
 
 namespace SmartFarm.Api.Tests;
@@ -118,6 +124,62 @@ public sealed class AuthAuthorizationTests
         });
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Disabling_user_keeps_zone_access_and_prevents_old_sessions_from_returning_after_reactivation()
+    {
+        using var factory = new TestApplicationFactory();
+        var seed = await factory.SeedAsync();
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+        db.UserZoneAccesses.Add(new UserZoneAccess
+        {
+            AppUserId = seed.TenantBFarmerId,
+            ZoneId = seed.ZoneBId,
+            CanControl = true
+        });
+        await db.SaveChangesAsync();
+
+        using var admin = factory.CreateClient();
+        using var farmer = factory.CreateClient();
+        admin.DefaultRequestHeaders.Authorization = new("Bearer", await LoginAsync(admin, "admin@example.com"));
+        var login = await LoginPayloadAsync(farmer, "farmer-b@example.com");
+        farmer.DefaultRequestHeaders.Authorization = new("Bearer", login.AccessToken);
+        var userUrl = $"/api/v1/users/{seed.TenantBFarmerId}";
+
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await admin.DeleteAsync(userUrl)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await farmer.PatchAsJsonAsync($"{userUrl}/enabled", new { enabled = false, reason = "Test" })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await admin.PatchAsJsonAsync($"{userUrl}/enabled", new { enabled = false, reason = "Ngừng công tác" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await farmer.GetAsync("/api/v1/users/me")).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await admin.PatchAsync($"{userUrl}/toggle-status", null)).StatusCode);
+        Assert.Equal(AccountStatus.Disabled, await db.AppUsers.Where(x => x.Id == seed.TenantBFarmerId).Select(x => x.Status).SingleAsync());
+        Assert.True(await db.UserZoneAccesses.AnyAsync(x => x.AppUserId == seed.TenantBFarmerId && x.ZoneId == seed.ZoneBId && x.CanControl));
+        Assert.True(await db.AuditLogs.AnyAsync(x => x.EntityId == seed.TenantBFarmerId.ToString() && x.Action == "Disable" && x.Details == "Ngừng công tác"));
+
+        Assert.Equal(HttpStatusCode.NoContent, (await admin.PatchAsJsonAsync($"{userUrl}/enabled", new { enabled = true, reason = "Trở lại công tác" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await farmer.GetAsync("/api/v1/users/me")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await farmer.PostAsJsonAsync("/api/v1/auth/refresh", new { refreshToken = login.RefreshToken })).StatusCode);
+        farmer.DefaultRequestHeaders.Authorization = new("Bearer", await LoginAsync(farmer, "farmer-b@example.com"));
+        Assert.Equal(HttpStatusCode.OK, (await farmer.GetAsync("/api/v1/users/me")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Farm_without_coordinates_returns_no_weather_measurements()
+    {
+        using var factory = new TestApplicationFactory();
+        var seed = await factory.SeedAsync();
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", await LoginAsync(client, "owner-a@example.com"));
+
+        var weather = await client.GetFromJsonAsync<FarmWeatherView>($"/api/v1/farms/{seed.FarmAId}/weather");
+
+        Assert.NotNull(weather);
+        Assert.Null(weather.Temperature);
+        Assert.Null(weather.Humidity);
+        Assert.Null(weather.PrecipitationProbability);
+        Assert.Null(weather.WindSpeed);
+        Assert.Empty(weather.DailyForecast);
     }
 
     private static async Task<string> LoginAsync(HttpClient client, string email)

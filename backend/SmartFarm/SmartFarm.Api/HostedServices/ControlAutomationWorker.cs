@@ -20,6 +20,8 @@ public sealed class ControlAutomationWorker(IServiceScopeFactory scopes, TimePro
                 // A stale command cleanup failure must not prevent schedules from running.
                 try { await control.ExpireTimedOutAsync(now, stoppingToken); }
                 catch (Exception exception) { logger.LogError(exception, "Control command cleanup failed; continuing scheduled automation."); }
+                try { await control.DispatchPendingEmergencyStopsAsync(stoppingToken); }
+                catch (Exception exception) { logger.LogError(exception, "Pending emergency stop dispatch failed."); }
                 try { await control.DispatchPendingAiCommandsAsync(stoppingToken); }
                 catch (Exception exception) { logger.LogError(exception, "Pending command dispatch failed; continuing scheduled automation."); }
                 await control.ProcessDueSchedulesAsync(now, stoppingToken);

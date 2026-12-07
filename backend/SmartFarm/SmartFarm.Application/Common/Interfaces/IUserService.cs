@@ -15,5 +15,5 @@ public interface IUserService
     Task<UserDetailView> UpdateUserAsync(Guid callerUserId, Guid targetUserId, UpdateUserCommand command, CancellationToken cancellationToken);
     Task<UserDetailView> ToggleUserStatusAsync(Guid callerUserId, Guid targetUserId, CancellationToken cancellationToken);
     Task ResetUserPasswordAsync(Guid callerUserId, Guid targetUserId, ResetUserPasswordCommand command, CancellationToken cancellationToken);
-    Task DeleteUserAsync(Guid callerUserId, Guid targetUserId, CancellationToken cancellationToken);
+    Task SetUserEnabledAsync(Guid callerUserId, Guid targetUserId, bool enabled, string reason, CancellationToken cancellationToken);
 }

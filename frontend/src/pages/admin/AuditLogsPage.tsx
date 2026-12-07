@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect } from 'react';
 import { AuditLog } from '../../types';
 import { adminService } from '../../services';
@@ -31,12 +32,13 @@ export const AuditLogsPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-          <ShieldAlert className="text-rose-600" size={22} /> Nhật ký Kiểm toán Toàn sàn (Platform Audit Logs)
-        </h1>
-        <p className="text-xs text-slate-600 mt-1">Truy vết toàn bộ thao tác tác động hệ thống, thay đổi cấu hình, tạo mới Tenant và tác động Relay.</p>
-      </div>
+      <PageHeader>
+        <div>
+          <h1 className={pageTitleClassName}>
+            <ShieldAlert className="text-rose-600" size={22} /> Nhật ký kiểm toán
+          </h1>
+        </div>
+      </PageHeader>
 
       <div className="p-4 bg-white border border-slate-200 rounded-xl shadow-xs flex items-center justify-between">
         <div className="relative w-full max-w-sm">

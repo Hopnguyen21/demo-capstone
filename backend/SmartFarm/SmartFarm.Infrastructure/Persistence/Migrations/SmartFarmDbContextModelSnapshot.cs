@@ -51,6 +51,10 @@ namespace SmartFarm.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("actuator_id");
 
+                    b.Property<Guid?>("AlertId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("alert_id");
+
                     b.Property<Guid?>("AutoRuleId")
                         .HasColumnType("uuid")
                         .HasColumnName("auto_rule_id");
@@ -160,6 +164,8 @@ namespace SmartFarm.Infrastructure.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("ActuatorId");
+
+                    b.HasIndex("AlertId");
 
                     b.HasIndex("AutoRuleId");
 
@@ -528,6 +534,7 @@ namespace SmartFarm.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("SmartFarm.Domain.Entities.AiConsultationRequest", b =>
                 {
+                    b.Property<Guid?>("ConversationId").HasColumnType("uuid").HasColumnName("conversation_id");
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid")
@@ -607,8 +614,26 @@ namespace SmartFarm.Infrastructure.Persistence.Migrations
                     b.HasIndex("RequestedByUserId", "ZoneId", "CreatedAtUtc");
 
                     b.HasIndex("ZoneId", "HiddenAtUtc", "CreatedAtUtc");
+                    b.HasIndex("ConversationId");
 
                     b.ToTable("ai_consultation_requests", (string)null);
+                });
+
+            modelBuilder.Entity("SmartFarm.Domain.Entities.AiConversation", b =>
+                {
+                    b.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uuid").HasColumnName("id");
+                    b.Property<DateTime?>("ArchivedAtUtc").HasColumnType("timestamp with time zone").HasColumnName("archived_at_utc");
+                    b.Property<DateTime>("CreatedAtUtc").HasColumnType("timestamp with time zone").HasColumnName("created_at_utc");
+                    b.Property<string>("Title").IsRequired().HasMaxLength(200).HasColumnType("character varying(200)").HasColumnName("title");
+                    b.Property<Guid>("TenantId").HasColumnType("uuid").HasColumnName("tenant_id");
+                    b.Property<DateTime?>("UpdatedAtUtc").HasColumnType("timestamp with time zone").HasColumnName("updated_at_utc");
+                    b.Property<Guid>("OwnerUserId").HasColumnType("uuid").HasColumnName("owner_user_id");
+                    b.Property<Guid>("ZoneId").HasColumnType("uuid").HasColumnName("zone_id");
+                    b.HasKey("Id");
+                    b.HasIndex("OwnerUserId");
+                    b.HasIndex("ZoneId");
+                    b.HasIndex("TenantId", "OwnerUserId", "ZoneId", "ArchivedAtUtc");
+                    b.ToTable("ai_conversations", (string)null);
                 });
 
             modelBuilder.Entity("SmartFarm.Domain.Entities.AiRecommendation", b =>
@@ -973,6 +998,10 @@ namespace SmartFarm.Infrastructure.Persistence.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("is_system_generated");
 
+                    b.Property<int>("MaxActionAttempts")
+                        .HasColumnType("integer")
+                        .HasColumnName("max_action_attempts");
+
                     b.Property<decimal>("MaxThreshold")
                         .HasPrecision(18, 4)
                         .HasColumnType("numeric(18,4)")
@@ -994,6 +1023,10 @@ namespace SmartFarm.Infrastructure.Persistence.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)")
                         .HasColumnName("severity");
+
+                    b.Property<int>("TriggerAfterViolations")
+                        .HasColumnType("integer")
+                        .HasColumnName("trigger_after_violations");
 
                     b.Property<DateTime?>("UpdatedAtUtc")
                         .HasColumnType("timestamp with time zone")
@@ -1266,6 +1299,10 @@ namespace SmartFarm.Infrastructure.Persistence.Migrations
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)")
                         .HasColumnName("parameter_code");
+
+                    b.Property<bool>("RequiresMatchingAlertRule")
+                        .HasColumnType("boolean")
+                        .HasColumnName("requires_matching_alert_rule");
 
                     b.Property<int>("Priority")
                         .HasColumnType("integer")
@@ -2232,6 +2269,14 @@ namespace SmartFarm.Infrastructure.Persistence.Migrations
                         .HasPrecision(12, 3)
                         .HasColumnType("numeric(12,3)")
                         .HasColumnName("flow_rate_liters_per_minute");
+
+                    b.Property<DateTime?>("AutomationHoldUntilUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("automation_hold_until_utc");
+
+                    b.Property<bool>("EmergencyLocked")
+                        .HasColumnType("boolean")
+                        .HasColumnName("emergency_locked");
 
                     b.Property<int>("MaxDurationMinutes")
                         .HasColumnType("integer")
@@ -3970,11 +4015,11 @@ namespace SmartFarm.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at_utc");
 
-                    b.Property<Guid>("DeploymentRequestId")
+                    b.Property<Guid?>("DeploymentRequestId")
                         .HasColumnType("uuid")
                         .HasColumnName("deployment_request_id");
 
-                    b.Property<Guid>("FarmId")
+                    b.Property<Guid?>("FarmId")
                         .HasColumnType("uuid")
                         .HasColumnName("farm_id");
 
@@ -6360,6 +6405,10 @@ namespace SmartFarm.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("SmartFarm.Domain.Entities.Alert", "Alert")
+                        .WithMany()
+                        .HasForeignKey("AlertId");
+
                     b.HasOne("SmartFarm.Domain.Entities.AutoControlRule", "AutoRule")
                         .WithMany()
                         .HasForeignKey("AutoRuleId")
@@ -6411,6 +6460,8 @@ namespace SmartFarm.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("Actuator");
+
+                    b.Navigation("Alert");
 
                     b.Navigation("AutoRule");
 
@@ -7450,14 +7501,12 @@ namespace SmartFarm.Infrastructure.Persistence.Migrations
                     b.HasOne("SmartFarm.Domain.Entities.DeploymentRequest", "DeploymentRequest")
                         .WithMany()
                         .HasForeignKey("DeploymentRequestId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("SmartFarm.Domain.Entities.Farm", "Farm")
                         .WithMany()
                         .HasForeignKey("FarmId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("DeploymentRequest");
 

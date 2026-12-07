@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect } from 'react';
 import { Tenant } from '../../types';
 import { tenantService } from '../../services';
@@ -51,16 +52,16 @@ export const TenantsPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <PageHeader>
         <div>
-          <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-            <Building2 className="text-[#119653]" size={22} /> Quản lý người thuê
+          <h1 className={pageTitleClassName}>
+            <Building2 className="text-[#119653]" size={22} /> Người thuê
           </h1>
         </div>
         <Button onClick={() => setIsModalOpen(true)}>
           <Plus size={16} className="mr-1.5" /> Đăng ký Tenant Mới
         </Button>
-      </div>
+      </PageHeader>
 
       {/* Filter Bar */}
       <div className="p-4 bg-white border border-slate-200 rounded-xl shadow-xs flex items-center justify-between">

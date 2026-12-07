@@ -214,6 +214,7 @@ public sealed record EmergencyStopResult(bool Success, int StoppedCount, string 
 
 public interface IControlAutomationService
 {
+    Task<EmergencyStopResult> ResumeAsync(Guid userId, Guid tenantId, Guid? zoneId, CancellationToken ct);
     Task<EmergencyStopResult> EmergencyStopAllAsync(Guid userId, Guid tenantId, Guid? zoneId, CancellationToken ct);
     Task<IReadOnlyList<EnvironmentalTargetConfigView>> GetEnvironmentalConfigsAsync(Guid userId, Guid tenantId, Guid? zoneId, CancellationToken ct);
     Task<EnvironmentalTargetConfigView> UpdateEnvironmentalConfigAsync(Guid userId, Guid tenantId, UpdateEnvironmentalTargetConfigCommand command, CancellationToken ct);

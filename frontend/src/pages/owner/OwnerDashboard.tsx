@@ -1,173 +1,138 @@
-import { NO_CROP_LABEL, zoneCropLabel, zoneStageLabel } from '../../utils/zoneCrop';
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
+import { zoneCropLabel, zoneStageLabel } from '../../utils/zoneCrop';
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '@/app/providers/AuthContext';
 import {
   farmService, fieldService, zoneService, deviceService,
-  alertService, supportService, seasonService, telemetryService, aiService, zoneContractService
+  alertService, supportService, telemetryService, aiService, zoneContractService
 } from '../../services';
-import { openMeteoService } from '../../services/openMeteoService';
 import { useBusinessParameters } from '../../services/businessParameters';
+import { openMeteoService } from '../../services/openMeteoService';
 import { Farm, Field, Zone, Alert, ExpiringContractAlert } from '../../types';
 import {
-  Building2, MapPin, Sprout, Layers, ArrowUpRight, Cpu, Radio,
-  Activity, Gauge, Sliders, Calendar, CheckCircle2, AlertTriangle,
-  Bot, Sun, CloudRain, Wind, Droplets, Scale, TrendingUp,
-  PackageCheck, Sparkles, ChevronRight, UserCheck, Plus, RefreshCw, Zap,
-  Compass, Eye, ArrowRight, ShieldCheck, Thermometer, Flame, XCircle,
-  FileText, Clock, BellRing, ArrowUpRightFromCircle
+  Activity, AlertTriangle, ArrowRight, ArrowUpRight, BellRing, Bot, Building2, Cpu,
+  FileText, Flame, Gauge, MapPin, Plus, RefreshCw, Sprout,
 } from 'lucide-react';
 import { StatusBadge, Button } from '../../components/ui/BaseUI';
+
+const metricLabels: Record<string, string> = {
+  temperature: 'Nhiệt độ không khí',
+  soilmoisture: 'Độ ẩm đất',
+  airhumidity: 'Độ ẩm không khí',
+  ph: 'Độ pH',
+  lightintensity: 'Cường độ ánh sáng',
+  ec: 'Độ dẫn điện',
+};
+const metricCodes = Object.keys(metricLabels);
+const needsDepreciationReview = (item: { depreciationStatus?: string }) =>
+  item.depreciationStatus === 'ExpiringSoon' || item.depreciationStatus === 'FullyDepreciated';
+const formatVnd = (value?: number) => value == null ? '—' : `${value.toLocaleString('vi-VN')} đ`;
 
 export const OwnerDashboard: React.FC = () => {
   const navigate = useNavigate();
   const { contractExpiryWarningDays } = useBusinessParameters();
-  const { user, farms: authFarms, zones: authZones, selectedFarmId, selectedZoneId, setSelectedFarmId } = useAuth();
+  const { farms: authFarms, zones: authZones, selectedFarmId, selectedZoneId, setSelectedFarmId, setSelectedZoneId } = useAuth();
 
   const [farms, setFarms] = useState<Farm[]>([]);
   const [fields, setFields] = useState<Field[]>([]);
   const [zones, setZones] = useState<Zone[]>([]);
-  const [nodes, setNodes] = useState<any[]>([]);
-  const [actuators, setActuators] = useState<any[]>([]);
+  const [nodes, setNodes] = useState<{ status?: string }[] | null>(null);
   const [alerts, setAlerts] = useState<Alert[]>([]);
-  const [weatherData, setWeatherData] = useState<any>(null);
+  const [weatherData, setWeatherData] = useState<{ farmId: string; temperature?: number; humidity?: number; precipitationProbability?: number; lastUpdatedAtUtc?: string } | null>(null);
+  const [alertsUnavailable, setAlertsUnavailable] = useState(false);
   const [latestTelemetry, setLatestTelemetry] = useState<Record<string, any>>({});
   const [activeRecommendation, setActiveRecommendation] = useState<any>(null);
   const [expiringContracts, setExpiringContracts] = useState<ExpiringContractAlert[]>([]);
   const [allContracts, setAllContracts] = useState<any[]>([]);
   const [depreciations, setDepreciations] = useState<any[]>([]);
+  const [loadedFarmId, setLoadedFarmId] = useState<string>();
   const [isLoading, setIsLoading] = useState(true);
 
   // Selected Farm for Dashboard Scope
-  const activeFarm = farms.find(f => f.farmId === selectedFarmId) || farms[0] || null;
+  const availableFarms = farms.length > 0 ? farms : authFarms;
+  const activeFarm = availableFarms.find(farm => farm.farmId === selectedFarmId) ?? availableFarms[0];
+  const farmId = activeFarm?.farmId;
+  const [refreshKey, setRefreshKey] = useState(0);
 
-  const loadDashboardData = async () => {
+  useEffect(() => {
+    let active = true;
     setIsLoading(true);
-    try {
-      const [farmsData, fieldsData, zonesData, nodesData, actsData, alertsData, expContractsData, contractsData, depsData] = await Promise.all([
-        farmService.getFarms().catch(() => authFarms || []),
-        fieldService.getFields(selectedFarmId).catch(() => []),
-        zoneService.getZones().catch(() => authZones || []),
-        deviceService.getNodes().catch(() => []),
-        deviceService.getActuators().catch(() => []),
-        alertService.getAlerts().catch(() => []),
-        zoneContractService.getExpiringContracts(selectedFarmId).catch(() => []),
-        (selectedFarmId ? zoneContractService.getContractsByFarm(selectedFarmId) : zoneContractService.getAllContracts()).catch(() => []),
-        (selectedFarmId ? zoneContractService.getDepreciationsByFarm(selectedFarmId) : Promise.resolve([])).catch(() => []),
-      ]);
+    setFields([]);
+    setNodes(null);
+    setAlerts([]);
+    setAlertsUnavailable(false);
+    setExpiringContracts([]);
+    setAllContracts([]);
+    setDepreciations([]);
+    setWeatherData(null);
 
-      setFarms(farmsData && farmsData.length > 0 ? farmsData : authFarms);
-      setFields(fieldsData || []);
-      setZones(zonesData && zonesData.length > 0 ? zonesData : authZones);
-      setNodes(nodesData || []);
-      setActuators(actsData || []);
-      setAlerts(alertsData || []);
-      setExpiringContracts(expContractsData || []);
-      setAllContracts(contractsData || []);
-
-      // If farm depreciation endpoint is empty, resolve via zones
-      let finalDeps = depsData || [];
-      if (finalDeps.length === 0 && zonesData && zonesData.length > 0) {
-        try {
-          const zoneDeps = await Promise.all(
-            zonesData.slice(0, 5).map((z: any) => zoneContractService.getDepreciationsByZone(z.zoneId).catch(() => []))
-          );
-          finalDeps = zoneDeps.flat();
-        } catch {
-          // fallback
-        }
-      }
-      setDepreciations(finalDeps);
-
-      const targetFarm = farmsData?.find((f: any) => f.farmId === selectedFarmId) || farmsData?.[0] || authFarms?.[0];
-      if (targetFarm?.farmId) {
-        supportService.getWeather(targetFarm.farmId).then(wData => {
-          if (wData && wData.temperature != null) {
-            setWeatherData({
-              temperature: Number(wData.temperature),
-              humidity: Number(wData.humidity ?? 65),
-              rainProbability: Number(wData.precipitationProbability ?? wData.rainProbability ?? 0),
-              condition: wData.weatherDescription ?? wData.condition ?? 'Nắng nhẹ',
-              windSpeed: wData.windSpeed,
-            });
-          }
-        }).catch(() => { });
-      }
-    } catch (err) {
-      console.error('Lỗi tải dữ liệu Dashboard:', err);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    loadDashboardData();
-  }, [selectedFarmId]);
-
-  // Reactive weather fetching for the currently active farm
-  useEffect(() => {
-    let isCancelled = false;
-    const fetchWeather = async () => {
-      const targetFarm = activeFarm || farms[0] || (authFarms && authFarms[0]);
-      const farmId = targetFarm?.farmId;
-
-      if (farmId) {
-        try {
-          const wData = await supportService.getWeather(farmId);
-          if (wData && wData.temperature != null) {
-            if (!isCancelled) {
-              setWeatherData({
-                temperature: Number(wData.temperature),
-                humidity: Number(wData.humidity ?? 65),
-                rainProbability: Number(wData.precipitationProbability ?? wData.rainProbability ?? 0),
-                condition: wData.weatherDescription ?? wData.condition ?? 'Nắng nhẹ',
-                windSpeed: wData.windSpeed,
-              });
-            }
-            return;
-          }
-        } catch {
-          // Fall back to openMeteoService if backend endpoint is unavailable or returns null
-        }
-      }
-
+    const load = async () => {
       try {
-        const lat = Number(targetFarm?.latitude) || 11.9404;
-        const lng = Number(targetFarm?.longitude) || 108.4583;
-        const omData = await openMeteoService.fetchLandWeather(lat, lng, targetFarm?.name || 'Khu đất Nông trại');
-        if (omData?.current && !isCancelled) {
-          const rainProb = omData.daily?.[0]?.rainProbabilityMaxPercent ??
-            (omData.current.precipitationMm > 0 ? 80 : 15);
-          setWeatherData({
-            temperature: Math.round(omData.current.temperature * 10) / 10,
-            humidity: Math.round(omData.current.humidity),
-            rainProbability: rainProb,
-            condition: omData.current.weatherText || 'Nắng đẹp',
-            windSpeed: omData.current.windSpeedKmH,
-          });
+        const [farmsData, zonesData] = await Promise.all([
+          farmService.getFarms().catch(() => authFarms),
+          zoneService.getZones().catch(() => authZones),
+        ]);
+        if (!active) return;
+        setFarms(Array.isArray(farmsData) ? farmsData : []);
+        setZones(zonesData);
+        if (!farmId) return;
+
+        const [farmFields, farmAlerts, expiring, contracts, depreciation, weather, farmDevices] = await Promise.all([
+          fieldService.getFields(farmId),
+          alertService.getFarmAlerts(farmId).catch(() => null),
+          zoneContractService.getExpiringContracts(farmId).catch(() => []),
+          zoneContractService.getContractsByFarm(farmId).catch(() => []),
+          zoneContractService.getDepreciationsByFarm(farmId).catch(() => []),
+          supportService.getWeather(farmId).catch(() => null),
+          deviceService.getFarmDevices(farmId).catch(() => null),
+        ]);
+        if (!active) return;
+
+        setFields(farmFields);
+        setAlerts(farmAlerts ?? []);
+        setAlertsUnavailable(farmAlerts === null);
+        setExpiringContracts(expiring);
+        setAllContracts(contracts);
+        setDepreciations(depreciation);
+        setNodes(farmDevices);
+        setLoadedFarmId(farmId);
+
+        if (weather && [weather.temperature, weather.humidity, weather.precipitationProbability].some(Number.isFinite)) {
+          setWeatherData({ ...weather, farmId });
           return;
         }
-      } catch {
-        if (!isCancelled) {
+
+        const targetFarm = (Array.isArray(farmsData) ? farmsData : [])
+          .find(farm => farm.farmId === farmId) ?? authFarms.find(farm => farm.farmId === farmId);
+        if (!targetFarm) return;
+        const { latitude, longitude } = targetFarm;
+        if (typeof latitude !== 'number' || !Number.isFinite(latitude) || Math.abs(latitude) > 90 ||
+            typeof longitude !== 'number' || !Number.isFinite(longitude) || Math.abs(longitude) > 180) return;
+
+        const forecast = await openMeteoService.fetchLandWeather(latitude, longitude, targetFarm.name)
+          .catch(() => null);
+        if (active && forecast?.current) {
           setWeatherData({
-            temperature: 24.5,
-            humidity: 68,
-            rainProbability: 10,
-            condition: 'Nắng đẹp',
+            farmId,
+            temperature: forecast.current.temperature,
+            humidity: forecast.current.humidity,
+            precipitationProbability: forecast.daily[0]?.rainProbabilityMaxPercent,
+            lastUpdatedAtUtc: forecast.fetchedAt,
           });
         }
+      } finally {
+        if (active) setIsLoading(false);
       }
     };
 
-    fetchWeather();
-    return () => {
-      isCancelled = true;
-    };
-  }, [activeFarm?.farmId, activeFarm?.latitude, activeFarm?.longitude, farms.length, authFarms?.length]);
+    void load().catch(console.error);
+    return () => { active = false; };
+  }, [farmId, refreshKey, authFarms, authZones]);
 
   // Derived metrics for active farm
-  const farmFields = activeFarm ? fields.filter(fd => fd.farmId === activeFarm.farmId) : [];
-  const farmZones = activeFarm ? zones.filter(z => z.farmId === activeFarm.farmId || farmFields.some(fd => fd.fieldId === z.fieldId)) : [];
+  const farmFields = activeFarm && loadedFarmId === farmId ? fields.filter(fd => fd.farmId === activeFarm.farmId) : [];
+  const farmZones = activeFarm && loadedFarmId === farmId ? zones.filter(z => z.farmId === activeFarm.farmId || farmFields.some(fd => fd.fieldId === z.fieldId)) : [];
   const activeZones = farmZones;
 
   const aiZoneId = selectedZoneId && activeZones.some(zone => zone.zoneId === selectedZoneId)
@@ -184,8 +149,7 @@ export const OwnerDashboard: React.FC = () => {
         const freshMetrics: Record<string, any> = {};
         data.metrics.filter((metric: any) => metric.isFresh === true).forEach((metric: any) => {
           const rawCode = String(metric.parameterCode);
-          const key = ({ '0': 'temperature', '1': 'soilmoisture', '2': 'airhumidity', '4': 'lightintensity' } as Record<string, string>)[rawCode]
-            || rawCode.replace(/_/g, '').toLowerCase();
+          const key = metricCodes[Number(rawCode)] ?? rawCode.replace(/_/g, '').toLowerCase();
           freshMetrics[key] = metric;
         });
         setLatestTelemetry(freshMetrics);
@@ -194,7 +158,7 @@ export const OwnerDashboard: React.FC = () => {
     void fetchLatest();
     const timer = window.setInterval(fetchLatest, 10000);
     return () => { active = false; window.clearInterval(timer); };
-  }, [aiZoneId]);
+  }, [aiZoneId, refreshKey]);
 
   useEffect(() => {
     let active = true;
@@ -211,157 +175,91 @@ export const OwnerDashboard: React.FC = () => {
       })
       .catch(() => { if (active) setActiveRecommendation(null); });
     return () => { active = false; };
-  }, [aiZoneId]);
+  }, [aiZoneId, refreshKey]);
 
-  const totalFarmArea = Number(activeFarm?.totalAreaM2 || activeFarm?.areaM2 || 0);
-  const totalZoneArea = activeZones.reduce((acc, z) => acc + Number(z.areaM2 || 0), 0);
-  const activeRelaysCount = actuators.filter(a => a.status === 'ON').length;
-  const onlineNodesCount = nodes.filter(n => String(n.status).toLowerCase() === 'online').length;
-  const openAlerts = alerts.filter(a => (a.status as any) === 'OPEN' || (a.status as any) === 'Open');
+  const totalFarmArea = activeFarm?.totalAreaM2 ?? activeFarm?.areaM2;
+  const onlineNodesCount = nodes?.filter(node => node.status?.toLowerCase() === 'online').length;
+  const openAlerts = alerts.filter(alert => alert.status === 'OPEN');
+  const recentAlerts = [...alerts].sort((a, b) => Date.parse(b.triggeredAt) - Date.parse(a.triggeredAt));
 
-  // Weather info
-  // Weather is optional: a new Owner may not have a Farm yet, and the weather
-  // service can legitimately return no data. Keep the dashboard render-safe.
-  const weather = weatherData || {};
+  const weather = weatherData?.farmId === farmId ? weatherData : null;
 
-  const metric = (code: string) => latestTelemetry[code.toLowerCase()];
-  const metricValue = (code: string, decimals = 1) => {
-    const reading = metric(code);
-    return reading ? `${Number(reading.value).toFixed(decimals)} ${reading.unit || ''}`.trim() : '—';
-  };
-  const metricStatus = (code: string) => {
-    const reading = metric(code);
-    if (!reading) return 'Chưa có dữ liệu mới';
-    const status = reading.thresholdStatus;
-    return status === 'Normal' ? 'Trong ngưỡng DB' : status === 'Below' ? 'Thấp hơn ngưỡng DB' : status === 'Above' ? 'Vượt ngưỡng DB' : 'Chưa có ngưỡng DB';
+  const metricStatus = (status?: string) => {
+    if (status === 'Normal') return 'Trong ngưỡng';
+    if (status === 'Below') return 'Thấp hơn ngưỡng';
+    if (status === 'Above') return 'Vượt ngưỡng';
+    return 'Chưa có ngưỡng';
   };
 
   return (
     <div className="space-y-6">
-      {/* ─── 1. EXECUTIVE HERO BANNER IN SYSTEM GREEN ─── */}
-      <div className="relative bg-gradient-to-r from-[#119653] via-[#0f874a] to-[#0b6f3c] rounded-3xl p-6 sm:p-7 text-white shadow-xl border border-emerald-400/30 overflow-hidden">
-        {/* Glow ambient effects */}
-        <div className="absolute -top-24 -right-24 w-80 h-80 bg-white/10 rounded-full blur-3xl pointer-events-none" />
-        <div className="absolute -bottom-24 -left-24 w-80 h-80 bg-emerald-300/10 rounded-full blur-3xl pointer-events-none" />
+      <PageHeader>
+        <h1 className={pageTitleClassName}>Tổng quan trang trại</h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" onClick={() => setRefreshKey(key => key + 1)} disabled={isLoading}>
+            <RefreshCw size={15} className={isLoading ? 'mr-2 animate-spin' : 'mr-2'} /> Làm mới
+          </Button>
+        </div>
+      </PageHeader>
 
-        <div className="relative z-10 space-y-4">
-          {/* Top meta bar: Welcome & Farm Switcher */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <span className="px-3 py-1 rounded-full text-[11px] font-mono font-bold bg-white/20 text-white border border-white/30 flex items-center gap-1.5 uppercase tracking-wider">
-                <Sparkles size={12} className="text-white" /> TRUNG TÂM ĐIỀU HÀNH SMARTFARM
-              </span>
-              <span className="text-xs text-emerald-100 hidden md:inline">
-                • Phiên bản AI IoT v4.0
-              </span>
-            </div>
-
-            {/* Farm Selector dropdown */}
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-emerald-100 font-medium">Trang trại:</span>
-              <select
-                className="bg-black/25 text-white text-xs font-semibold px-3 py-1.5 rounded-xl border border-white/30 focus:outline-none focus:border-white cursor-pointer shadow-xs"
-                value={activeFarm?.farmId || ''}
-                onChange={e => {
-                  setSelectedFarmId(e.target.value);
-                }}
-              >
-                {farms.map(f => (
-                  <option key={f.farmId} value={f.farmId} className="bg-emerald-900 text-white">
-                    {f.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {/* Main Title & Action Row */}
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5 pt-1">
-            <div className="space-y-1.5">
-              <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight flex items-center gap-2.5">
-                <Building2 size={28} className="text-white" />
-                {activeFarm?.name || 'Chưa có Farm từ DB'}
-              </h1>
-              <p className="text-xs sm:text-sm text-emerald-100 flex items-center gap-2 flex-wrap">
-                <span className="flex items-center gap-1">
-                  <MapPin size={14} className="text-emerald-200" /> {activeFarm?.address || activeFarm?.locationText || (activeFarm as any)?.location_text || 'Lâm Đồng, Việt Nam'}
-                </span>
-                <span>•</span>
-                <span>Quy mô: <strong>{(totalFarmArea / 10000).toFixed(1)} ha</strong> ({totalFarmArea.toLocaleString()} m²)</span>
-                <span>•</span>
-                <span className="bg-white/20 text-white text-[10px] px-2 py-0.5 rounded-md font-mono border border-white/30 font-bold">
-                  {farmFields.length} Lô đất (Fields) | {activeZones.length} Zones
-                </span>
-              </p>
-            </div>
-
-            {/* Weather Snapshot Widget inside Hero */}
-            <div className="flex items-center gap-4 bg-black/20 p-3.5 rounded-2xl border border-white/20 backdrop-blur-xs shrink-0">
-              <div className="p-2.5 bg-white/20 rounded-xl text-white">
-                {(weather.condition || weather.weatherDescription || '')?.toLowerCase().includes('mưa') ||
-                 (weather.condition || weather.weatherDescription || '')?.toLowerCase().includes('rain') ? (
-                  <CloudRain size={24} />
-                ) : (
-                  <Sun size={24} />
+      {activeFarm ? (
+        <section className="rounded-2xl border border-emerald-200 bg-gradient-to-r from-emerald-100 via-emerald-50 to-white p-5 shadow-sm sm:p-6">
+          <div className="flex flex-wrap items-start justify-between gap-5">
+            <div className="flex items-start gap-3">
+              <span className="rounded-xl bg-emerald-700 p-3 text-white"><Building2 size={22} /></span>
+              <div>
+                <p className="text-sm font-bold text-emerald-900">Trang trại đang xem</p>
+                <h2 className="text-2xl font-extrabold tracking-tight text-slate-950 sm:text-3xl">{activeFarm.name}</h2>
+                {(activeFarm.address || activeFarm.locationText) && (
+                  <p className="mt-1 flex items-start gap-1 text-sm font-medium text-slate-700">
+                    <MapPin size={15} className="mt-0.5 shrink-0" /> {activeFarm.address || activeFarm.locationText}
+                  </p>
                 )}
               </div>
-              <div className="text-xs space-y-0.5">
-                <div className="font-bold text-white text-sm flex items-center gap-2">
-                  <span>{weather.temperature != null ? `${weather.temperature}°C` : '24.5°C'}</span>
-                  <span className="text-[11px] font-normal text-emerald-100">
-                    | Độ ẩm {weather.humidity != null ? `${weather.humidity}%` : '68%'}
-                  </span>
-                </div>
-                <div className="text-[11px] text-emerald-100 flex items-center gap-1">
-                  <Droplets size={11} className="text-emerald-200" />
-                  Khả năng mưa: {weather.rainProbability != null ? `${weather.rainProbability}%` : (weather.precipitationProbability != null ? `${weather.precipitationProbability}%` : '10%')}
-                </div>
-              </div>
+            </div>
+            <div className="flex w-full flex-wrap items-end gap-2 sm:w-auto">
+              <label className="flex min-w-52 flex-1 flex-col gap-1 text-sm font-medium text-emerald-900">
+                <span className="sr-only">Chọn trang trại</span>
+                <select
+                  aria-label="Chọn trang trại"
+                  value={farmId}
+                  onChange={event => {
+                    setSelectedZoneId('');
+                    setSelectedFarmId(event.target.value);
+                  }}
+                  className="w-full rounded-lg border border-emerald-400 bg-white px-3 py-2 font-bold text-slate-950 shadow-sm focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                >
+                  {availableFarms.map(farm => <option key={farm.farmId} value={farm.farmId}>{farm.name}</option>)}
+                </select>
+              </label>
+              <Button variant="outline" onClick={() => navigate('/owner/farms')}>Quản lý trang trại</Button>
             </div>
           </div>
-
-          {/* Quick Action Navigation Buttons */}
-          <div className="pt-2 flex flex-wrap items-center gap-2.5">
-            <Button
-              size="sm"
-              onClick={() => navigate('/owner/farms')}
-              className="bg-white text-[#119653] hover:bg-emerald-50 font-bold shadow-sm border border-emerald-200"
-            >
-              <Layers size={14} className="mr-1.5" /> Quản lý 4 Cấp Nông trang (Farms ➔ Zones)
-            </Button>
-            <Button
-              size="sm"
-              onClick={() => navigate('/owner/farms/create')}
-              className="bg-white/20 hover:bg-white/30 text-white font-semibold border border-white/30 backdrop-blur-xs"
-            >
-              <Plus size={14} className="mr-1.5" /> Thêm Trang trại Mới
-            </Button>
-            <Button
-              size="sm"
-              onClick={() => navigate('/owner/monitoring/realtime')}
-              className="bg-white/20 hover:bg-white/30 text-white font-semibold border border-white/30 backdrop-blur-xs"
-            >
-              <Activity size={14} className="mr-1.5" /> Giám sát Vi khí hậu Realtime
-            </Button>
-            <Button
-              size="sm"
-              onClick={() => navigate('/owner/support')}
-              className="bg-white/20 hover:bg-white/30 text-white font-semibold border border-white/30 backdrop-blur-xs"
-            >
-              <Zap size={14} className="mr-1.5" /> Yêu cầu Lắp đặt Thiết bị
-            </Button>
-            <button
-              onClick={loadDashboardData}
-              disabled={isLoading}
-              className="p-2 rounded-xl bg-white/15 hover:bg-white/25 text-white border border-white/20 transition-all ml-auto cursor-pointer"
-              title="Làm mới dữ liệu Dashboard"
-            >
-              <RefreshCw size={15} className={isLoading ? 'animate-spin' : ''} />
-            </button>
+          <div className="mt-4 border-t border-emerald-200 pt-3">
+            <p className="text-xs font-semibold text-emerald-900">
+              Thời tiết Open-Meteo{weather?.lastUpdatedAtUtc ? ` · cập nhật ${new Date(weather.lastUpdatedAtUtc).toLocaleString('vi-VN')}` : ''}
+            </p>
+            {weather ? (
+              <dl className="mt-2 flex flex-wrap gap-4 text-sm text-slate-700">
+                {weather.temperature != null && <div><dt>Nhiệt độ không khí</dt><dd className="font-semibold">{weather.temperature}°C</dd></div>}
+                {weather.humidity != null && <div><dt>Độ ẩm không khí</dt><dd className="font-semibold">{weather.humidity}%</dd></div>}
+                {weather.precipitationProbability != null && <div><dt>Khả năng mưa dự báo hôm nay</dt><dd className="font-semibold">{weather.precipitationProbability}%</dd></div>}
+              </dl>
+            ) : (
+              <p className="mt-1 text-sm text-slate-600">Chưa có dữ liệu thời tiết cho trang trại này.</p>
+            )}
           </div>
-        </div>
-      </div>
+        </section>
+      ) : !isLoading && (
+        <Button onClick={() => navigate('/owner/farms/create')}><Plus size={16} className="mr-2" /> Tạo trang trại</Button>
+      )}
 
+      {farmId && loadedFarmId !== farmId && (
+        <p role="status" className="text-sm text-slate-600">
+          {isLoading ? 'Đang tải dữ liệu trang trại…' : 'Không tải được dữ liệu trang trại.'}
+        </p>
+      )}
+      <div hidden={!farmId || loadedFarmId !== farmId} className="space-y-6">
       {/* ─── EXPIRING CONTRACTS REMINDER BANNER (FEEDBACK REQUIREMENT 4) ─── */}
       {expiringContracts.length > 0 && (
         <div className="p-4 sm:p-5 bg-gradient-to-r from-amber-500/15 via-orange-500/10 to-amber-500/5 border-2 border-amber-400 rounded-2xl shadow-sm space-y-3 animate-in fade-in duration-300">
@@ -373,7 +271,7 @@ export const OwnerDashboard: React.FC = () => {
               <div>
                 <h3 className="text-sm sm:text-base font-bold text-amber-950 flex items-center gap-2">
                   <span>NHẮC NHỞ: CÓ {expiringContracts.length} HỢP ĐỒNG SẮP HẾT HẠN (CẦN XỬ LÝ)</span>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-200 text-amber-900 border border-amber-300">
+                  <span className="rounded-full border border-amber-300 bg-amber-200 px-2 py-0.5 text-[10px] font-black text-amber-900">
                     Cảnh báo trước {contractExpiryWarningDays} ngày
                   </span>
                 </h3>
@@ -386,7 +284,7 @@ export const OwnerDashboard: React.FC = () => {
               onClick={() => navigate('/owner/farms')}
               className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl shadow-xs flex items-center gap-1.5 transition-all self-start sm:self-center shrink-0 cursor-pointer"
             >
-              <FileText size={14} /> Quản lý Hợp đồng Zone <ArrowRight size={14} />
+              <FileText size={14} /> Quản lý Hợp đồng khu vực <ArrowRight size={14} />
             </button>
           </div>
 
@@ -416,7 +314,7 @@ export const OwnerDashboard: React.FC = () => {
                   </div>
                   <div className="flex justify-between">
                     <span className="text-slate-400">Cây trồng:</span>
-                    <strong className="text-emerald-700">{item.cropType || 'Rau màu'}</strong>
+                    <strong className="text-emerald-700">{item.cropType || '—'}</strong>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-slate-400">Hạn hợp đồng:</span>
@@ -437,10 +335,7 @@ export const OwnerDashboard: React.FC = () => {
 
       {/* ─── EXPIRING DEPRECIATION ASSET BANNER (FEEDBACK ITEM 11) ─── */}
       {(() => {
-        const expiringDeps = depreciations.filter((d: any) =>
-          (typeof d.remainingLifespanMonths === 'number' && d.remainingLifespanMonths <= 3) ||
-          d.status === 'ExpiringSoon' || d.status === 'Depreciated'
-        );
+        const expiringDeps = depreciations.filter(needsDepreciationReview);
 
         if (expiringDeps.length === 0) return null;
 
@@ -453,7 +348,7 @@ export const OwnerDashboard: React.FC = () => {
                 </div>
                 <div>
                   <h3 className="text-sm sm:text-base font-bold text-rose-950 flex items-center gap-2">
-                    <span>CẢNH BÁO: CÓ {expiringDeps.length} THIẾT BỊ SẮP HẾT KHẤU HAO (≤ 3 THÁNG)</span>
+                    <span>CẢNH BÁO: CÓ {expiringDeps.length} THIẾT BỊ SẮP HẾT KHẤU HAO</span>
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-200 text-rose-900 border border-rose-300">
                       Cần Lập Kế Hoạch Thay Mới
                     </span>
@@ -490,15 +385,15 @@ export const OwnerDashboard: React.FC = () => {
                   <div className="text-xs space-y-1 text-slate-600">
                     <div className="flex justify-between">
                       <span className="text-slate-400">Nguyên giá:</span>
-                      <strong className="text-slate-800 font-mono">{(item.originalCostVnd ?? item.originalValue ?? 0).toLocaleString('vi-VN')} đ</strong>
+                      <strong className="text-slate-800 font-mono">{formatVnd(item.originalCostVnd ?? item.originalValue)}</strong>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-slate-400">Khấu hao / tháng:</span>
-                      <strong className="text-rose-700 font-mono">{(item.monthlyDepreciationVnd ?? item.monthlyDepreciation ?? 0).toLocaleString('vi-VN')} đ</strong>
+                      <strong className="text-rose-700 font-mono">{formatVnd(item.monthlyDepreciationVnd ?? item.monthlyDepreciation)}</strong>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-slate-400">Giá trị còn lại:</span>
-                      <span className="font-mono font-medium text-slate-700">{(item.currentBookValueVnd ?? item.currentBookValue ?? 0).toLocaleString('vi-VN')} đ</span>
+                      <span className="font-mono font-medium text-slate-700">{formatVnd(item.currentBookValueVnd ?? item.currentBookValue)}</span>
                     </div>
                   </div>
                   <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px]">
@@ -519,7 +414,7 @@ export const OwnerDashboard: React.FC = () => {
         {/* Card 1: Farms Total */}
         <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-xs space-y-2 hover:border-[#119653] transition-all">
           <div className="flex items-center justify-between text-slate-500 text-xs">
-            <span className="font-semibold">Trang trại (Farms)</span>
+            <span className="font-semibold">Trang trại</span>
             <div className="p-2 rounded-xl bg-emerald-50 text-[#119653]">
               <Building2 size={16} />
             </div>
@@ -527,34 +422,34 @@ export const OwnerDashboard: React.FC = () => {
           <div className="text-2xl font-black text-slate-900 font-mono">
             {farms.length} <span className="text-xs font-normal text-slate-500">Trang trại</span>
           </div>
-          <div className="text-[11px] text-slate-500 flex items-center gap-1">
-            Quy mô: <strong className="text-emerald-700">{(totalFarmArea / 10000).toFixed(1)} ha</strong> ({totalFarmArea.toLocaleString()} m²)
-          </div>
+          {totalFarmArea != null && (
+            <div className="text-[11px] text-slate-500">Diện tích đang xem: {totalFarmArea.toLocaleString('vi-VN')} m²</div>
+          )}
         </div>
 
         {/* Card 2: Zones Structure */}
         <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-xs space-y-2 hover:border-[#119653] transition-all">
           <div className="flex items-center justify-between text-slate-500 text-xs">
-            <span className="font-semibold">Phân khu Canh tác</span>
+            <span className="font-semibold">Khu vực canh tác</span>
             <div className="p-2 rounded-xl bg-sky-50 text-sky-700">
               <Sprout size={16} />
             </div>
           </div>
           <div className="text-2xl font-black text-slate-900 font-mono">
-            {activeZones.length} <span className="text-xs font-normal text-slate-500">Zones</span>
+            {activeZones.length} <span className="text-xs font-normal text-slate-500">khu vực</span>
           </div>
           <div className="text-[11px] text-slate-500 flex items-center gap-1">
-            Phân bố trong <strong className="text-sky-700">{farmFields.length} Lô đất (Fields)</strong>
+            Phân bố trong <strong className="text-sky-700">{farmFields.length} lô đất</strong>
           </div>
         </div>
 
         {/* Card 3: Active & Expiring Contracts (Item 11) */}
         {(() => {
-          const activeContractsCount = allContracts.filter((c: any) => c.status === 'Active' || c.status === 'Valid' || !c.isExpired).length;
+          const activeContractsCount = allContracts.filter((c: any) => ['active', 'expiringsoon'].includes(String(c.status).toLowerCase())).length;
           return (
             <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-xs space-y-2 hover:border-amber-500 transition-all cursor-pointer" onClick={() => navigate('/owner/farms')}>
               <div className="flex items-center justify-between text-slate-500 text-xs">
-                <span className="font-semibold">Hợp đồng Zone</span>
+                <span className="font-semibold">Hợp đồng khu vực</span>
                 <div className="p-2 rounded-xl bg-amber-50 text-amber-700">
                   <FileText size={16} />
                 </div>
@@ -565,10 +460,10 @@ export const OwnerDashboard: React.FC = () => {
               <div className="text-[11px] flex items-center gap-1">
                 {expiringContracts.length > 0 ? (
                   <span className="text-amber-700 font-bold flex items-center gap-1">
-                    <AlertTriangle size={12} /> {expiringContracts.length} sắp hết hạn (&lt; 30 ngày)
+                    <AlertTriangle size={12} /> {expiringContracts.length} sắp hết hạn ()
                   </span>
                 ) : (
-                  <span className="text-emerald-700 font-medium">✓ Tất cả HĐ đang hiệu lực</span>
+                  null
                 )}
               </div>
             </div>
@@ -577,10 +472,7 @@ export const OwnerDashboard: React.FC = () => {
 
         {/* Card 4: Device Depreciation (Item 11) */}
         {(() => {
-          const expiringDepsCount = depreciations.filter((d: any) =>
-            (typeof d.remainingLifespanMonths === 'number' && d.remainingLifespanMonths <= 3) ||
-            d.status === 'ExpiringSoon' || d.status === 'Depreciated'
-          ).length;
+          const expiringDepsCount = depreciations.filter(needsDepreciationReview).length;
 
           return (
             <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-xs space-y-2 hover:border-rose-500 transition-all cursor-pointer" onClick={() => navigate('/owner/farms', { state: { openDepreciation: true } })}>
@@ -599,7 +491,7 @@ export const OwnerDashboard: React.FC = () => {
                     <Flame size={12} /> {expiringDepsCount} thiết bị sắp hết khấu hao
                   </span>
                 ) : (
-                  <span className="text-emerald-700 font-medium">✓ 100% khấu hao an toàn</span>
+                  null
                 )}
               </div>
             </div>
@@ -609,19 +501,17 @@ export const OwnerDashboard: React.FC = () => {
         {/* Card 5: Actuators & Alerts */}
         <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-xs space-y-2 hover:border-[#119653] transition-all">
           <div className="flex items-center justify-between text-slate-500 text-xs">
-            <span className="font-semibold">Rơ-le & Cảm biến</span>
+            <span className="font-semibold">Thiết bị IoT</span>
             <div className="p-2 rounded-xl bg-emerald-50 text-emerald-700">
-              <ShieldCheck size={16} />
+              <Cpu size={16} />
             </div>
           </div>
           <div className="text-2xl font-black text-slate-900 font-mono">
-            {onlineNodesCount} <span className="text-xs font-normal text-slate-500">Nodes Online</span>
+            {onlineNodesCount ?? '—'} <span className="text-xs font-normal text-slate-500">đang trực tuyến</span>
           </div>
           <div className="text-[11px] text-slate-500">
-            {openAlerts.length === 0 ? (
-              <span className="text-emerald-700 font-semibold">✅ Hệ thống An toàn 100%</span>
-            ) : (
-              <span className="text-rose-600 font-bold">⚠️ {openAlerts.length} Cảnh báo cần xem</span>
+            {openAlerts.length > 0 && (
+              <span className="text-rose-600 font-bold">{openAlerts.length} cảnh báo chưa xử lý</span>
             )}
           </div>
         </div>
@@ -636,75 +526,27 @@ export const OwnerDashboard: React.FC = () => {
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                  <Gauge size={18} className="text-[#119653]" /> Giám sát Vi khí hậu Nông trang Realtime (Crop-Aware)
+                  <Gauge size={18} className="text-[#119653]" /> Vi khí hậu
                 </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Tự động căn chỉnh theo tiêu chuẩn cây trồng và giai đoạn sinh trưởng VietGAP
-                </p>
               </div>
               <Button size="sm" variant="outline" onClick={() => navigate('/owner/monitoring/realtime')} className="text-xs">
                 Xem Biểu đồ ➔
               </Button>
             </div>
 
-            {/* Gauges Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              {/* Soil Moisture */}
-              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
-                <div className="flex justify-between items-center text-xs">
-                  <span className="text-slate-600 font-medium flex items-center gap-1.5">
-                    <Droplets size={14} className="text-sky-600" /> Độ ẩm đất (Soil Moisture)
-                  </span>
-                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700">{metricStatus('soilmoisture')}</span>
-                </div>
-                <div className="flex items-baseline justify-between">
-                  <span className="text-2xl font-black text-slate-900 font-mono">{metricValue('soilmoisture')}</span>
-                  <span className="text-[11px] text-slate-500">Giá trị DB mới nhất</span>
-                </div>
-              </div>
-
-              {/* Air Temperature */}
-              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
-                <div className="flex justify-between items-center text-xs">
-                  <span className="text-slate-600 font-medium flex items-center gap-1.5">
-                    <Thermometer size={14} className="text-amber-600" /> Nhiệt độ Không khí
-                  </span>
-                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700">{metricStatus('temperature')}</span>
-                </div>
-                <div className="flex items-baseline justify-between">
-                  <span className="text-2xl font-black text-slate-900 font-mono">{metricValue('temperature')}</span>
-                  <span className="text-[11px] text-slate-500">Giá trị DB mới nhất</span>
-                </div>
-              </div>
-
-              {/* Air Humidity */}
-              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
-                <div className="flex justify-between items-center text-xs">
-                  <span className="text-slate-600 font-medium flex items-center gap-1.5">
-                    <CloudRain size={14} className="text-teal-600" /> Độ ẩm Không khí
-                  </span>
-                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700">{metricStatus('airhumidity')}</span>
-                </div>
-                <div className="flex items-baseline justify-between">
-                  <span className="text-2xl font-black text-slate-900 font-mono">{metricValue('airhumidity')}</span>
-                  <span className="text-[11px] text-slate-500">Giá trị DB mới nhất</span>
-                </div>
-              </div>
-
-              {/* Light Intensity */}
-              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
-                <div className="flex justify-between items-center text-xs">
-                  <span className="text-slate-600 font-medium flex items-center gap-1.5">
-                    <Sun size={14} className="text-amber-500" /> Cường độ Ánh sáng
-                  </span>
-                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700">{metricStatus('lightintensity')}</span>
-                </div>
-                <div className="flex items-baseline justify-between">
-                  <span className="text-2xl font-black text-slate-900 font-mono">{metricValue('lightintensity')}</span>
-                  <span className="text-[11px] text-slate-500">Giá trị DB mới nhất</span>
-                </div>
-              </div>
-            </div>
+            {Object.keys(latestTelemetry).length === 0 ? (
+              <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-600">Chưa có số đo mới.</p>
+            ) : (
+              <dl className="grid gap-3 sm:grid-cols-2">
+                {Object.entries(latestTelemetry).map(([code, reading]) => (
+                  <div key={code} className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                    <dt className="text-sm text-slate-700">{metricLabels[code] ?? reading.parameterCode}</dt>
+                    <dd className="mt-1 text-lg font-semibold">{Number(reading.value).toLocaleString('vi-VN')} {reading.unit}</dd>
+                    <p className="text-xs text-slate-500">{metricStatus(reading.thresholdStatus)}</p>
+                  </div>
+                ))}
+              </dl>
+            )}
           </div>
 
           {/* Active Zones Cards Overview */}
@@ -712,11 +554,8 @@ export const OwnerDashboard: React.FC = () => {
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                  <Sprout size={18} className="text-[#119653]" /> Các Phân khu Zone đang Canh tác ({activeZones.length} Zones)
+                  <Sprout size={18} className="text-[#119653]" /> Khu vực canh tác ({activeZones.length})
                 </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Nhấn vào bất kỳ Zone nào để chuyển trực tiếp sang bảng điều khiển vi khí hậu & cấu hình rơ-le
-                </p>
               </div>
               <Button size="sm" variant="outline" onClick={() => navigate('/owner/farms')} className="text-xs">
                 Xem Tất cả ➔
@@ -724,7 +563,7 @@ export const OwnerDashboard: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              {activeZones.slice(0, 4).map(z => {
+              {activeZones.map(z => {
                 const parentField = fields.find(f => f.fieldId === z.fieldId);
                 return (
                   <div
@@ -734,15 +573,12 @@ export const OwnerDashboard: React.FC = () => {
                   >
                     <div className="flex items-start justify-between">
                       <div>
-                        <span className="text-[10px] font-bold font-mono px-2 py-0.5 rounded bg-emerald-100 text-[#119653] border border-emerald-200">
-                          ZONE CANH TÁC
-                        </span>
                         <h4 className="font-bold text-slate-900 text-sm mt-1 group-hover:text-[#119653] transition-colors">
                           {z.name}
                         </h4>
                         <p className="text-[11px] text-slate-500">{parentField?.name || 'Lô đất Nông trang'} • {z.areaM2} m²</p>
                       </div>
-                      <StatusBadge status={z.status || 'ACTIVE'} />
+                      {z.status && <StatusBadge status={z.status} />}
                     </div>
 
                     <div className="p-2.5 bg-white border border-slate-200 rounded-lg text-xs space-y-1">
@@ -757,7 +593,7 @@ export const OwnerDashboard: React.FC = () => {
                     </div>
 
                     <div className="flex items-center justify-between text-xs text-[#119653] font-bold group-hover:translate-x-1 transition-transform pt-1 border-t border-slate-200">
-                      <span>Vào Điều khiển & Lịch tưới</span>
+                      <span>Xem khu vực</span>
                       <ArrowUpRight size={14} />
                     </div>
                   </div>
@@ -777,17 +613,16 @@ export const OwnerDashboard: React.FC = () => {
                   <Bot size={18} />
                 </div>
                 <div>
-                  <h4 className="font-bold text-slate-900 text-xs">Trợ lý AI Nông học VietGAP</h4>
-                  <p className="text-[10px] text-slate-500">Mô hình phân tích vi khí hậu tự động</p>
+                  <h4 className="font-bold text-slate-900 text-xs">Trợ lý AI</h4>
                 </div>
               </div>
-              <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-[#119653] border border-emerald-200">
-                {activeRecommendation ? `Độ tin cậy: ${Math.round((activeRecommendation.confidence || 0) * 100)}%` : 'Chưa có khuyến nghị mới'}
-              </span>
+              {Number.isFinite(activeRecommendation?.confidence) && (
+                <span className="text-xs text-emerald-700">Độ tin cậy {Math.round(activeRecommendation.confidence * 100)}%</span>
+              )}
             </div>
 
             <div className="text-xs text-slate-800 leading-relaxed font-medium">
-              {activeRecommendation?.details || activeRecommendation?.summary || 'Chưa có khuyến nghị AI còn hiệu lực được lưu cho Zone này.'}
+              {activeRecommendation?.details || activeRecommendation?.summary || 'Chưa có khuyến nghị còn hiệu lực.'}
             </div>
 
             {activeRecommendation?.limitations?.length > 0 && <div className="p-3 bg-white rounded-xl border border-emerald-200 text-xs text-slate-600">
@@ -811,52 +646,35 @@ export const OwnerDashboard: React.FC = () => {
           <div className="p-5 bg-white border border-slate-200 rounded-2xl shadow-xs space-y-3.5">
             <div className="flex items-center justify-between">
               <h4 className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
-                <Activity size={16} className="text-[#119653]" /> Nhật ký Cảnh báo & Rơ-le Gần đây
+                <Activity size={16} className="text-[#119653]" /> Cảnh báo gần đây
               </h4>
               <Button size="sm" variant="ghost" onClick={() => navigate('/owner/alerts')} className="text-xs p-1">
                 Tất cả ➔
               </Button>
             </div>
 
-            <div className="space-y-2.5">
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-800 flex items-center gap-1.5">
-                    <CheckCircle2 size={13} className="text-[#119653]" /> Máy bơm Drip Pump hoàn tất chu kỳ
-                  </span>
-                  <span className="text-[10px] text-slate-400 font-mono">15m trước</span>
-                </div>
-                <div className="text-[11px] text-slate-500">
-                  Zone 1 đã tưới đủ 500ml/gốc theo Lịch tưới Sáng định kỳ. Rơ-le ngắt an toàn.
-                </div>
-              </div>
-
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-800 flex items-center gap-1.5">
-                    <Radio size={13} className="text-sky-600" /> Trạm Gateway LoRa đồng bộ dữ liệu
-                  </span>
-                  <span className="text-[10px] text-slate-400 font-mono">32m trước</span>
-                </div>
-                <div className="text-[11px] text-slate-500">
-                  Nhận 12 gói tin vi khí hậu từ 4 Node cảm biến. Tín hiệu RSSI -78dBm (Tốt).
-                </div>
-              </div>
-
-              <div className="p-3 bg-emerald-50/50 border border-emerald-200 rounded-xl space-y-1 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-emerald-900 flex items-center gap-1.5">
-                    <Scale size={13} className="text-[#119653]" /> Ghi nhận Thu hoạch Vụ mùa
-                  </span>
-                  <span className="text-[10px] text-emerald-700 font-mono">Hôm nay</span>
-                </div>
-                <div className="text-[11px] text-emerald-800">
-                  Nhập thành công 1,250 kg Cà chua bi chất lượng cao tại Zone A1 đạt chuẩn VietGAP.
-                </div>
-              </div>
-            </div>
+            {alertsUnavailable ? (
+              <p className="text-xs text-slate-600">Không tải được cảnh báo.</p>
+            ) : recentAlerts.length === 0 ? (
+              <p className="text-xs text-slate-600">{isLoading ? 'Đang tải cảnh báo…' : 'Chưa có cảnh báo.'}</p>
+            ) : (
+              <ul className="space-y-2">
+                {recentAlerts.map(alert => (
+                  <li key={alert.alertId} className="rounded-lg border border-slate-200 p-3 text-xs">
+                    <div className="flex flex-wrap justify-between gap-2">
+                      <strong>{alert.title}</strong>
+                      <time dateTime={alert.triggeredAt} className="text-slate-500">
+                        {new Date(alert.triggeredAt).toLocaleString('vi-VN')}
+                      </time>
+                    </div>
+                    <p className="mt-1 text-slate-600">{alert.message}</p>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         </div>
+      </div>
       </div>
     </div>
   );

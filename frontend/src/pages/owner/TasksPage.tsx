@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '@/app/providers/AuthContext';
@@ -230,17 +231,16 @@ export const TasksPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <PageHeader>
         <div>
-          <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-            <ClipboardList className="text-[#119653]" size={22} /> Phân công Công việc
+          <h1 className={pageTitleClassName}>
+            <ClipboardList className="text-[#119653]" size={22} /> Phân công công việc
           </h1>
-          <p className="text-xs text-slate-600 mt-1">Giao một công việc cho nhiều nhân công; theo dõi tiến độ và duyệt kết quả của từng người.</p>
         </div>
         <Button onClick={() => { setFormError(null); setIsModalOpen(true); }} disabled={!farmId}>
           <Plus size={16} className="mr-1.5" /> Giao công việc mới
         </Button>
-      </div>
+      </PageHeader>
 
       {toast && (
         <div className={`p-3 rounded-xl text-xs font-semibold flex items-center gap-2 border ${toast.type === 'success' ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-rose-50 border-rose-200 text-rose-800'}`}>

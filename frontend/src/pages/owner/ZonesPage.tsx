@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect } from 'react';
 import { NO_CROP_LABEL, zoneCropLabel, zoneStageLabel } from '../../utils/zoneCrop';
 import { Zone, Field, Farm, ZoneContract, Crop } from '../../types';
@@ -135,14 +136,11 @@ export const ZonesPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <PageHeader>
         <div>
-          <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-            <Sprout className="text-[#119653]" size={22} /> Quản lý & Cảnh báo Khu vực Canh tác
+          <h1 className={pageTitleClassName}>
+            <Sprout className="text-[#119653]" size={22} /> Khu vực canh tác
           </h1>
-          <p className="text-xs text-slate-600 mt-1">
-            Các Zone khép kín lồng bên trong <strong>Phân khu Lô đất </strong> thuộc <strong>Trang trại (Level 1: Farm)</strong> được tích hợp Trung tâm Cảnh báo Nông nghiệp thời gian thực.
-          </p>
         </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" onClick={() => navigate('/owner/farms/create')}>
@@ -151,7 +149,7 @@ export const ZonesPage: React.FC = () => {
             <Plus size={16} className="mr-1.5" /> Tạo Zone Mới (GIS Map)
           </Button>
         </div>
-      </div>
+      </PageHeader>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {zones.map(z => {

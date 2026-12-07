@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect } from 'react';
 import { Settings, Save, Key, Globe, CheckCircle2, SlidersHorizontal, AlertCircle, CreditCard, Copy, Check, ExternalLink, ShieldCheck, RefreshCw, Cloud, Image as ImageIcon, UploadCloud } from 'lucide-react';
 import { Button, Input } from '../../components/ui/BaseUI';
@@ -264,13 +265,14 @@ export const SettingsPage: React.FC = () => {
   }, {});
 
   return (
-    <div className="space-y-6 max-w-4xl">
-      <div>
-        <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-          <Settings className="text-[#119653]" size={22} /> Cấu hình Nền tảng SaaS (Platform Settings)
-        </h1>
-        <p className="text-xs text-slate-600 mt-1">Thiết lập các tham số kết nối API bên thứ ba, cấu hình AI Gemini và Weather API.</p>
-      </div>
+    <div className="space-y-6 [&>:not(header)]:max-w-4xl">
+      <PageHeader>
+        <div>
+          <h1 className={pageTitleClassName}>
+            <Settings className="text-[#119653]" size={22} /> Cài đặt nền tảng
+          </h1>
+        </div>
+      </PageHeader>
 
       {success && (
         <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs flex items-center gap-2">

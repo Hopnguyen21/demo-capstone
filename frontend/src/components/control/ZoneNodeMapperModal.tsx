@@ -652,7 +652,7 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
     configuredGatewayHardwareAddresses,
     setConfiguredGatewayHardwareAddresses,
   ] = useState<string[] | null>(null);
-  const [deploymentRequestId, setDeploymentRequestId] = useState("");
+  const selectedGatewayRequestRef = useRef("");
   const [isCheckingGateway, setIsCheckingGateway] = useState(false);
   const [isManualCoordinateOpen, setIsManualCoordinateOpen] = useState(false);
   const [manualLatitude, setManualLatitude] = useState("");
@@ -1426,39 +1426,8 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     const loadGateways = async () => {
-      const [registered, deploymentRequests] = await Promise.all([
-        deviceService.getGateways(request.farmId).catch(() => []),
-        deviceService.getTechnicianDeploymentRequests().catch(() => []),
-      ]);
-      const validDeploymentRequests = (
-        Array.isArray(deploymentRequests) ? deploymentRequests : []
-      ).filter(
-        (item: any) =>
-          String(item.farmId) === String(request.farmId) &&
-          String(item.zoneId) === String(request.zoneId) &&
-          !["Draft", "MaintenanceRequired"].includes(
-            String(item.status),
-          ),
-      );
-      const validRequestIds = new Set(
-        validDeploymentRequests
-          .map((item: any) => item.requestId || item.deploymentRequestId)
-          .filter(Boolean)
-          .map(String),
-      );
-      // A completed deployment can still be reopened from the GIS screen.
-      // Keep the request currently being edited in scope so its already
-      // assigned Gateway is shown instead of falling back to "Chưa kết nối".
-      [request.serviceRequestId, request.deploymentRequestId]
-        .filter(Boolean)
-        .forEach((id) => validRequestIds.add(String(id)));
-      const matchedRequest = validDeploymentRequests[0];
-      const matchedRequestId =
-        matchedRequest?.requestId ||
-        matchedRequest?.deploymentRequestId ||
-        request.deploymentRequestId ||
-        "";
-      setDeploymentRequestId(matchedRequestId);
+      const registered = await deviceService.getGateways(request.farmId).catch(() => []);
+      const currentDeploymentRequestId = String(request.deploymentRequestId || "");
 
       // GIS chỉ nhận Gateway đã hoàn tất Hardware Preparation và sẵn sàng triển khai.
       const contractItems = selectedHardwareItems?.length
@@ -1480,33 +1449,10 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
       const registeredGateways = (
         Array.isArray(registered) ? registered : []
       ).filter((gateway: any) => {
-        // A reset/cancelled deployment request must not make its old gateway
-        // appear as assigned to the current Zone.
-        const requestStatus = String(request.status || request.deploymentStatus || "")
-          .replace(/[_\s-]/g, "")
-          .toUpperCase();
-        const requestIsClosed = ["DRAFT", "CANCELLED", "CANCELED", "REJECTED"].includes(requestStatus);
         const gatewayFarmId = gateway.farmId || gateway.farm?.farmId;
-        const gatewayZoneId = gateway.zoneId || gateway.zone?.zoneId;
-        const gatewayRequestId =
-          gateway.deploymentRequestId || gateway.requestId;
-        const belongsToFarm =
-          String(gatewayFarmId || request.farmId) === String(request.farmId);
-        const belongsToZone =
-          !gatewayZoneId || String(gatewayZoneId) === String(request.zoneId);
-        const belongsToRequest =
-          !requestIsClosed &&
-          Boolean(gatewayRequestId) &&
-          validRequestIds.has(String(gatewayRequestId));
-        const isAssignedToCurrentZone =
-          belongsToFarm &&
-          belongsToZone &&
-          Boolean(gatewayRequestId) &&
-          ["READYFORDEPLOYMENT", "PROVISIONED", "ONLINE", "OFFLINE", "WARNING", "CRITICAL"].includes(
-            String(gateway.readinessStatus || gateway.status || "")
-              .replace(/[_\s-]/g, "")
-              .toUpperCase(),
-          );
+        const gatewayRequestId = String(gateway.deploymentRequestId || gateway.requestId || "");
+        const belongsToFarm = !gatewayFarmId || String(gatewayFarmId) === String(request.farmId);
+        const belongsToCurrentRequest = !gatewayRequestId || gatewayRequestId === currentDeploymentRequestId;
         const isReady =
           !gateway.inventorySource &&
           Boolean(gateway.gatewayId || gateway.id) &&
@@ -1517,8 +1463,8 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
           );
         return (
           isReady &&
-          (!gatewayRequestId ||
-            (belongsToFarm && belongsToZone && (belongsToRequest || isAssignedToCurrentZone)))
+          belongsToFarm &&
+          belongsToCurrentRequest
         );
       });
       const byId = new Map<string, any>();
@@ -1533,8 +1479,8 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
       // must remain unselected until the user chooses it.
       const savedGateway = gatewayList.find(
         (gateway: any) =>
-          Boolean(gateway.deploymentRequestId) &&
-          validRequestIds.has(String(gateway.deploymentRequestId)),
+          Boolean(currentDeploymentRequestId) &&
+          String(gateway.deploymentRequestId || gateway.requestId || "") === currentDeploymentRequestId,
       );
       const initialGatewayId = String(
         savedGateway?.gatewayId || savedGateway?.id || "",
@@ -1561,11 +1507,14 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
       // Keep the selected Gateway after GIS data is reloaded. Previously the
       // modal only kept this in memory, so a save/reload made a connected
       // Gateway appear as "CHƯA KẾT NỐI" again.
+      const requestSelectionKey = currentDeploymentRequestId || String(request.serviceRequestId || "");
+      const sameRequest = selectedGatewayRequestRef.current === requestSelectionKey;
+      selectedGatewayRequestRef.current = requestSelectionKey;
       setSelectedGatewayId((previous) => {
         const stillExists = gatewayList.some(
           (item) => String(item.gatewayId || item.id) === String(previous),
         );
-        return stillExists ? previous : initialGatewayId;
+        return sameRequest && stillExists ? previous : initialGatewayId;
       });
     };
     loadGateways();
@@ -1628,7 +1577,7 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
       let connected = false;
       for (let attempt = 0; attempt < 5 && !connected; attempt += 1) {
         const gateway = await deviceService.getGatewayById(selectedGatewayId);
-        if (String(gateway?.farmId || "") !== String(request.farmId)) {
+        if (gateway?.farmId && String(gateway.farmId) !== String(request.farmId)) {
           throw new Error(
             "Gateway không thuộc đúng phân khu/trang trại của yêu cầu triển khai.",
           );
@@ -1883,7 +1832,9 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
           String(node.hardwareAddress).toUpperCase(),
         ),
       );
-      const deploymentId = request.deploymentRequestId || deploymentRequestId;
+      const deploymentId = request.deploymentRequestId;
+      if (selectedReadyNodes.length > 0 && !deploymentId)
+        throw new Error("GIS request không có Deployment Request ID rõ ràng; không tự chọn request khác.");
       let provisionedResult: any = null;
       if (selectedReadyNodes.length > 0 && request.farmId) {
         provisionedResult = await deviceService.provisionNodes({
@@ -1897,8 +1848,9 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
           })),
         });
       }
-      const firmwareConfig =
-        await deviceService.getGatewayFirmwareConfig(selectedGatewayId);
+      const firmwareConfig = await deviceService
+        .getGatewayFirmwareConfig(selectedGatewayId)
+        .catch(() => null);
       const provisionedNodes = Array.isArray(firmwareConfig?.nodes)
         ? firmwareConfig.nodes
         : [];
@@ -2443,6 +2395,10 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
       const zoneId =
         request.zoneId || currentZoneData?.id || currentZoneData?.zoneId;
       if (!zoneId) throw new Error("Deployment request chưa có Zone hợp lệ.");
+      if (selectedGatewayId && !request.deploymentRequestId)
+        throw new Error("Yêu cầu kỹ thuật này chưa có Deployment Request để lưu Gateway.");
+      if (selectedGatewayId && !gatewayConnected)
+        throw new Error("Hãy chọn Gateway và xác nhận kết nối MQTT trước khi lưu GIS.");
 
       // 1. If polygon was adjusted, save updated boundary to Zone entity
       if (zonePolygon.length >= 3 && zoneId && currentZoneData) {
@@ -2473,6 +2429,14 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
           nodes,
           request.serviceRequestId,
           request.deploymentRequestId,
+        );
+      }
+
+      // Gateway assignment is committed only by this final GIS save action.
+      if (selectedGatewayId && request.deploymentRequestId) {
+        await deviceService.assignGatewayToDeploymentRequest(
+          request.deploymentRequestId,
+          selectedGatewayId,
         );
       }
 

@@ -264,6 +264,9 @@ internal sealed class UserService(
         if (callerUserId == targetUserId && command.Status is AccountStatus.Locked or AccountStatus.Disabled)
             throw new RequestValidationException(nameof(command.Status), "Bạn không thể tự khóa hoặc vô hiệu hóa tài khoản của chính mình.");
 
+        if (command.Status != user.Status && (command.Status == AccountStatus.Disabled || user.Status == AccountStatus.Disabled))
+            throw new ResourceConflictException("Dùng thao tác vô hiệu hóa hoặc kích hoạt lại để đổi trạng thái này.");
+
         user.FullName = command.FullName.Trim();
         user.Phone = string.IsNullOrWhiteSpace(command.Phone) ? null : command.Phone.Trim();
         user.Role = command.Role;
@@ -292,6 +295,9 @@ internal sealed class UserService(
             .Include(x => x.ZoneAccesses)
             .SingleOrDefaultAsync(x => x.Id == targetUserId, cancellationToken)
             ?? throw new ResourceNotFoundException("Tài khoản người dùng không tồn tại.");
+
+        if (user.Status == AccountStatus.Disabled)
+            throw new ResourceConflictException("Tài khoản đã vô hiệu hóa. Dùng thao tác kích hoạt lại.");
 
         if (user.Status == AccountStatus.Active)
         {
@@ -332,26 +338,53 @@ internal sealed class UserService(
         await dbContext.SaveChangesAsync(cancellationToken);
     }
 
-    public async Task DeleteUserAsync(Guid callerUserId, Guid targetUserId, CancellationToken cancellationToken)
+    public async Task SetUserEnabledAsync(Guid callerUserId, Guid targetUserId, bool enabled, string reason, CancellationToken cancellationToken)
     {
         var caller = await dbContext.AppUsers.SingleOrDefaultAsync(x => x.Id == callerUserId, cancellationToken)
             ?? throw new UnauthorizedAccessException("Người dùng không hợp lệ.");
 
-        if (caller.Role != UserRole.PlatformAdmin)
-            throw new AuthorizationException("Chỉ Quản trị viên Nền tảng mới có quyền xóa tài khoản.");
+        if (caller.Role != UserRole.PlatformAdmin || caller.Status != AccountStatus.Active)
+            throw new AuthorizationException("Chỉ quản trị viên đang hoạt động mới có quyền đổi trạng thái tài khoản.");
 
         if (callerUserId == targetUserId)
-            throw new RequestValidationException("userId", "Bạn không thể tự xóa tài khoản của chính mình.");
+            throw new RequestValidationException("userId", "Bạn không thể dùng thao tác này cho tài khoản của chính mình.");
 
         var user = await dbContext.AppUsers
-            .Include(x => x.ZoneAccesses)
-            .Include(x => x.RefreshTokens)
             .SingleOrDefaultAsync(x => x.Id == targetUserId, cancellationToken)
             ?? throw new ResourceNotFoundException("Tài khoản người dùng không tồn tại.");
 
-        dbContext.UserZoneAccesses.RemoveRange(user.ZoneAccesses);
-        dbContext.RefreshTokens.RemoveRange(user.RefreshTokens);
-        dbContext.AppUsers.Remove(user);
+        var nextStatus = enabled ? AccountStatus.Active : AccountStatus.Disabled;
+        if (user.Status == nextStatus) return;
+        if (enabled && user.Status != AccountStatus.Disabled)
+            throw new ResourceConflictException("Chỉ có thể kích hoạt lại tài khoản đã vô hiệu hóa.");
+
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        user.Status = nextStatus;
+        user.UpdatedAtUtc = now;
+        user.FailedLoginAttempts = 0;
+        user.LockedUntilUtc = null;
+
+        if (!enabled)
+        {
+            var sessions = await dbContext.RefreshTokens
+                .Where(x => x.AppUserId == targetUserId && x.RevokedAtUtc == null)
+                .ToListAsync(cancellationToken);
+            foreach (var session in sessions)
+                session.RevokedAtUtc = now;
+        }
+
+        dbContext.AuditLogs.Add(new AuditLog
+        {
+            ActorUserId = caller.Id,
+            ActorName = caller.FullName,
+            ActorRole = caller.Role.ToString(),
+            Action = enabled ? "Reactivate" : "Disable",
+            EntityName = nameof(AppUser),
+            EntityId = user.Id.ToString(),
+            Details = reason.Trim(),
+            CreatedAtUtc = now
+        });
+
         await dbContext.SaveChangesAsync(cancellationToken);
     }
 

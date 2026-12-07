@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import { ServiceRequestStatus, serviceStatusLabels } from '../../components/ui/ServiceRequestStatus';
 import { NO_CROP_LABEL, zoneCropLabel, zoneStageLabel } from '../../utils/zoneCrop';
 import React, { useState, useEffect } from 'react';
@@ -42,7 +43,7 @@ export const ServiceRequestsPage: React.FC = () => {
         setRequests(enriched);
       }
       if (Array.isArray(uData)) {
-        setTechnicians(userList.filter((u: any) => u.role === 'PLATFORM_TECHNICIAN' || u.role === 'PlatformTechnician'));
+        setTechnicians(userList.filter((u: any) => String(u.status).toLowerCase() === 'active' && (u.role === 'PLATFORM_TECHNICIAN' || u.role === 'PlatformTechnician')));
       }
     } catch (err) {
       console.error('Failed to load service requests:', err);
@@ -163,19 +164,19 @@ export const ServiceRequestsPage: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* Header Banner */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 px-5 py-4 bg-gradient-to-r from-[#119653] via-emerald-600 to-emerald-500 text-white rounded-2xl shadow-md border border-emerald-400/40">
+      <PageHeader>
         <div>
-          <h1 className="text-2xl font-bold text-white">
-            Quản lý yêu cầu kỹ thuật
+          <h1 className={pageTitleClassName}>
+            Yêu cầu kỹ thuật
           </h1>
         </div>
 
         <div className="flex items-center gap-3">
-          <Button onClick={() => setIsCreateModalOpen(true)} className="bg-white hover:bg-emerald-50 text-[#119653] font-bold shadow-sm">
+          <Button onClick={() => setIsCreateModalOpen(true)} className="font-semibold">
             <Plus size={16} className="mr-1.5" /> Tạo yêu cầu mới
           </Button>
         </div>
-      </div>
+      </PageHeader>
 
       {successMsg && (
         <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-semibold text-emerald-900 flex items-center gap-2">
@@ -287,7 +288,6 @@ export const ServiceRequestsPage: React.FC = () => {
                           Chờ Owner Nghiệm thu
                         </span>
                       ) : null}
-                      <span className="text-[10px] text-slate-400 font-mono">ID: {req.serviceRequestId}</span>
                     </div>
 
                     <h3 className="text-base font-bold text-slate-900 mt-1">{req.title}</h3>

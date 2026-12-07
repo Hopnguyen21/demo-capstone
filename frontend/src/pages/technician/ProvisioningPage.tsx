@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect } from 'react';
 import { ServiceRequest } from '../../types';
 import { supportService, deviceService } from '../../services';
@@ -65,7 +66,8 @@ export const ProvisioningPage: React.FC = () => {
     try {
       setIsLoading(true);
       const data = await supportService.getServiceRequests();
-      if (Array.isArray(data)) setRequests(data);
+      const serviceRequests = Array.isArray(data) ? data : [];
+      setRequests(serviceRequests);
       const deployments = await deviceService.getTechnicianDeploymentRequests().catch(() => []);
       setDeploymentRequests(Array.isArray(deployments) ? deployments : []);
     } catch (err) {
@@ -180,12 +182,12 @@ export const ProvisioningPage: React.FC = () => {
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-10">
       {/* Header Banner */}
-      <div className="flex items-center justify-between p-4 bg-gradient-to-r from-[#119653] via-emerald-600 to-emerald-500 text-white rounded-2xl shadow-md border border-emerald-400/40">
+      <PageHeader>
         <div>
-          <h1 className="text-xl md:text-2xl font-bold text-white">Quản lý Báo giá, Hợp đồng & Chấm vị trí Node Thực địa</h1>
+          <h1 className={pageTitleClassName}>Báo giá và triển khai</h1>
         </div>
 
-      </div>
+      </PageHeader>
 
       {successMsg && (
         <div className="p-4 bg-emerald-600 text-white rounded-xl text-xs font-bold flex items-center gap-2 shadow-lg animate-in fade-in">

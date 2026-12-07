@@ -58,6 +58,7 @@ public sealed class SmartFarmDbContext(DbContextOptions<SmartFarmDbContext> opti
     public DbSet<ActuatorCommand> ActuatorCommands => Set<ActuatorCommand>();
     public DbSet<ActuatorCommandEvent> ActuatorCommandEvents => Set<ActuatorCommandEvent>();
     public DbSet<AiConsultationRequest> AiConsultationRequests => Set<AiConsultationRequest>();
+    public DbSet<AiConversation> AiConversations => Set<AiConversation>();
     public DbSet<AiRecommendation> AiRecommendations => Set<AiRecommendation>();
     public DbSet<AiRecommendationDecision> AiRecommendationDecisions => Set<AiRecommendationDecision>();
     public DbSet<InventoryItem> InventoryItems => Set<InventoryItem>();

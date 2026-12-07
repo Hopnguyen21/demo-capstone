@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect } from 'react';
 import { ServiceRequest } from '../../types';
 import { supportService, deviceService } from '../../services';
@@ -113,15 +114,12 @@ export const MaintenancePage: React.FC = () => {
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-10">
       {/* Header Banner */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-6 bg-gradient-to-r from-[#119653] via-emerald-600 to-emerald-500 text-white rounded-2xl shadow-md border border-emerald-400/40">
+      <PageHeader>
         <div>
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-800/30 text-emerald-100 text-xs font-semibold mb-2 border border-emerald-300/30 backdrop-blur-xs">
-            <Wrench size={14} /> Vai trò: Kỹ thuật viên IoT Platform
-          </div>
-          <h1 className="text-xl md:text-2xl font-bold text-white flex items-center gap-2">
-            Quản lý Yêu cầu Bảo trì & Thay thế Hot-Swap (Maintenance Requests)
+          <h1 className={pageTitleClassName}>
+            Yêu cầu bảo trì
           </h1>
-          <p className="text-xs text-emerald-100 mt-1">
+          <p className="text-xs text-slate-600 mt-1">
             Kỹ thuật viên xử lý yêu cầu bảo trì ➔ Vào Zone để chấm/định vị lại các Node thay thế ➔ Chờ Owner bấm **"Đã nghiệm thu"** ➔ Bấm **"Xác nhận hoàn thành"**.
           </p>
         </div>
@@ -129,7 +127,7 @@ export const MaintenancePage: React.FC = () => {
         <Button onClick={() => setIsHotSwapOpen(true)} className="bg-amber-400 hover:bg-amber-300 text-amber-950 font-bold shrink-0 shadow-sm">
           <RefreshCw size={16} className="mr-1.5" /> Hot-Swap Thay 1-Đổi-1
         </Button>
-      </div>
+      </PageHeader>
 
       {successMsg && (
         <div className="p-3.5 bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center gap-2 animate-in fade-in">

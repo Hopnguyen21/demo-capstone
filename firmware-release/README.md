@@ -1,13 +1,13 @@
 # SmartFarm Firmware Release
 
-Bộ firmware chính thức dùng cho Hardware Preparation. Không dùng các file trong `firmware-temp` cho production.
+Mã nguồn và workflow build chạy ở repository firmware. Repository SmartFarm lưu thông tin release để dùng trong Hardware Preparation và OTA.
 
 ## Firmware targets
 
-| Target | Source | Initial installation | OTA |
-|---|---|---|---|
-| `ESP32_GATEWAY` | `backend/SmartFarm/scripts/esp32_firmware/esp32_smartfarm_gateway_c3_v2/esp32_smartfarm_gateway_c3_v2.ino` | USB Bootstrap/runtime | Có, sau Enrollment/Activation |
-| `ARDUINO_NANO_NODE` | `backend/SmartFarm/scripts/esp32_firmware/arduino_combo_node_custom/arduino_combo_node_custom.ino` | USB qua Arduino IDE/PlatformIO | Không |
+| Target | Initial installation | OTA |
+|---|---|---|
+| `ESP32_GATEWAY` | USB Bootstrap/runtime | Có, sau Enrollment/Activation |
+| `ARDUINO_NANO_NODE` | USB qua Arduino IDE/PlatformIO | Không |
 
 ## Quy trình release
 
@@ -23,6 +23,8 @@ Bộ firmware chính thức dùng cho Hardware Preparation. Không dùng các fi
 `Artifact URL` phải trỏ tới file binary trong GitHub Release, không trỏ tới source `.ino`.
 
 ## Tự động đồng bộ Firmware Registry
+
+Đặt `FIRMWARE_GITHUB_REPOSITORY=owner/repo` trong cấu hình VPS để SmartFarm đọc release từ repository firmware. Nếu repo private, cấp `FIRMWARE_GITHUB_TOKEN` có quyền đọc release.
 
 Backend hỗ trợ webhook:
 

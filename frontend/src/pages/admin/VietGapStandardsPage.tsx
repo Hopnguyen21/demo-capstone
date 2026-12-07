@@ -1,7 +1,8 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import { Link } from 'react-router-dom';
 import React, { useState, useEffect, useMemo } from 'react';
 import { 
-  FileText, Award, UploadCloud, CheckCircle2, ShieldCheck, 
+  FileText, Award, UploadCloud, CheckCircle2,
   ExternalLink, Download, Search, Plus, Trash2, Edit3, ArrowRight,
   Sparkles, Layers, BookOpen, AlertCircle, RefreshCw, Droplets,
   Sprout, Beaker, ShieldAlert, Clock, ChevronDown, ChevronUp,
@@ -1649,6 +1650,41 @@ export const VietGapStandardsPage: React.FC = () => {
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-16">
+      {/* Banner Tiêu Chuẩn VietGAP Header */}
+      <PageHeader className="relative overflow-hidden">
+        <div className="absolute right-0 top-0 bottom-0 opacity-5 pointer-events-none flex items-center pr-10 text-emerald-700">
+          <Award size={340} />
+        </div>
+
+        <h1 className={pageTitleClassName}>
+          Quy chuẩn VietGAP
+        </h1>
+
+        <div className="relative flex flex-wrap items-center gap-3 sm:justify-end">
+          <button
+            onClick={() => setIsUploadModalOpen(true)}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#119653] hover:bg-emerald-600 text-white font-bold text-sm shadow-md transition-all hover:scale-102 active:scale-98 cursor-pointer"
+          >
+            <UploadCloud className="w-4 h-4" /> Nạp File Quy Chuẩn (PDF/DOCX)
+          </button>
+          <button
+            onClick={() => {
+              setAiDraftStep('PROMPT');
+              setIsAiDraftModalOpen(true);
+            }}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-purple-700 hover:bg-purple-800 text-white font-bold text-sm shadow-md transition-all hover:scale-102 active:scale-98 cursor-pointer"
+          >
+            <Sparkles className="w-4 h-4" /> Soạn Thảo Quy Chuẩn Bằng AI
+          </button>
+          <Link
+            to="/admin/growth-profiles"
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 font-medium text-sm border border-slate-300 shadow-xs transition-all cursor-pointer"
+          >
+            <Layers className="w-4 h-4 text-emerald-600" /> Danh Sách Hồ Sơ Sinh Trưởng (Growth Profiles)
+          </Link>
+        </div>
+      </PageHeader>
+
       {/* Thông báo Alert */}
       {notification && (
         <div className={`p-4 rounded-xl flex items-center justify-between border shadow-sm ${
@@ -1669,63 +1705,6 @@ export const VietGapStandardsPage: React.FC = () => {
           <button onClick={() => setNotification(null)} className="text-sm font-bold opacity-60 hover:opacity-100">✕</button>
         </div>
       )}
-
-      {/* Banner Tiêu Chuẩn VietGAP Header */}
-      <div className="bg-white rounded-2xl p-7 text-slate-800 shadow-sm relative overflow-hidden border border-slate-200">
-        <div className="absolute right-0 top-0 bottom-0 opacity-5 pointer-events-none flex items-center pr-10 text-emerald-700">
-          <Award size={340} />
-        </div>
-        
-        <div className="relative z-10 max-w-4xl">
-          <div className="flex flex-wrap items-center gap-2.5 mb-3">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold tracking-wide uppercase bg-emerald-50 text-emerald-800 border border-emerald-200">
-              <ShieldCheck className="w-4 h-4 text-emerald-600" /> Hệ Thống Tiêu Chuẩn Nông Nghiệp Tốt Quốc Gia
-            </span>
-            <span className="text-xs bg-slate-100 text-emerald-800 font-mono font-semibold px-2.5 py-1 rounded-lg border border-slate-200">
-              Mã tiêu chuẩn theo tài liệu nguồn
-            </span>
-            <span className="text-xs bg-amber-50 text-amber-800 px-2.5 py-1 rounded-lg border border-amber-200 font-medium">
-              ISO/IEC 17065
-            </span>
-          </div>
-
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight mb-2 text-slate-900 flex items-center gap-3">
-            Trung Tâm Quản Lý Dữ Liệu Quy Chuẩn VietGAP
-          </h1>
-          <p className="text-slate-600 text-xs sm:text-sm leading-relaxed mb-6">
-            Lưu trữ và kiểm soát toàn diện các quy chuẩn VietGAP bắt buộc: 
-            <strong className="text-slate-900"> Đất & Giá thể</strong>, 
-            <strong className="text-slate-900"> Nguồn nước tưới & Vi sinh E.Coli/Salmonella</strong>, 
-            <strong className="text-slate-900"> Quản lý dịch hại tổng hợp (IPM) & Thời gian cách ly PHI</strong>, 
-            <strong className="text-slate-900"> Phân bón an toàn</strong> và 
-            <strong className="text-slate-900"> Thu hoạch truy xuất nguồn gốc</strong>. 
-          </p>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              onClick={() => setIsUploadModalOpen(true)}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#119653] hover:bg-emerald-600 text-white font-bold text-sm shadow-md transition-all hover:scale-102 active:scale-98 cursor-pointer"
-            >
-              <UploadCloud className="w-4 h-4" /> Nạp File Quy Chuẩn (PDF/DOCX)
-            </button>
-            <button
-              onClick={() => {
-                setAiDraftStep('PROMPT');
-                setIsAiDraftModalOpen(true);
-              }}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-purple-700 hover:bg-purple-800 text-white font-bold text-sm shadow-md transition-all hover:scale-102 active:scale-98 cursor-pointer"
-            >
-              <Sparkles className="w-4 h-4" /> Soạn Thảo Quy Chuẩn Bằng AI
-            </button>
-            <Link
-              to="/admin/growth-profiles"
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 font-medium text-sm border border-slate-300 shadow-xs transition-all cursor-pointer"
-            >
-              <Layers className="w-4 h-4 text-emerald-600" /> Danh Sách Hồ Sơ Sinh Trưởng (Growth Profiles)
-            </Link>
-          </div>
-        </div>
-      </div>
 
       {/* Tabs Menu */}
       <div className="flex flex-col sm:flex-row items-center justify-between gap-4 border-b border-slate-200 pb-4">

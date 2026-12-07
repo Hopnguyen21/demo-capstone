@@ -17,6 +17,19 @@ public static class IoTDeploymentMapping
         x.Farm is null || x.Zone?.Field is null || x.PlantingSeason is null
             ? null
             : new DeploymentContextView(x.Farm.Name, x.Farm.LocationText, x.Zone.Field.Name, x.Zone.Field.SoilType, x.Zone.Name, x.Zone.ZoneType, x.Zone.AreaM2, x.PlantingSeason.Crop?.Name, x.PlantingSeason.Variety?.Name, x.PlantingSeason.Name, x.PlantingSeason.Status.ToString(), x.PlantingSeason.StartDate, x.PlantingSeason.ExpectedEndDate);
-    private static IReadOnlyList<EnvironmentalParameterCode> ParseParameters(string csv) => csv.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(Enum.Parse<EnvironmentalParameterCode>).ToList();
+    private static IReadOnlyList<EnvironmentalParameterCode> ParseParameters(string csv) => csv
+        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        .Select(ParseParameter)
+        .Distinct()
+        .ToList();
+
+    private static EnvironmentalParameterCode ParseParameter(string value)
+    {
+        // Older deployment requests stored pH as "SoilPh"; the current enum
+        // represents that measurement as "Ph". Keep those saved requests readable.
+        if (value.Equals("SoilPh", StringComparison.OrdinalIgnoreCase)) return EnvironmentalParameterCode.Ph;
+        if (Enum.TryParse<EnvironmentalParameterCode>(value, ignoreCase: true, out var parsed) && Enum.IsDefined(parsed)) return parsed;
+        throw new ArgumentException($"Unknown environmental parameter '{value}'.", nameof(value));
+    }
     private static IReadOnlyList<Guid> ParseIds(string csv) => csv.Split(',', StringSplitOptions.RemoveEmptyEntries).Where(x => Guid.TryParse(x, out _)).Select(Guid.Parse).ToList();
 }

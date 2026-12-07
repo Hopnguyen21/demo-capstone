@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   Calendar, Plus, Clock, CheckCircle2, Sliders, Droplets, Radio, Play,
@@ -16,6 +17,16 @@ import {
   PlantingSeason, ControlSchedule, Actuator, FarmingSeason,
   Crop, CropVariety, Zone, Farm
 } from '../../types';
+
+/** Tiến độ lịch canh tác, tính từ ngày bắt đầu đến ngày kết thúc dự kiến. */
+const getGrowthProgressPercent = (batch: PlantingSeason): number => {
+  if (batch.status === 'HARVESTED' || batch.status === 'COMPLETED') return 100;
+  const start = Date.parse(batch.startDate);
+  const end = batch.expectedEndDate ? Date.parse(batch.expectedEndDate) : NaN;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return 0;
+  const today = Date.now();
+  return Math.max(0, Math.min(100, Math.round(((today - start) / (end - start)) * 100)));
+};
 
 export const PlantingSeasonsPage: React.FC = () => {
   // Navigation tabs: Item 8 (Seasons) & Item 9 (Planting Batches)
@@ -48,7 +59,6 @@ export const PlantingSeasonsPage: React.FC = () => {
   const [editingMasterSeason, setEditingMasterSeason] = useState<FarmingSeason | null>(null);
   const [isZoneHistoryModalOpen, setIsZoneHistoryModalOpen] = useState(false);
   const [isScheduleModalOpen, setIsScheduleModalOpen] = useState(false);
-  const [isVietgapLogModalOpen, setIsVietgapLogModalOpen] = useState(false);
   const [isExportingSeasonExcel, setIsExportingSeasonExcel] = useState(false);
 
   // Notifications
@@ -67,13 +77,7 @@ export const PlantingSeasonsPage: React.FC = () => {
 
   // Form: Master Season (Item 8)
   const [masterSeasonForm, setMasterSeasonForm] = useState({
-    code: 'DX-2026',
-    name: 'Vụ Đông - Xuân 2026',
-    year: 2026,
-    startDate: '2026-10-15',
-    endDate: '2027-02-15',
-    description: 'Vụ mùa chính Đông Xuân cho nhà kính công nghệ cao, khí hậu mát mẻ thích hợp cho cây ăn quả và rau ôn đới.',
-    status: 'Active',
+    code: '', name: '', year: new Date().getFullYear(), startDate: '', endDate: '', description: '', status: 'Active',
   });
 
   // Form: New Planting Batch in Zone (Item 9 & 10)
@@ -86,19 +90,16 @@ export const PlantingSeasonsPage: React.FC = () => {
     varietyId: '',
     name: '',
     startDate: new Date().toISOString().slice(0, 10),
-    expectedEndDate: '2027-01-20',
-    notes: 'Quy trình tưới nhỏ giọt định lượng, giá thể xơ dừa xử lý sạch mầm bệnh VietGAP.',
+    expectedEndDate: '', notes: '',
   });
 
   // Schedule Form State
   const [scheduleForm, setScheduleForm] = useState({
     name: '',
     actuatorId: '',
-    startTime: '07:30',
-    durationMinutes: 20,
-    daysOfWeek: ['Mon', 'Wed', 'Fri', 'Sun'],
+    startTime: '', durationMinutes: 0, daysOfWeek: [] as string[],
     growthStageName: '',
-    targetSoilMoisture: 65,
+    targetSoilMoisture: 0,
   });
 
   // Load all master data and batches
@@ -266,9 +267,9 @@ export const PlantingSeasonsPage: React.FC = () => {
       cropId: newCropId,
       growthProfileId: profileIdOf(pickProfile(newCropId, matchingVars[0]?.varietyId)),
       varietyId: pickProfile(newCropId, matchingVars[0]?.varietyId)?.varietyId || '',
-      name: `[${varName}] Đợt 1 - ${chosenSeason?.name || 'Vụ 2026'}`,
+      name: `[${varName}] Đợt 1 - ${chosenSeason?.name || 'Vụ mùa'}`,
       // auto adjust expected end date based on crop growth cycle
-      expectedEndDate: new Date(Date.now() + (chosenCrop?.growthCycleDays || 90) * 86400000).toISOString().slice(0, 10),
+      expectedEndDate: new Date(Date.now() + (chosenCrop?.growthCycleDays ?? 0) * 86400000).toISOString().slice(0, 10),
     }));
   };
 
@@ -281,7 +282,7 @@ export const PlantingSeasonsPage: React.FC = () => {
       ...prev,
       varietyId: newVarietyId,
       growthProfileId: profileIdOf(matchedProfile) || prev.growthProfileId,
-      name: chosenVar ? `[${chosenVar.name}] Đợt 1 - ${chosenSeason?.name || 'Vụ 2026'}` : prev.name,
+      name: chosenVar ? `[${chosenVar.name}] Đợt 1 - ${chosenSeason?.name || 'Vụ mùa'}` : prev.name,
     }));
   };
 
@@ -309,6 +310,7 @@ export const PlantingSeasonsPage: React.FC = () => {
       return true;
     });
   }, [farmingSeasons, seasonYearFilter, seasonStatusFilter]);
+  const availableSeasonYears = useMemo(() => [...new Set(farmingSeasons.map(s => s.year))].sort((a, b) => b - a), [farmingSeasons]);
 
   // Submit Handler: Create or Update Master Season (Item 8)
   const handleSaveMasterSeason = async (e: React.FormEvent) => {
@@ -414,31 +416,9 @@ export const PlantingSeasonsPage: React.FC = () => {
       const chosenVar = varieties.find(v => v.varietyId === seasonVarietyId);
 
       // Construct view item
-      const newBatch: PlantingSeason = {
-        plantingSeasonId: `batch-${Date.now()}`,
-        zoneId: newBatchForm.zoneId,
-        zoneName: chosenZone?.name || 'Phân khu',
-        farmId: newBatchForm.farmId || chosenZone?.farmId || '',
-        farmName: chosenZone?.farmName || '',
-        cropId: newBatchForm.cropId,
-        cropName: chosenCrop?.name || 'Cây trồng',
-        varietyId: seasonVarietyId || '',
-        varietyName: chosenVar?.name || 'Theo hồ sơ chung của cây',
-        farmingSeasonId: newBatchForm.farmingSeasonId,
-        farmingSeasonName: chosenSeason?.name || 'Vụ Đông Xuân 2026',
-        growthProfileId: targetProfileId,
-        name: newBatchForm.name.trim(),
-        startDate: newBatchForm.startDate,
-        expectedEndDate: newBatchForm.expectedEndDate,
-        currentGrowthStageId: 'stage-1',
-        currentGrowthStageName: 'Cây non (Seedling)',
-        status: 'ACTIVE',
-        progressPercent: 5,
-      };
-
-      setPlantingBatches(prev => [newBatch, ...prev]);
+      await loadData();
       setIsNewBatchModalOpen(false);
-      setSuccessToast(`Đã lập thành công đợt trồng mới [${newBatch.name}] tại ${chosenZone?.name}!`);
+      setSuccessToast(`Đã lập thành công đợt trồng mới tại ${chosenZone?.name || 'khu vực đã chọn'}!`);
       setTimeout(() => setSuccessToast(null), 4000);
       await loadData();
     } catch (err: any) {
@@ -505,11 +485,11 @@ export const PlantingSeasonsPage: React.FC = () => {
     setScheduleForm({
       name: `Lịch tưới [${season.name}] - ${season.currentGrowthStageName || 'Sinh trưởng'}`,
       actuatorId: zoneActuators[0]?.actuatorId || actuators[0]?.actuatorId || '',
-      startTime: '07:30',
-      durationMinutes: 20,
-      daysOfWeek: ['Mon', 'Wed', 'Fri', 'Sun'],
+      startTime: '',
+      durationMinutes: 0,
+      daysOfWeek: [],
       growthStageName: season.currentGrowthStageName || 'Sinh trưởng (Vegetative)',
-      targetSoilMoisture: 65,
+      targetSoilMoisture: 0,
     });
     setIsScheduleModalOpen(true);
   };
@@ -553,31 +533,15 @@ export const PlantingSeasonsPage: React.FC = () => {
     }
   };
 
-  const handleOpenVietgapLog = (season: PlantingSeason) => {
-    setSelectedSeason(season);
-    setIsVietgapLogModalOpen(true);
-  };
-
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
       {/* Page Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white border border-slate-200 p-6 rounded-2xl shadow-xs">
+      <PageHeader>
         <div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#119653] text-white font-mono tracking-wider">
-              SMARTFARM AGRONOMY
-            </span>
-            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
-              QUẢN LÝ VỤ MÙA &amp; ĐỢT TRỒNG
-            </span>
-          </div>
-          <h1 className="text-xl font-bold text-slate-900 mt-2 flex items-center gap-2">
+          <h1 className={pageTitleClassName}>
             <Calendar className="text-[#119653]" size={22} />
-            Quản Lý Vụ Mùa, Đợt Trồng &amp; Giống Cây Trồng
+            Vụ mùa và đợt trồng
           </h1>
-          <p className="text-xs text-slate-600 mt-1">
-            Định nghĩa Vụ mùa (Đông-Xuân, Hè-Thu), lập Đợt trồng theo Phân khu và áp dụng Cấu hình hồ sơ sinh trưởng tự động điều khiển vi khí hậu IoT.
-          </p>
         </div>
 
         {/* Action Buttons based on active tab */}
@@ -597,7 +561,7 @@ export const PlantingSeasonsPage: React.FC = () => {
                 setIsNewBatchModalOpen(true);
               }}
             >
-              <Plus size={15} className="mr-1.5" /> Lập Đợt Trồng Mới (PlantingCrop)
+              <Plus size={15} className="mr-1.5" /> Lập đợt trồng
             </Button>
           ) : (
             <Button
@@ -605,23 +569,20 @@ export const PlantingSeasonsPage: React.FC = () => {
               onClick={() => {
                 setEditingMasterSeason(null);
                 setMasterSeasonForm({
-                  code: `VU-${new Date().getFullYear()}-${Math.floor(10 + Math.random() * 90)}`,
-                  name: `Vụ Đông - Xuân ${new Date().getFullYear()}`,
+                  code: '', name: '',
                   year: new Date().getFullYear(),
-                  startDate: `${new Date().getFullYear()}-10-15`,
-                  endDate: `${new Date().getFullYear() + 1}-02-15`,
-                  description: 'Vụ mùa Đông Xuân chính vụ, tập trung cây ăn quả và rau ôn đới.',
+                  startDate: '', endDate: '', description: '',
                   status: 'Active',
                 });
                 setErrorMessage(null);
                 setIsMasterSeasonModalOpen(true);
               }}
             >
-              <Plus size={15} className="mr-1.5" /> Tạo Vụ Mùa Mới (Master Season)
+              <Plus size={15} className="mr-1.5" /> Tạo vụ mùa
             </Button>
           )}
         </div>
-      </div>
+      </PageHeader>
 
       {/* Toast Notifications */}
       {successToast && (
@@ -648,7 +609,7 @@ export const PlantingSeasonsPage: React.FC = () => {
             }`}
         >
           <Sprout size={16} />
-          <span>Đợt Trồng Theo Phân Khu (Planting Batches)</span>
+          <span>Đợt trồng</span>
           <span className="px-2 py-0.5 rounded-full text-[10px] bg-slate-100 font-mono text-slate-700">
             {plantingBatches.length}
           </span>
@@ -663,7 +624,7 @@ export const PlantingSeasonsPage: React.FC = () => {
             }`}
         >
           <Calendar size={16} />
-          <span>Quản Lý Vụ Mùa Master (Seasons)</span>
+          <span>Vụ mùa</span>
           <span className="px-2 py-0.5 rounded-full text-[10px] bg-purple-100 font-mono text-purple-800">
             {farmingSeasons.length}
           </span>
@@ -676,24 +637,18 @@ export const PlantingSeasonsPage: React.FC = () => {
       {activeTab === 'PLANTING_CROPS' && (
         <div className="space-y-5">
           {/* Filters Bar */}
-          <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-xs space-y-3">
-            <div className="flex items-center justify-between text-xs font-bold text-slate-700">
-              <span className="flex items-center gap-1.5"><Filter size={14} className="text-[#119653]" /> Bộ lọc đợt trồng</span>
-              <span className="text-slate-400 font-normal">Hiển thị {filteredBatches.length} / {plantingBatches.length} đợt canh tác</span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+          <div className="p-3 bg-white border border-slate-200 rounded-xl shadow-xs">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
               <div>
-                <label className="block text-slate-500 text-[10px] mb-1 font-semibold">Nông trại (Farm)</label>
-                <select
+                <select aria-label="Trang trại"
                   value={filterFarmId}
                   onChange={e => {
                     setFilterFarmId(e.target.value);
                     setFilterZoneId('ALL');
                   }}
-                  className="w-full p-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-800"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-800"
                 >
-                  <option value="ALL">-- Tất cả Nông trại --</option>
+                  <option value="ALL">Trang trại: Tất cả</option>
                   {farms.map(f => (
                     <option key={f.farmId} value={f.farmId}>{f.name}</option>
                   ))}
@@ -701,27 +656,25 @@ export const PlantingSeasonsPage: React.FC = () => {
               </div>
 
               <div>
-                <label className="block text-slate-500 text-[10px] mb-1 font-semibold">Phân khu (Zone)</label>
-                <select
+                <select aria-label="Khu vực"
                   value={filterZoneId}
                   onChange={e => setFilterZoneId(e.target.value)}
-                  className="w-full p-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-800"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-800"
                 >
-                  <option value="ALL">-- Tất cả Phân khu --</option>
+                  <option value="ALL">Khu vực: Tất cả</option>
                   {(filterFarmId === 'ALL' ? zones : zones.filter(z => z.farmId === filterFarmId)).map(z => (
-                    <option key={z.zoneId} value={z.zoneId}>{z.name} ({z.farmName || 'Farm'})</option>
+                    <option key={z.zoneId} value={z.zoneId}>{z.name} ({z.farmName || 'Trang trại'})</option>
                   ))}
                 </select>
               </div>
 
               <div>
-                <label className="block text-slate-500 text-[10px] mb-1 font-semibold">Vụ mùa áp dụng (Season)</label>
-                <select
+                <select aria-label="Vụ mùa"
                   value={filterSeasonId}
                   onChange={e => setFilterSeasonId(e.target.value)}
-                  className="w-full p-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-800"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-800"
                 >
-                  <option value="ALL">-- Tất cả Vụ mùa --</option>
+                  <option value="ALL">Vụ mùa: Tất cả</option>
                   {farmingSeasons.map(s => (
                     <option key={s.id} value={s.id}>{s.name} ({s.code})</option>
                   ))}
@@ -729,16 +682,15 @@ export const PlantingSeasonsPage: React.FC = () => {
               </div>
 
               <div>
-                <label className="block text-slate-500 text-[10px] mb-1 font-semibold">Trạng thái đợt trồng</label>
-                <select
+                <select aria-label="Trạng thái đợt trồng"
                   value={filterStatus}
                   onChange={e => setFilterStatus(e.target.value)}
-                  className="w-full p-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-800"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-800"
                 >
-                  <option value="ALL">-- Tất cả trạng thái --</option>
-                  <option value="ACTIVE">Đang sinh trưởng (Active)</option>
-                  <option value="PLANNED">Lên kế hoạch (Planned)</option>
-                  <option value="HARVESTED">Đã thu hoạch (Harvested)</option>
+                  <option value="ALL">Trạng thái: Tất cả</option>
+                  <option value="ACTIVE">Đang sinh trưởng</option>
+                  <option value="PLANNED">Lên kế hoạch</option>
+                  <option value="HARVESTED">Đã thu hoạch</option>
                 </select>
               </div>
             </div>
@@ -771,7 +723,7 @@ export const PlantingSeasonsPage: React.FC = () => {
                             Loài: {b.cropName}
                           </span>
                           <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-purple-50 text-purple-800 border border-purple-200 flex items-center gap-1">
-                            <Tag size={10} /> Giống: {b.varietyName || 'Cao Sản F1'}
+                            <Tag size={10} /> Giống: {b.varietyName || 'Chưa có giống'}
                           </span>
                           {b.farmingSeasonName && (
                             <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 flex items-center gap-1">
@@ -801,20 +753,25 @@ export const PlantingSeasonsPage: React.FC = () => {
                           className="px-2.5 py-1 text-[11px] bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg font-medium transition-colors flex items-center gap-1 cursor-pointer"
                           title="Xem toàn bộ lịch sử các đợt trồng qua các năm của phân khu này"
                         >
-                          <History size={12} /> Lịch sử Zone
+                          <History size={12} /> Lịch sử khu vực
                         </button>
                       </div>
                     </div>
 
                     {/* Progress Bar */}
                     <div>
+                      {(() => {
+                        const progress = getGrowthProgressPercent(b);
+                        return <>
                       <div className="flex justify-between text-xs text-slate-700 font-medium mb-1">
                         <span>Tiến độ sinh trưởng đợt trồng</span>
-                        <span className="text-emerald-800 font-bold">{typeof b.progressPercent === 'number' ? `${b.progressPercent}%` : 'Đang canh tác'}</span>
+                        <span className="text-emerald-800 font-bold">{progress}%</span>
                       </div>
                       <div className="w-full h-2 bg-slate-100 border border-slate-200 rounded-full overflow-hidden">
-                        <div className="h-full bg-[#119653] rounded-full transition-all duration-500" style={{ width: `${typeof b.progressPercent === 'number' ? b.progressPercent : 35}%` }} />
+                        <div className="h-full bg-[#119653] rounded-full transition-all duration-500" style={{ width: `${progress}%` }} />
                       </div>
+                        </>;
+                      })()}
                     </div>
 
                     {/* Key Dates & Stage Specs */}
@@ -829,7 +786,7 @@ export const PlantingSeasonsPage: React.FC = () => {
                       </div>
                       <div>
                         <span className="text-slate-500 block text-[10px]">Giai đoạn hiện tại</span>
-                        <strong className="text-slate-900">{b.currentGrowthStageName || 'Sinh trưởng (Vegetative)'}</strong>
+                        <strong className="text-slate-900">{b.currentGrowthStageName || 'Chưa xác định'}</strong>
                       </div>
                       <div className="text-right">
                         <span className="text-slate-500 block text-[10px]">Sản lượng thực tế</span>
@@ -841,14 +798,11 @@ export const PlantingSeasonsPage: React.FC = () => {
                     <div className="p-3.5 bg-emerald-50/40 border border-emerald-200 rounded-xl space-y-3">
                       <div className="flex items-center justify-between flex-wrap gap-2">
                         <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
-                          <Droplets size={14} className="text-emerald-700" /> Vận Hành Canh Tác &amp; Thu Hoạch
+                          <Droplets size={14} className="text-emerald-700" /> Canh tác và thu hoạch
                         </h4>
                         <div className="flex items-center gap-2 flex-wrap">
-                          <Button size="sm" variant="outline" onClick={() => handleOpenVietgapLog(b)} className="text-xs">
-                            <FileText size={13} className="mr-1.5 text-emerald-700" /> Nhật Ký VietGAP &amp; Vật Tư
-                          </Button>
                           <Button size="sm" variant="primary" onClick={() => handleOpenSetupSchedule(b)}>
-                            <Clock size={13} className="mr-1.5" /> Setup Lịch tưới
+                            <Clock size={13} className="mr-1.5" /> Lịch tưới
                           </Button>
                         </div>
                       </div>
@@ -904,9 +858,7 @@ export const PlantingSeasonsPage: React.FC = () => {
                   className="p-1.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-800"
                 >
                   <option value="ALL">Tất cả các năm</option>
-                  <option value="2026">Năm 2026</option>
-                  <option value="2027">Năm 2027</option>
-                  <option value="2025">Năm 2025</option>
+                  {availableSeasonYears.map(year => <option key={year} value={year}>Năm {year}</option>)}
                 </select>
               </div>
 
@@ -954,7 +906,7 @@ export const PlantingSeasonsPage: React.FC = () => {
                     </div>
 
                     <p className="text-xs text-slate-600 line-clamp-2">
-                      {s.description || 'Chưa có thông tin mô tả chi tiết vụ mùa này.'}
+                      {(s.description || 'Chưa có thông tin mô tả chi tiết vụ mùa này.').replace(/nhà màng/gi, 'phân khu')}
                     </p>
 
                     {/* Date specs & Linked count */}
@@ -1071,7 +1023,7 @@ export const PlantingSeasonsPage: React.FC = () => {
           {/* Step 1: Farm & Zone Selection */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-slate-700 font-bold mb-1">Chọn Nông trại (Farm) *</label>
+              <label className="block text-slate-700 font-bold mb-1">Chọn Trang trại *</label>
               <select
                 required
                 value={newBatchForm.farmId}
@@ -1086,7 +1038,7 @@ export const PlantingSeasonsPage: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-slate-700 font-bold mb-1">Chọn Phân khu (Zone) *</label>
+              <label className="block text-slate-700 font-bold mb-1">Chọn Khu vực *</label>
               <select
                 required
                 value={newBatchForm.zoneId}
@@ -1101,7 +1053,7 @@ export const PlantingSeasonsPage: React.FC = () => {
               >
                 <option value="">-- Chọn Phân khu canh tác --</option>
                 {availableZonesForForm.map(z => (
-                  <option key={z.zoneId} value={z.zoneId}>{z.name} (Diện tích: {z.areaM2 || 500}m²)</option>
+                  <option key={z.zoneId} value={z.zoneId}>{z.name} (Diện tích: {z.areaM2 ?? '—'}m²)</option>
                 ))}
               </select>
             </div>
@@ -1110,7 +1062,7 @@ export const PlantingSeasonsPage: React.FC = () => {
           {/* Step 2: Farming Season & Crop Selection */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-slate-700 font-bold mb-1">Chọn Vụ mùa áp dụng (Season) *</label>
+              <label className="block text-slate-700 font-bold mb-1">Chọn Vụ mùa *</label>
               <select
                 required
                 value={newBatchForm.farmingSeasonId}
@@ -1399,7 +1351,7 @@ export const PlantingSeasonsPage: React.FC = () => {
                     <div className="flex flex-wrap gap-2 text-[11px] text-slate-600">
                       <span>Loài: <strong className="text-emerald-800">{b.cropName}</strong></span>
                       <span>•</span>
-                      <span>Giống: <strong className="text-purple-800">{b.varietyName || 'Cao Sản F1'}</strong></span>
+                      <span>Giống: <strong className="text-purple-800">{b.varietyName || 'Chưa có giống'}</strong></span>
                       <span>•</span>
                       <span>Vụ: <strong>{b.farmingSeasonName || 'Đông Xuân'}</strong></span>
                     </div>
@@ -1424,7 +1376,7 @@ export const PlantingSeasonsPage: React.FC = () => {
       {/* ══════════════════════════════════════════════════════════════════════════ */}
       {/* MODAL 4: SETUP SEASON IRRIGATION SCHEDULE */}
       {/* ══════════════════════════════════════════════════════════════════════════ */}
-      <Modal isOpen={isScheduleModalOpen} onClose={() => setIsScheduleModalOpen(false)} title={`Setup Lịch tưới Mùa vụ: "${selectedSeason?.name || ''}"`}>
+      <Modal isOpen={isScheduleModalOpen} onClose={() => setIsScheduleModalOpen(false)} title={`Lịch tưới Mùa vụ: "${selectedSeason?.name || ''}"`}>
         {selectedSeason && (
           <form onSubmit={handleSaveSeasonSchedule} className="space-y-4 text-xs">
             <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
@@ -1503,14 +1455,8 @@ export const PlantingSeasonsPage: React.FC = () => {
       </Modal>
 
 
-      {/* ══════════════════════════════════════════════════════════════════════════ */}
-      {/* MODAL 6: NHẬT KÝ CANH TÁC VIETGAP */}
-      {/* ══════════════════════════════════════════════════════════════════════════ */}
-      <Modal
-        isOpen={isVietgapLogModalOpen}
-        onClose={() => setIsVietgapLogModalOpen(false)}
-        title={`Nhật Ký Canh Tác & Hồ Sơ VietGAP: "${selectedSeason?.name || ''}"`}
-      >
+      {/* Nhật ký và vật tư đã loại bỏ: chưa có dữ liệu nghiệp vụ thật. */}
+      {/*
         <div className="space-y-4 text-xs max-h-[80vh] overflow-y-auto pr-1">
           <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between flex-wrap gap-2">
             <div>
@@ -1572,7 +1518,7 @@ export const PlantingSeasonsPage: React.FC = () => {
             </Button>
           </div>
         </div>
-      </Modal>
+      </Modal>*/}
     </div>
   );
 };

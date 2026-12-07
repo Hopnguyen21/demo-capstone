@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect, useCallback } from 'react';
 import { StatusBadge, Button, Input, Modal } from '../../components/ui/BaseUI';
 import { Users, UserPlus, ShieldCheck, Edit, Save, CheckCircle2, AlertTriangle, Mail, RefreshCw, XCircle, Clock } from 'lucide-react';
@@ -127,19 +128,16 @@ export const FarmersPage: React.FC = () => {
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-10">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white border border-slate-200 p-6 rounded-2xl shadow-xs">
+      <PageHeader>
         <div>
-          <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-            <Users className="text-[#119653]" size={22} /> Quản lý Nhân công
+          <h1 className={pageTitleClassName}>
+            <Users className="text-[#119653]" size={22} /> Nhân công
           </h1>
-          <p className="text-xs text-slate-600 mt-1">
-            Mời Farmer đã đăng ký tài khoản vào trang trại bằng email. Farmer phải chấp nhận lời mời mới trở thành nhân công. Quyền truy cập và quyền điều khiển Zone được cấp riêng.
-          </p>
         </div>
         <Button onClick={() => { setInviteError(null); setIsInviteOpen(true); }} className="font-bold" disabled={!selectedFarmId}>
           <UserPlus size={16} className="mr-1.5" /> Thêm công nhân vào trang trại
         </Button>
-      </div>
+      </PageHeader>
 
       <div className="flex flex-wrap items-center gap-3 p-3 bg-white border border-slate-200 rounded-2xl text-xs">
         <label className="font-bold text-slate-700">Nông trại:</label>

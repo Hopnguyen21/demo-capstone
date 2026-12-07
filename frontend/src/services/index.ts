@@ -153,8 +153,8 @@ export const userService = {
   },
 
   /** DELETE /api/v1/users/{userId} (PlatformAdmin) */
-  deleteUser: async (userId: string) => {
-    const res = await apiClient.delete(`/api/v1/users/${userId}`);
+  setUserEnabled: async (userId: string, enabled: boolean, reason: string) => {
+    const res = await apiClient.patch(`/api/v1/users/${userId}/enabled`, { enabled, reason });
     return res.data;
   },
 
@@ -861,6 +861,10 @@ export const deviceService = {
     const res = await apiClient.get(`/api/v1/farms/${target}/gateways`);
     return res.data?.value ?? res.data ?? [];
   },
+  assignGatewayToDeploymentRequest: async (requestId: string, gatewayId: string) => {
+    const res = await apiClient.put(`/api/v1/platform/deployment-requests/${requestId}/gateway`, { gatewayId });
+    return res.data;
+  },
 
   /** GET /api/v1/gateways/{gatewayId} */
   getGatewayById: async (gatewayId: string) => {
@@ -940,7 +944,7 @@ export const deviceService = {
     });
     return res.status === 204 ? null : res.data;
   },
-  activateGatewayEnrollment: async (enrollmentId: string, body: { farmId: string; deploymentRequestId?: string; frequencyBand: string }) => (await apiClient.post(`/api/v1/gateway-enrollment/${enrollmentId}/activate`, body)).data,
+  activateGatewayEnrollment: async (enrollmentId: string, body: { frequencyBand: string }) => (await apiClient.post(`/api/v1/gateway-enrollment/${enrollmentId}/activate`, body)).data,
 
   /** GET /api/v1/zones/{zoneId}/devices or /nodes */
   getNodes: async (zoneId?: string) => {
@@ -1141,27 +1145,27 @@ export const telemetryService = {
       zoneId: raw?.zoneId ?? raw?.ZoneId ?? zoneId,
       devices: Array.isArray(devices)
         ? devices.map((device: any) => {
-          const metrics = device?.metrics ?? device?.Metrics ?? [];
-          return {
-            ...device,
-            deviceId: device?.deviceId ?? device?.DeviceId,
-            hardwareAddress: device?.hardwareAddress ?? device?.HardwareAddress,
-            status: device?.status ?? device?.Status,
-            batteryLevel: device?.batteryLevel ?? device?.BatteryLevel,
-            rssi: device?.rssi ?? device?.Rssi,
-            metrics: Array.isArray(metrics)
-              ? metrics.map((metric: any) => ({
-                ...metric,
-                parameterCode: metric?.parameterCode ?? metric?.ParameterCode,
-                value: metric?.value ?? metric?.Value,
-                unit: metric?.unit ?? metric?.Unit,
-                capturedAtUtc: metric?.capturedAtUtc ?? metric?.CapturedAtUtc,
-                receivedAtUtc: metric?.receivedAtUtc ?? metric?.ReceivedAtUtc,
-                isFresh: metric?.isFresh ?? metric?.IsFresh,
-              }))
-              : [],
-          };
-        })
+            const metrics = device?.metrics ?? device?.Metrics ?? [];
+            return {
+              ...device,
+              deviceId: device?.deviceId ?? device?.DeviceId,
+              hardwareAddress: device?.hardwareAddress ?? device?.HardwareAddress,
+              status: device?.status ?? device?.Status,
+              batteryLevel: device?.batteryLevel ?? device?.BatteryLevel,
+              rssi: device?.rssi ?? device?.Rssi,
+              metrics: Array.isArray(metrics)
+                ? metrics.map((metric: any) => ({
+                    ...metric,
+                    parameterCode: metric?.parameterCode ?? metric?.ParameterCode,
+                    value: metric?.value ?? metric?.Value,
+                    unit: metric?.unit ?? metric?.Unit,
+                    capturedAtUtc: metric?.capturedAtUtc ?? metric?.CapturedAtUtc,
+                    receivedAtUtc: metric?.receivedAtUtc ?? metric?.ReceivedAtUtc,
+                    isFresh: metric?.isFresh ?? metric?.IsFresh,
+                  }))
+                : [],
+            };
+          })
         : [],
     };
   },
@@ -1177,14 +1181,14 @@ export const telemetryService = {
       hasFreshTelemetry: raw?.hasFreshTelemetry ?? raw?.HasFreshTelemetry,
       metrics: Array.isArray(metrics)
         ? metrics.map((metric: any) => ({
-          ...metric,
-          parameterCode: metric?.parameterCode ?? metric?.ParameterCode,
-          value: metric?.value ?? metric?.Value,
-          unit: metric?.unit ?? metric?.Unit,
-          capturedAtUtc: metric?.capturedAtUtc ?? metric?.CapturedAtUtc,
-          receivedAtUtc: metric?.receivedAtUtc ?? metric?.ReceivedAtUtc,
-          isFresh: metric?.isFresh ?? metric?.IsFresh,
-        }))
+            ...metric,
+            parameterCode: metric?.parameterCode ?? metric?.ParameterCode,
+            value: metric?.value ?? metric?.Value,
+            unit: metric?.unit ?? metric?.Unit,
+            capturedAtUtc: metric?.capturedAtUtc ?? metric?.CapturedAtUtc,
+            receivedAtUtc: metric?.receivedAtUtc ?? metric?.ReceivedAtUtc,
+            isFresh: metric?.isFresh ?? metric?.IsFresh,
+          }))
         : [],
     };
   },
@@ -1380,7 +1384,13 @@ export const controlService = {
     if (!zoneId) return [];
     try {
       const res = await apiClient.get(`/api/v1/zones/${zoneId}/rules`);
-      return res.data?.value ?? res.data ?? [];
+      const rules = res.data?.value ?? res.data ?? [];
+      return rules.map((rule: any) => ({
+        ...rule,
+        thresholdValue: rule.threshold,
+        actionType: rule.action === 'TurnOff' ? 'TURN_OFF' : 'TURN_ON',
+        actionDurationMinutes: rule.durationSeconds / 60,
+      }));
     } catch {
       return [];
     }
@@ -1400,7 +1410,8 @@ export const controlService = {
     actuatorIdOrZone: string,
     stateOrActuatorId: string,
     maybeAction?: string,
-    durationMinutesOrSeconds?: number
+    durationMinutesOrSeconds?: number,
+    overrideActiveSchedules = false
   ) => {
     let zoneId: string | undefined;
     let actuatorId = actuatorIdOrZone;
@@ -1418,14 +1429,14 @@ export const controlService = {
 
     const res = await apiClient.post(
       `/api/v1/zones/${zoneId}/actuators/${actuatorId}/command`,
-      {
-        action,
-        durationSeconds: (durationMinutesOrSeconds ?? 15) * 60,
-        overrideActiveSchedules: false,
-        idempotencyKey: `${actuatorId}-${Date.now()}`,
-        notes: 'Manual command from SmartFarm dashboard',
-      }
-    );
+        {
+          action,
+          durationSeconds: action === "TurnOff" ? 1 : (durationMinutesOrSeconds ?? 15) * 60,
+          overrideActiveSchedules,
+          idempotencyKey: `${actuatorId}-${Date.now()}`,
+          notes: 'Manual command from SmartFarm dashboard',
+        }
+      );
     return res.data;
   },
 
@@ -1445,7 +1456,19 @@ export const controlService = {
       const res = await apiClient.get(`/api/v1/zones/${zoneId}/actuators/history`, {
         params: { fromUtc: from, toUtc: to, limit },
       });
-      return res.data?.commands ?? res.data ?? [];
+      const commands = res.data?.commands ?? res.data ?? [];
+      return commands.map((command: any) => ({
+        ...command,
+        logId: command.commandId,
+        executedAt: command.acknowledgedAtUtc ?? command.sentAtUtc ?? command.queuedAtUtc,
+        action: command.action === 'TurnOn' ? 'TURN_ON' : 'TURN_OFF',
+        durationMinutes: command.durationSeconds / 60,
+        triggerSource: ({ Manual: 'MANUAL', Schedule: 'SCHEDULE', AutoRule: 'AUTO_RULE' } as Record<string, string>)[command.triggerSource] ?? command.triggerSource,
+        executionStatus: command.errorCode === 'SCHEDULE_SKIPPED' ? 'SKIPPED'
+          : ['Pending', 'Sent'].includes(command.status) ? 'PENDING'
+          : command.status === 'Acknowledged' || (command.status === 'Cancelled' && command.action === 'TurnOff') ? 'SUCCESS'
+          : command.status === 'Cancelled' ? 'CANCELLED' : 'FAILED',
+      }));
     } catch {
       return [];
     }
@@ -1454,6 +1477,11 @@ export const controlService = {
   /** POST /api/v1/control/emergency-stop */
   emergencyStopAll: async (zoneId?: string) => {
     const res = await apiClient.post('/api/v1/control/emergency-stop', { zoneId });
+    return res.data;
+  },
+
+  resumeOperations: async (zoneId?: string) => {
+    const res = await apiClient.post("/api/v1/control/resume", { zoneId });
     return res.data;
   },
 
@@ -1497,11 +1525,11 @@ export const aiService = {
   },
 
   /** POST /api/v1/ai/conversations/{conversationId}/messages or /api/v1/zones/{zoneId}/ai/ask */
-  sendMessage: async (promptOrZoneId: string, maybeQuestion?: string) => {
+  sendMessage: async (promptOrZoneId: string, maybeQuestion?: string, conversationId?: string) => {
     const zoneId = maybeQuestion !== undefined ? promptOrZoneId : '';
     const question = maybeQuestion !== undefined ? maybeQuestion : promptOrZoneId;
     if (!zoneId) throw new Error('Không xác định được khu vực cần tư vấn AI.');
-    const res = await apiClient.post(`/api/v1/zones/${zoneId}/ai/ask`, { question }, { timeout: 90_000 });
+    const res = await apiClient.post(`/api/v1/zones/${zoneId}/ai/ask`, { question, conversationId }, { timeout: 90_000 });
     return res.data;
   },
 
@@ -1516,6 +1544,14 @@ export const aiService = {
     const res = await apiClient.get(`/api/v1/zones/${zoneId}/ai/history`);
     return res.data?.recommendations ?? res.data?.interactions ?? (Array.isArray(res.data) ? res.data : []);
   },
+
+  listConversations: async (zoneId: string) => (await apiClient.get(`/api/v1/zones/${zoneId}/ai/conversations`)).data,
+  createConversation: async (zoneId: string, title?: string) => (await apiClient.post(`/api/v1/zones/${zoneId}/ai/conversations`, { title })).data,
+  getConversationMessages: async (zoneId: string, conversationId: string) => {
+    const res = await apiClient.get(`/api/v1/zones/${zoneId}/ai/conversations/${conversationId}`);
+    return res.data?.recommendations ?? [];
+  },
+  archiveConversation: async (zoneId: string, conversationId: string) => apiClient.delete(`/api/v1/zones/${zoneId}/ai/conversations/${conversationId}`),
 
   /** POST /api/v1/zones/{zoneId}/ai/apply-recommendation */
   applyRecommendation: async (
@@ -2325,71 +2361,9 @@ export const notificationService = {
 export const zoneContractService = {
   /** GET /api/v1/zone-contracts */
   getAllContracts: async (): Promise<any[]> => {
-    try {
-      const [res, reqs] = await Promise.all([
-        apiClient.get('/api/v1/zone-contracts').catch(() => ({ data: [] })),
-        supportService.getServiceRequests().catch(() => [])
-      ]);
-      const list: any[] = Array.isArray(res.data) ? [...res.data] : (Array.isArray(res.data?.value) ? [...res.data.value] : []);
-
-      // Merge contracts originating from Service Requests (Owner Portal)
-      if (Array.isArray(reqs)) {
-        reqs.forEach((sr: any) => {
-          const c = sr.contractDetails;
-          if (c && (c.isSignedByOwner || c.is30PercentPaid || c.isContractSent)) {
-            const contractNum = `HD-SR-${(c.contractId || sr.serviceRequestId).substring(0, 8).toUpperCase()}`;
-            const exists = list.some((x: any) => x.contractNumber === contractNum || x.id === c.contractId);
-            if (!exists && sr.zoneId) {
-              const startDate = (c.signedAtByOwner || c.contractSentAt || sr.createdAt || new Date().toISOString()).split('T')[0];
-              const startDt = new Date(startDate);
-              const endDt = new Date(startDt);
-              endDt.setFullYear(endDt.getFullYear() + 1);
-              const endDate = endDt.toISOString().split('T')[0];
-              const today = new Date();
-              const daysRemaining = Math.round((endDt.getTime() - today.getTime()) / (1000 * 3600 * 24));
-
-              const hardwareSummary = c.items && c.items.length > 0
-                ? c.items.map((i: any) => `${i.quantity}x ${i.name}`).join(', ')
-                : 'Cụm trạm cảm biến LoRa & rơ-le điều khiển tự động';
-
-              list.unshift({
-                id: c.contractId || sr.serviceRequestId,
-                tenantId: sr.tenantId,
-                farmId: sr.farmId,
-                farmName: sr.farmName,
-                zoneId: sr.zoneId,
-                zoneName: sr.zoneName,
-                contractNumber: contractNum,
-                cropType: 'Cây trồng VietGAP trong nhà màng',
-                monthlyRentVnd: Math.round(c.totalAmount / 12),
-                depositVnd: c.deposit30Percent,
-                totalContractValueVnd: c.totalAmount,
-                subtotalVnd: c.subtotal || Math.round(c.totalAmount / 1.08),
-                vatAmountVnd: c.vatTotal || (c.totalAmount - (c.subtotal || Math.round(c.totalAmount / 1.08))),
-                discountPercent: c.notes?.includes('15%') ? 15 : 0,
-                discountVnd: c.notes?.includes('15%') ? Math.round((c.subtotal || c.totalAmount) * 0.15) : 0,
-                startDate: startDate,
-                endDate: endDate,
-                durationMonths: 12,
-                daysRemaining: daysRemaining,
-                status: c.isSignedByOwner ? 'Active' : 'ExpiringSoon',
-                statusText: c.isSignedByOwner ? 'Còn hiệu lực (Đã cọc 30%)' : 'Chờ Ký Duyệt & Cọc 30%',
-                lesseeName: c.ownerSignatureName || 'Lê Văn An (Chủ Trang Trại)',
-                lesseePhone: '0903666888',
-                lesseeAddress: 'Trang trại thông minh SmartFarm',
-                hardwareIncluded: hardwareSummary,
-                notes: c.notes || `Hợp đồng tạo qua Cổng Yêu cầu Kỹ thuật #${sr.serviceRequestId.substring(0, 8)}`,
-                renewals: []
-              });
-            }
-          }
-        });
-      }
-
-      return list;
-    } catch {
-      return [];
-    }
+    const response = await apiClient.get('/api/v1/zone-contracts');
+    const contracts = response.data?.value ?? response.data;
+    return Array.isArray(contracts) ? contracts : [];
   },
 
   /** GET /api/v1/farms/{farmId}/zone-contracts */
@@ -2446,7 +2420,7 @@ export const zoneContractService = {
   /** GET /api/v1/zone-contracts/expiring */
   getExpiringContracts: async (farmId?: string, daysThreshold?: number): Promise<any[]> => {
     try {
-      const params: any = {};
+      const params: { farmId?: string; daysThreshold?: number } = {};
       if (daysThreshold != null && daysThreshold > 0) params.daysThreshold = daysThreshold;
       if (farmId) params.farmId = farmId;
       const res = await apiClient.get('/api/v1/zone-contracts/expiring', { params });

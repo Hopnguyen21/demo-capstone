@@ -1,5 +1,6 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect, useMemo } from 'react';
-import { MetricCard, StatusBadge } from '../../components/ui/BaseUI';
+import { MetricCard } from '../../components/ui/BaseUI';
 import { tenantService, farmService, deviceService, adminService } from '../../services';
 import { AuditLog } from '../../types';
 import { Building2, Sprout, Radio, Cpu, ShieldAlert, Activity, ArrowUpRight, Database, Server, Zap } from 'lucide-react';
@@ -112,14 +113,11 @@ export const AdminDashboard: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* Top Banner */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-4 py-4 sm:px-6 bg-gradient-to-r from-emerald-50 via-white to-slate-50 border border-emerald-200/80 rounded-2xl shadow-xs">
+      <PageHeader>
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900">Platform Admin Management Console</h1>
+          <h1 className={pageTitleClassName}>Tổng quan quản trị</h1>
         </div>
-        <div className="flex items-center gap-3 self-start sm:self-center shrink-0">
-          <StatusBadge status="ACTIVE" label="SaaS Platform Operational" />
-        </div>
-      </div>
+      </PageHeader>
 
       {/* KPI Cards Grid - DỮ LIỆU THẬT TỪ DATABASE */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

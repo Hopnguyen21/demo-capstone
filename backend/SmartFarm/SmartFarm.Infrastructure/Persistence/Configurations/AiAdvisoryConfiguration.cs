@@ -9,6 +9,8 @@ internal sealed class AiConsultationRequestConfiguration : IEntityTypeConfigurat
     public void Configure(EntityTypeBuilder<AiConsultationRequest> b)
     {
         b.ToTable("ai_consultation_requests");
+        b.Property(x => x.ConversationId).HasColumnName("conversation_id");
+        b.HasOne(x => x.Conversation).WithMany().HasForeignKey(x => x.ConversationId).OnDelete(DeleteBehavior.Restrict);
         b.HasKey(x => x.Id); DeploymentRequestConfiguration.IdAudit(b);
         b.Property(x => x.TenantId).HasColumnName("tenant_id");
         b.Property(x => x.FarmId).HasColumnName("farm_id");

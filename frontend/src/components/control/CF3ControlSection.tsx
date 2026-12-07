@@ -40,7 +40,7 @@ export const CF3ControlSection: React.FC<CF3ControlSectionProps> = ({
   nodes,
   gatewayOnline = false,
 }) => {
-  const { zones: authZones } = useAuth();
+  const { zones: authZones, role } = useAuth();
   const [activeSubTab, setActiveSubTab] = useState<'ALERTS' | 'ACTUATORS' | 'SCHEDULES' | 'ENV_PARAMS'>(defaultTab || 'ACTUATORS');
   const [showWeatherModal, setShowWeatherModal] = useState<boolean>(false);
 
@@ -93,14 +93,14 @@ export const CF3ControlSection: React.FC<CF3ControlSectionProps> = ({
     setIsLoading(true);
     try {
       const scopedZoneIds = getScopedZoneIds();
-      const primaryZone = zoneId || (scopedZoneIds.length > 0 ? scopedZoneIds[0] : undefined);
+
       
       const [allAct, allCfg, allLogs, allSch, allRules, allCrops] = await Promise.all([
-        controlService.getActuators(primaryZone),
+        Promise.all(scopedZoneIds.map(id => controlService.getActuators(id))).then(items => items.flat()),
         controlService.getEnvironmentalConfigs(),
-        controlService.getControlLogs(primaryZone),
-        controlService.getSchedules(primaryZone),
-        controlService.getAutoRules(primaryZone),
+        Promise.all(scopedZoneIds.map(id => controlService.getControlLogs(id))).then(items => items.flat()),
+        Promise.all(scopedZoneIds.map(id => controlService.getSchedules(id))).then(items => items.flat()),
+        Promise.all(scopedZoneIds.map(id => controlService.getAutoRules(id))).then(items => items.flat()),
         cropService.getCrops(),
       ]);
 
@@ -147,39 +147,33 @@ export const CF3ControlSection: React.FC<CF3ControlSectionProps> = ({
 
   useEffect(() => {
     loadScopedData();
-  }, [farmId, fieldId, zoneId, scopeLevel]);
+  }, [farmId, fieldId, zoneId, scopeLevel, authZones]);
 
   // Reconcile hardware-driven transitions (failsafe timeout, local relay
   // change, or gateway feedback) without requiring a page refresh.
   useEffect(() => {
-    if (!zoneId || actuators.length === 0) return;
+    const scopedZoneIds = getScopedZoneIds();
+    if (!scopedZoneIds.length) return;
     let cancelled = false;
     const syncActuatorStatuses = async () => {
-      const results = await Promise.all(actuators.map(async actuator => {
-        try {
-          const status = await controlService.getActuatorStatus(zoneId, actuator.actuatorId);
-          return { actuatorId: actuator.actuatorId, state: String(status?.currentState || '').toUpperCase() };
-        } catch {
-          return null;
-        }
-      }));
-      if (cancelled) return;
-      setActuators(current => current.map(actuator => {
-        const result = results.find(item => item?.actuatorId === actuator.actuatorId);
-        if (!result) return actuator;
-        if (result.state === 'RUNNING' || result.state === 'ON') return { ...actuator, status: 'ON' };
-        if (result.state === 'OFF') return { ...actuator, status: 'OFF' };
-        return actuator;
-      }));
+      try {
+        const results = await Promise.all(scopedZoneIds.map(id => controlService.getActuators(id)));
+        if (!cancelled) setActuators(results.flat());
+      } catch {
+        // Keep the last known state until the next refresh.
+      }
     };
     const timer = window.setInterval(() => { void syncActuatorStatuses(); }, 2000);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [zoneId, actuators.length]);
+  }, [farmId, fieldId, zoneId, scopeLevel, authZones]);
 
-  const handleToggleActuator = async (actuatorId: string, targetState: 'ON' | 'OFF', durationMinutes?: number) => {
+  const handleToggleActuator = async (actuatorId: string, targetState: 'ON' | 'OFF', durationMinutes?: number, overrideActiveSchedules = false) => {
     try {
-      if (!zoneId) throw new Error('Zone chưa được xác định để điều khiển actuator.');
-      const updated = await controlService.toggleActuator(zoneId, actuatorId, targetState, durationMinutes ?? 15);
+      const targetZoneId = actuators.find(actuator => actuator.actuatorId === actuatorId)?.zoneId;
+      if (!targetZoneId) throw new Error('Chưa xác định được khu vực của thiết bị.');
+      const updated = await controlService.toggleActuator(targetZoneId, actuatorId, targetState, durationMinutes, overrideActiveSchedules);
+      if (updated?.status === 'Failed') throw new Error(updated.errorMessage || 'Không thể phát lệnh.');
+
       // Reflect the accepted/acknowledged command immediately.  A background
       // reload can otherwise briefly re-read the device projection (which is
       // intentionally OFF by default) and overwrite the live command state.
@@ -188,13 +182,13 @@ export const CF3ControlSection: React.FC<CF3ControlSectionProps> = ({
       setActuators(current => current.map(actuator => actuator.actuatorId === actuatorId
         ? {
             ...actuator,
-            status: targetState === 'ON' && acknowledged ? 'ON' : targetState,
+            status: acknowledged ? targetState : actuator.status,
             lastStateChangeAt: new Date().toISOString(),
           }
         : actuator));
       setNotification({
         type: 'success',
-        message: `Đã phát lệnh ${targetState === 'ON' ? 'BẬT' : 'TẮT'} thiết bị [${updated?.name}] qua LoRa Gateway!`
+        message: updated?.status === 'Pending' ? 'Đang chờ thiết bị xác nhận dừng lượt cũ.' : 'Đã gửi lệnh. Đang chờ thiết bị xác nhận.'
       });
       // Do not immediately reload the device projection here.  That projection
       // can lag behind the acknowledged LoRa command and would overwrite the
@@ -209,12 +203,14 @@ export const CF3ControlSection: React.FC<CF3ControlSectionProps> = ({
   };
 
   const handleEmergencyStop = async () => {
-    const res = await controlService.emergencyStopAll(zoneId);
+    const scopedZoneIds = getScopedZoneIds();
+    if (!scopedZoneIds.length) return;
+    const results = await Promise.allSettled(scopedZoneIds.map(id => controlService.emergencyStopAll(id)));
     setNotification({
       type: 'error',
-      message: `ĐÃ DỪNG KHẨN CẤP ZONE: Ngắt an toàn ${res.stoppedCount} rơ-le trong Zone hiện tại!`
+      message: results.map(result => result.status === 'fulfilled' ? result.value.message : 'Không gửi được yêu cầu dừng cho một khu vực.').join(' '),
     });
-    loadScopedData();
+    await loadScopedData();
   };
 
   const handleSyncCropToZone = async () => {
@@ -346,12 +342,25 @@ export const CF3ControlSection: React.FC<CF3ControlSectionProps> = ({
               <button
                 type="button"
                 onClick={handleEmergencyStop}
+                disabled={getScopedZoneIds().length === 0}
                 className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-700 hover:to-red-700 border border-rose-500/50 shadow-md shadow-rose-950/50 transition-all flex items-center gap-1.5 cursor-pointer"
                 title="Ngắt toàn bộ rơ-le ngay lập tức"
               >
                 <AlertOctagon size={15} className="animate-pulse" />
-                HỦY KHẨN (STOP ALL)
+                DỪNG KHẨN CẤP KHU VỰC
               </button>
+              {role === "FARM_OWNER" && actuators.some(actuator => actuator.emergencyLocked) && (
+                <button type="button" className="rounded-lg border px-3 py-2 text-xs font-semibold" onClick={async () => {
+                  try {
+                    const lockedZoneIds = Array.from(new Set(actuators.filter(actuator => actuator.emergencyLocked).flatMap(actuator => actuator.zoneId ? [actuator.zoneId] : [])));
+                    await Promise.all(lockedZoneIds.map(id => controlService.resumeOperations(id)));
+                    setNotification({ type: 'success', message: 'Đã cho phép vận hành lại các khu vực đã chọn.' });
+                    await loadScopedData();
+                  } catch {
+                    setNotification({ type: 'error', message: 'Chưa thể cho phép vận hành lại.' });
+                  }
+                }}>Cho phép vận hành lại</button>
+              )}
             </div>
           </div>
         </div>

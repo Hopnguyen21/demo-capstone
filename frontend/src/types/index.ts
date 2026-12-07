@@ -365,6 +365,11 @@ export interface Sensor {
 }
 
 export interface Actuator {
+  maxDurationMinutes?: number;
+  emergencyLocked?: boolean;
+  automationHoldUntilUtc?: string;
+  activeSource?: string;
+  emergencyStopStatus?: string;
   actuatorId: string;
   nodeId?: string;
   farmId?: string;
@@ -780,7 +785,8 @@ export interface ControlExecutionLog {
   gatewayCode: string;
   nodeCode: string;
   rssi?: number;
-  executionStatus: 'SUCCESS' | 'FAILED' | 'EMERGENCY_STOP' | 'INTERLOCK_BLOCKED';
+  executionStatus: 'SUCCESS' | 'FAILED' | 'EMERGENCY_STOP' | 'INTERLOCK_BLOCKED' | 'SKIPPED' | 'PENDING' | 'CANCELLED';
+  errorMessage?: string;
   executedAt: string;
   completedAt?: string;
   failureReason?: string;

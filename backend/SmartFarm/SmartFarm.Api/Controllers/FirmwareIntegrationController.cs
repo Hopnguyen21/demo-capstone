@@ -33,7 +33,9 @@ public sealed class FirmwareIntegrationController(IIoTDeploymentService service,
             // useful by falling back to the public latest-release HTML page; webhook/API
             // remains the preferred path and still supplies full metadata when available.
             var fallback = await ImportLatestPublicReleaseAsync(repository, ct);
-            if (fallback.Count > 0) return Ok(fallback);
+            // An empty result can mean the latest release was read successfully
+            // but its hardware/version records were already present (idempotent import).
+            if (fallback is not null) return Ok(fallback);
             return StatusCode((int)response.StatusCode, new { detail = "GitHub Releases could not be read. Configure FirmwareGitHub:Token/GITHUB_TOKEN." });
         }
         var releases = await JsonSerializer.DeserializeAsync<List<GitHubReleaseListItem>>(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct) ?? [];
@@ -50,21 +52,23 @@ public sealed class FirmwareIntegrationController(IIoTDeploymentService service,
         return Ok(imported);
     }
 
-    private async Task<IReadOnlyList<FirmwareReleaseView>> ImportLatestPublicReleaseAsync(string repository, CancellationToken ct)
+    private async Task<IReadOnlyList<FirmwareReleaseView>?> ImportLatestPublicReleaseAsync(string repository, CancellationToken ct)
     {
         using var latest = await httpClient.GetAsync($"https://github.com/{repository}/releases/latest", ct);
-        if (!latest.IsSuccessStatusCode || latest.RequestMessage?.RequestUri is null) return [];
+        if (!latest.IsSuccessStatusCode || latest.RequestMessage?.RequestUri is null) return null;
         var tagMatch = Regex.Match(latest.RequestMessage.RequestUri.AbsolutePath, @"/releases/tag/(?<tag>[^/]+)$", RegexOptions.IgnoreCase);
-        if (!tagMatch.Success) return [];
+        if (!tagMatch.Success) return null;
         var tag = Uri.UnescapeDataString(tagMatch.Groups["tag"].Value);
-        var expanded = await httpClient.GetStringAsync($"https://github.com/{repository}/releases/expanded_assets/{Uri.EscapeDataString(tag)}", ct);
+        using var expandedResponse = await httpClient.GetAsync($"https://github.com/{repository}/releases/expanded_assets/{Uri.EscapeDataString(tag)}", ct);
+        if (!expandedResponse.IsSuccessStatusCode) return null;
+        var expanded = await expandedResponse.Content.ReadAsStringAsync(ct);
         var assets = Regex.Matches(expanded, @"href=""(?<url>/[^""]+/releases/download/[^""]+)""", RegexOptions.IgnoreCase)
             .Select(m => WebUtility.HtmlDecode(m.Groups["url"].Value))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Select(url => new GitHubReleaseAssetInput(Path.GetFileName(new Uri("https://github.com" + url).AbsolutePath), "https://github.com" + url))
             .Where(x => !string.IsNullOrWhiteSpace(x.Name) && !x.Name.Equals("Source", StringComparison.OrdinalIgnoreCase))
             .ToList();
-        if (assets.Count == 0) return [];
+        if (assets.Count == 0) return null;
         // Public release pages do not expose a dependable commit SHA without the
         // GitHub API. Preserve the tag as provenance for this fallback.
         return await service.ImportGitHubReleaseAsync(new GitHubReleaseWebhookCommand($"https://github.com/{repository}", tag, tag, tag, "Imported from public GitHub release page.", DateTime.UtcNow, assets), ct);

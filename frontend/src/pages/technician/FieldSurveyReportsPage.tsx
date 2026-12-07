@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   FileText,
@@ -123,22 +124,11 @@ export const FieldSurveyReportsPage: React.FC = () => {
   const isStaff = user?.role === 'PLATFORM_ADMIN' || user?.role === 'PLATFORM_TECHNICIAN';
 
   return (
-    <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-6">
+    <div className="space-y-6">
       
       {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2.5">
-            <div className="p-2.5 bg-emerald-100 text-emerald-800 rounded-xl">
-              <FileText className="w-6 h-6" />
-            </div>
-            <div>
-              <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
-                Quản lý khảo sát thực địa
-              </h1>
-            </div>
-          </div>
-        </div>
+      <PageHeader>
+        <h1 className={pageTitleClassName}><FileText size={24} /> Khảo sát thực địa</h1>
 
         <div className="flex items-center gap-2">
           <button
@@ -160,7 +150,7 @@ export const FieldSurveyReportsPage: React.FC = () => {
             </button>
           )}
         </div>
-      </div>
+      </PageHeader>
 
       {/* Filter & Search Bar */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-4">

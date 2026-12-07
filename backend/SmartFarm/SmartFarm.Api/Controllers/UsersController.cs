@@ -148,14 +148,15 @@ public sealed class UsersController(IUserService userService, IFarmInvitationSer
         return Ok(new { message = "Đặt lại mật khẩu thành công!" });
     }
 
-    // PlatformAdmin: Xóa tài khoản người dùng
+    // PlatformAdmin: Vô hiệu hóa hoặc kích hoạt lại tài khoản
     [Authorize(Roles = "PlatformAdmin")]
-    [HttpDelete("{userId:guid}")]
-    public async Task<IActionResult> Delete(
+    [HttpPatch("{userId:guid}/enabled")]
+    public async Task<IActionResult> SetEnabled(
         Guid userId,
+        [FromBody] SetUserEnabledRequest request,
         CancellationToken ct)
     {
-        await userService.DeleteUserAsync(User.GetUserId(), userId, ct);
+        await userService.SetUserEnabledAsync(User.GetUserId(), userId, request.Enabled!.Value, request.Reason, ct);
         return NoContent();
     }
 }
@@ -197,6 +198,15 @@ public sealed class UpdateUserRequest
 
     public Guid? TenantId { get; init; }
     public Guid? FarmId { get; init; }
+}
+
+public sealed class SetUserEnabledRequest
+{
+    [Required]
+    public bool? Enabled { get; init; }
+
+    [Required, StringLength(500)]
+    public string Reason { get; init; } = string.Empty;
 }
 
 public sealed class ResetUserPasswordRequest

@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect } from 'react';
 import { Package, Plus, AlertTriangle, RotateCcw, History } from 'lucide-react';
 import { Button, Modal, Input } from '../../components/ui/BaseUI';
@@ -50,15 +51,14 @@ export const TechnicianInventoryPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <PageHeader>
         <div>
-          <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-            <Package className="text-[#119653]" size={22} /> Kho Vật tư & Linh kiện Dự phòng (Spare Parts Inventory)
+          <h1 className={pageTitleClassName}>
+            <Package className="text-[#119653]" size={22} /> Kho vật tư và linh kiện
           </h1>
-          <p className="text-xs text-slate-600 mt-1">Quản lý tài sản đang giữ trước khi đưa thiết bị ra hiện trường.</p>
         </div>
         <Button onClick={() => setIsAdjustModalOpen(true)} className="bg-[#119653] hover:bg-emerald-700 text-white font-bold"><Plus size={16} className="mr-1.5" /> Bổ sung thiết bị</Button>
-      </div>
+      </PageHeader>
 
       <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto shadow-sm">
         <table className="w-full text-left border-collapse text-xs">

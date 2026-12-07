@@ -1,7 +1,8 @@
 namespace SmartFarm.Domain.Enums;
 
 public enum DeploymentRequestStatus { Draft, Submitted, Accepted, Surveyed, PlanConfirmed, Installing, Completed, MaintenanceRequired, Cancelled }
-public enum DeviceType { SensorNode, ActuatorNode }
+// Keep legacy combined-node values readable from existing deployments.
+public enum DeviceType { SensorNode, ActuatorNode, SensorAndActuatorNode }
 public enum DeviceStatus { Unassigned, Assigned, SensorsConfigured, ActuatorsConfigured, Online, Offline, MaintenanceRequired, Decommissioned }
 public enum HardwarePreparationStatus { HardwarePreparation, FirmwarePrepared, IdentityVerified, ConnectivityVerified, ReadyForDeployment, Faulty, Maintenance }
 public enum FirmwareUploadMethod { Ota, UsbManual }

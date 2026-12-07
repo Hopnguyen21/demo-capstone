@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect } from 'react';
 import { Radio, Database, Server, RefreshCw } from 'lucide-react';
 import { StatusBadge, Button } from '../../components/ui/BaseUI';
@@ -29,17 +30,16 @@ export const SystemHealthPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <PageHeader>
         <div>
-          <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-            <Server className="text-[#119653]" size={22} /> Sức khỏe & Giám sát Hạ tầng Hệ thống (System Health)
+          <h1 className={pageTitleClassName}>
+            <Server className="text-[#119653]" size={22} /> Giám sát hệ thống
           </h1>
-          <p className="text-xs text-slate-600 mt-1">Giám sát hiệu năng realtime của .NET 8 Backend API, MQTT Broker, TimescaleDB & PostgreSQL RLS.</p>
         </div>
         <Button size="sm" variant="outline" onClick={loadHealth} disabled={loading}>
           <RefreshCw size={14} className={`mr-1.5 ${loading ? 'animate-spin' : ''}`} /> Làm mới
         </Button>
-      </div>
+      </PageHeader>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="p-5 bg-white border border-slate-200 rounded-xl shadow-xs space-y-3">

@@ -37,6 +37,7 @@ public sealed class AutoControlRule : AuditableEntity
     public ActuatorCommandAction Action { get; set; } = ActuatorCommandAction.TurnOn;
     public int DurationSeconds { get; set; }
     public int Priority { get; set; } = 1;
+    public bool RequiresMatchingAlertRule { get; set; } = true;
     public int CooldownMinutes { get; set; } = 60;
     public bool EnableRainDelay { get; set; } = true;
     public decimal RainThresholdPercent { get; set; } = 70;

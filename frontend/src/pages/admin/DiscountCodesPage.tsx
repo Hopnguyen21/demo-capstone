@@ -1,7 +1,8 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect } from 'react';
 import {
   Tag, Plus, Search, Filter, CheckCircle2, XCircle, AlertCircle,
-  Calendar, DollarSign, Percent, Edit3, Trash2, ShieldCheck, Power,
+  Calendar, DollarSign, Percent, Edit3, Trash2, Power,
   Clock, ArrowRight, Sparkles, Building2, Layers
 } from 'lucide-react';
 import { Button, Modal, Input } from '../../components/ui/BaseUI';
@@ -177,18 +178,11 @@ export const DiscountCodesPage: React.FC = () => {
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-10">
       {/* Page Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white border border-slate-200 p-6 rounded-2xl shadow-xs">
+      <PageHeader>
         <div>
-          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#119653] mb-1">
-            <ShieldCheck size={16} /> Quản trị Tài chính & Khuyến Mãi
-          </div>
-          <h1 className="text-2xl font-black text-slate-900 flex items-center gap-2">
-            <Tag className="text-[#119653]" size={26} /> Quản Lý Mã Giảm Giá & Ưu Đãi Hợp Đồng
+          <h1 className={pageTitleClassName}>
+            <Tag className="text-[#119653]" size={26} /> Mã giảm giá
           </h1>
-          <p className="text-xs text-slate-600 mt-1 max-w-3xl leading-relaxed">
-            Chỉ <strong>Platform Admin</strong> có quyền tạo và kích hoạt các mã giảm giá. 
-            Kỹ thuật viên (<strong>Technician</strong>) được cấp quyền tra cứu và tự động thêm mã phù hợp với giá trị hợp đồng khi lập báo giá & hợp đồng triển khai.
-          </p>
         </div>
 
         <Button
@@ -197,7 +191,7 @@ export const DiscountCodesPage: React.FC = () => {
         >
           <Plus size={16} /> Tạo Mã Giảm Giá Mới
         </Button>
-      </div>
+      </PageHeader>
 
       {/* Success Banner */}
       {successMsg && (

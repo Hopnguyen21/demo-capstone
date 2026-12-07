@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect } from 'react';
 import {
   PackageCheck, Plus, Edit2, Trash2, Power, CheckCircle, XCircle,
@@ -148,14 +149,11 @@ export const ContractPackagesPage: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <PageHeader>
         <div>
-          <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-            <PackageCheck className="text-[#119653]" size={24} /> Quản lý Gói Hợp Đồng Canh Tác (Contract Packages)
+          <h1 className={pageTitleClassName}>
+            <PackageCheck className="text-[#119653]" size={24} /> Gói hợp đồng canh tác
           </h1>
-          <p className="text-xs text-slate-600 mt-1">
-            Thiết lập các gói dịch vụ mẫu (Starter, Standard, Professional) với định mức Zone, thời hạn và đơn giá chuẩn.
-          </p>
         </div>
 
         {isAdmin && (
@@ -166,7 +164,7 @@ export const ContractPackagesPage: React.FC = () => {
             <Plus size={16} /> Thêm Gói Mới
           </Button>
         )}
-      </div>
+      </PageHeader>
 
       {/* Tabs */}
       <div className="flex border-b border-slate-200 gap-2">

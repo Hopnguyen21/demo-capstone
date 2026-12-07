@@ -1,5 +1,6 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect } from 'react';
-import { controlService, deviceService } from '../../services';
+import { controlService } from '../../services';
 import { ControlSchedule, AutomationRule, Actuator } from '../../types';
 import { Calendar, Sliders, Plus, Clock, Cpu, CheckCircle2, Trash2, Power, AlertCircle } from 'lucide-react';
 import { Button, StatusBadge, Modal, Input } from '../../components/ui/BaseUI';
@@ -38,19 +39,23 @@ export const SchedulesAutomationPage: React.FC = () => {
     actuatorId: '',
     actionType: 'TURN_ON',
     actionDurationMinutes: 15,
+    priority: 1,
   });
 
   const loadData = async () => {
     setLoading(true);
     try {
-      const [schData, ruleData, actData] = await Promise.all([
-        controlService.getSchedules().catch(() => []),
-        controlService.getAutoRules().catch(() => []),
-        deviceService.getActuators().catch(() => []),
-      ]);
-      if (Array.isArray(schData)) setSchedules(schData);
-      if (Array.isArray(ruleData)) setRules(ruleData);
-      if (Array.isArray(actData)) setActuators(actData);
+      const data = await Promise.all(zones.map(async ({ zoneId }) => {
+        const [schedules, rules, actuators] = await Promise.all([
+          controlService.getSchedules(zoneId),
+          controlService.getAutoRules(zoneId),
+          controlService.getActuators(zoneId),
+        ]);
+        return { schedules, rules, actuators };
+      }));
+      setSchedules(data.flatMap(item => item.schedules));
+      setRules(data.flatMap(item => item.rules));
+      setActuators(data.flatMap(item => item.actuators));
     } catch (err) {
       console.error(err);
     } finally {
@@ -59,32 +64,28 @@ export const SchedulesAutomationPage: React.FC = () => {
   };
 
   useEffect(() => {
-    loadData();
-  }, []);
+    void loadData();
+  }, [zones]);
 
-  useEffect(() => {
-    if (zones.length > 0) {
-      const defaultZone = zones[0].zoneId;
-      setScheduleForm(prev => ({ ...prev, zoneId: defaultZone }));
-      setRuleForm(prev => ({ ...prev, zoneId: defaultZone }));
-    }
-    if (actuators.length > 0) {
-      const defaultAct = actuators[0].actuatorId;
-      setScheduleForm(prev => ({ ...prev, actuatorId: defaultAct }));
-      setRuleForm(prev => ({ ...prev, actuatorId: defaultAct }));
-    }
-  }, [zones, actuators]);
+  const defaultZone = zones[0]?.zoneId ?? '';
+  const scheduleZone = scheduleForm.zoneId || defaultZone;
+  const ruleZone = ruleForm.zoneId || defaultZone;
+  const scheduleActuators = actuators.filter(actuator => actuator.zoneId === scheduleZone);
+  const ruleActuators = actuators.filter(actuator => actuator.zoneId === ruleZone);
+  const scheduleActuator = scheduleActuators.find(actuator => actuator.actuatorId === scheduleForm.actuatorId) ?? scheduleActuators[0];
+  const ruleActuator = ruleActuators.find(actuator => actuator.actuatorId === ruleForm.actuatorId) ?? ruleActuators[0];
 
   const handleCreateSchedule = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const zoneId = scheduleForm.zoneId || zones[0]?.zoneId || '32000000-0000-0000-0000-000000000001';
+      if (!scheduleActuator) return;
+      const zoneId = scheduleZone;
       const [hour, min] = scheduleForm.startTime.split(':');
       const cron = `${min || '0'} ${hour || '6'} * * *`;
 
       await controlService.createSeasonSchedule(zoneId, {
         name: scheduleForm.name,
-        actuatorId: scheduleForm.actuatorId || actuators[0]?.actuatorId || 'act-01',
+        actuatorId: scheduleActuator.actuatorId,
         cronExpression: cron,
         durationSeconds: scheduleForm.durationMinutes * 60,
         actionType: 'TURN_ON',
@@ -112,15 +113,17 @@ export const SchedulesAutomationPage: React.FC = () => {
   const handleCreateRule = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const zoneId = ruleForm.zoneId || zones[0]?.zoneId || '32000000-0000-0000-0000-000000000001';
+      if (!ruleActuator) return;
+      const zoneId = ruleZone;
       await controlService.createAutoRule(zoneId, {
         name: ruleForm.name,
-        parameterCode: ruleForm.parameterCode,
-        operator: ruleForm.operator,
-        thresholdValue: Number(ruleForm.thresholdValue),
-        actuatorId: ruleForm.actuatorId || actuators[0]?.actuatorId || 'act-01',
-        actionType: ruleForm.actionType,
-        actionDurationMinutes: Number(ruleForm.actionDurationMinutes),
+        parameterCode: { SOIL_MOISTURE: "SoilMoisture", TEMPERATURE: "Temperature", AIR_HUMIDITY: "AirHumidity", LIGHT_INTENSITY: "LightIntensity" }[ruleForm.parameterCode],
+        operator: { "<": "LessThan", "<=": "LessThanOrEqual", ">": "GreaterThan", ">=": "GreaterThanOrEqual" }[ruleForm.operator],
+        threshold: Number(ruleForm.thresholdValue),
+        actuatorId: ruleActuator.actuatorId,
+        action: ruleForm.actionType === "TURN_OFF" ? "TurnOff" : "TurnOn",
+        durationSeconds: ruleForm.actionType === "TURN_OFF" ? 1 : Number(ruleForm.actionDurationMinutes) * 60,
+        priority: ruleForm.priority,
         isActive: true,
       });
 
@@ -135,6 +138,7 @@ export const SchedulesAutomationPage: React.FC = () => {
         actuatorId: actuators[0]?.actuatorId || '',
         actionType: 'TURN_ON',
         actionDurationMinutes: 15,
+        priority: 1,
       });
       await loadData();
       setTimeout(() => setNotification(null), 3500);
@@ -157,12 +161,11 @@ export const SchedulesAutomationPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <PageHeader>
         <div>
-          <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-            <Calendar className="text-[#119653]" size={22} /> Lập lịch Định kỳ & Luật Tự động hóa (Schedules & Auto-Rules)
+          <h1 className={pageTitleClassName}>
+            <Calendar className="text-[#119653]" size={22} /> Lịch tưới và tự động hóa
           </h1>
-          <p className="text-xs text-slate-600 mt-1">Cấu hình lịch tưới Cron và thiết lập bộ luật tự động WHEN-IF-THEN thích ứng theo cây trồng.</p>
         </div>
         <div className="flex items-center gap-2">
           <Button onClick={() => setIsScheduleModalOpen(true)}>
@@ -172,7 +175,7 @@ export const SchedulesAutomationPage: React.FC = () => {
             <Sliders size={16} className="mr-1.5" /> Thiết lập Luật Tự động
           </Button>
         </div>
-      </div>
+      </PageHeader>
 
       {notification && (
         <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs flex items-center gap-2">
@@ -239,7 +242,7 @@ export const SchedulesAutomationPage: React.FC = () => {
                   <StatusBadge status={rule.isActive ? 'ACTIVE' : 'INACTIVE'} />
                 </div>
                 <div className="text-xs text-slate-600 mt-1 font-mono">
-                  KHI <span className="text-emerald-800 font-bold">{rule.parameterCode}</span> {rule.operator} <span className="text-amber-700 font-bold">{rule.thresholdValue}</span> THÌ KÍCH HOẠT <span className="text-sky-700 font-bold">{rule.actuatorName || 'Thiết bị'} ({rule.actionType})</span> TRONG {rule.actionDurationMinutes} PHÚT
+                  KHI <span className="text-emerald-800 font-bold">{rule.parameterCode}</span> {rule.operator} <span className="text-amber-700 font-bold">{rule.thresholdValue}</span> THÌ KÍCH HOẠT <span className="text-sky-700 font-bold">{rule.actuatorName || 'Thiết bị'} ({rule.actionType})</span> {rule.actionType === "TURN_ON" ? `TRONG ${rule.actionDurationMinutes} PHÚT` : ""}
                 </div>
               </div>
 
@@ -276,7 +279,7 @@ export const SchedulesAutomationPage: React.FC = () => {
               <label className="block text-slate-700 font-semibold mb-1">Khu vực (Zone)</label>
               <select
                 className="w-full h-9 px-3 rounded-lg border border-slate-300 text-xs bg-white text-slate-800"
-                value={scheduleForm.zoneId}
+                value={scheduleZone}
                 onChange={e => setScheduleForm({ ...scheduleForm, zoneId: e.target.value })}
               >
                 {zones.map(z => (
@@ -288,10 +291,10 @@ export const SchedulesAutomationPage: React.FC = () => {
               <label className="block text-slate-700 font-semibold mb-1">Thiết bị Rơ-le (Actuator)</label>
               <select
                 className="w-full h-9 px-3 rounded-lg border border-slate-300 text-xs bg-white text-slate-800"
-                value={scheduleForm.actuatorId}
+                value={scheduleActuator?.actuatorId ?? ""}
                 onChange={e => setScheduleForm({ ...scheduleForm, actuatorId: e.target.value })}
               >
-                {actuators.map(a => (
+                {scheduleActuators.map(a => (
                   <option key={a.actuatorId} value={a.actuatorId}>{a.name} ({a.actuatorType || (a as any).type})</option>
                 ))}
               </select>
@@ -313,7 +316,7 @@ export const SchedulesAutomationPage: React.FC = () => {
               <Input
                 type="number"
                 min={1}
-                max={120}
+                max={scheduleActuator?.maxDurationMinutes ?? 30}
                 required
                 value={scheduleForm.durationMinutes}
                 onChange={e => setScheduleForm({ ...scheduleForm, durationMinutes: Number(e.target.value) })}
@@ -323,7 +326,7 @@ export const SchedulesAutomationPage: React.FC = () => {
 
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
             <Button variant="outline" type="button" onClick={() => setIsScheduleModalOpen(false)}>Hủy</Button>
-            <Button type="submit">Lưu Lịch Định Kỳ</Button>
+            <Button type="submit" disabled={!scheduleActuator}>Lưu Lịch Định Kỳ</Button>
           </div>
         </form>
       </Modal>
@@ -384,10 +387,10 @@ export const SchedulesAutomationPage: React.FC = () => {
               <label className="block text-slate-700 font-semibold mb-1">Thiết bị Rơ-le kích hoạt</label>
               <select
                 className="w-full h-9 px-3 rounded-lg border border-slate-300 text-xs bg-white text-slate-800"
-                value={ruleForm.actuatorId}
+                value={ruleActuator?.actuatorId ?? ""}
                 onChange={e => setRuleForm({ ...ruleForm, actuatorId: e.target.value })}
               >
-                {actuators.map(a => (
+                {ruleActuators.map(a => (
                   <option key={a.actuatorId} value={a.actuatorId}>{a.name} ({a.actuatorType || (a as any).type})</option>
                 ))}
               </select>
@@ -410,16 +413,21 @@ export const SchedulesAutomationPage: React.FC = () => {
             <Input
               type="number"
               min={1}
-              max={180}
+              max={ruleActuator?.maxDurationMinutes ?? 30}
               required
               value={ruleForm.actionDurationMinutes}
               onChange={e => setRuleForm({ ...ruleForm, actionDurationMinutes: Number(e.target.value) })}
             />
           </div>
 
+          <label className="block font-semibold text-slate-700">
+            Mức độ ưu tiên của quy tắc (1 cao nhất)
+            <Input type="number" min={1} max={100} required value={ruleForm.priority}
+              onChange={e => setRuleForm({ ...ruleForm, priority: Number(e.target.value) })} />
+          </label>
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
             <Button variant="outline" type="button" onClick={() => setIsRuleModalOpen(false)}>Hủy</Button>
-            <Button type="submit">Lưu Bộ Luật Tự Động</Button>
+            <Button type="submit" disabled={!ruleActuator}>Lưu Bộ Luật Tự Động</Button>
           </div>
         </form>
       </Modal>

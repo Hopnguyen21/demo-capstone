@@ -354,6 +354,11 @@ public sealed class PlatformFeaturesController(
         return Ok(result);
     }
 
+    [HttpPost("api/v1/control/resume")]
+    [Authorize(Roles = "FarmOwner")]
+    public async Task<ActionResult<EmergencyStopResult>> Resume([FromBody] EmergencyStopRequest request, CancellationToken ct) =>
+        Ok(await controlAutomationService.ResumeAsync(User.GetUserId(), User.GetTenantId(), request.ZoneId, ct));
+
     // ─── 14. Environmental Target Configurations ──────────────────────────────
     [HttpGet("api/v1/control/environmental-configs")]
     [Authorize(Roles = "FarmOwner,Farmer,PlatformAdmin")]

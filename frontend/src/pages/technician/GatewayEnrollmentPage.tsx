@@ -1,7 +1,8 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useEffect, useState } from "react";
 import { AlertCircle, CheckCircle2, Clock3, Radio, RefreshCw, Rocket, ShieldCheck } from "lucide-react";
 import { Button, Input, Modal } from "../../components/ui/BaseUI";
-import { deviceService, farmService, supportService } from "../../services";
+import { deviceService, supportService } from "../../services";
 
 export const GatewayEnrollmentPage: React.FC = () => {
   const otaStatusLabel: Record<string, string> = { Scheduled: "Đã lên lịch", CommandSent: "Đã gửi lệnh MQTT", InProgress: "Gateway đang xử lý", Succeeded: "Thành công", Failed: "Thất bại", RolledBack: "Đã rollback", TimedOut: "Quá thời gian" };
@@ -32,6 +33,9 @@ export const GatewayEnrollmentPage: React.FC = () => {
   const [firstOtaReleaseId, setFirstOtaReleaseId] = useState("");
   const [error, setError] = useState("");
   const [gatewayFilter, setGatewayFilter] = useState('ALL');
+  const isActivationRequest = (item: any) => ["accepted", "surveyed", "planconfirmed", "installing"].includes(
+    String(item.status || "").replace(/[^a-z]/gi, "").toLowerCase(),
+  );
 
   // Keep the operator's view synchronized while the Gateway is downloading,
   // rebooting and reporting the OTA result. Retry remains manual and has no
@@ -68,9 +72,8 @@ export const GatewayEnrollmentPage: React.FC = () => {
       deviceService.getTechnicianDeploymentRequests(),
       deviceService.listApprovedFirmwareReleases(),
       deviceService.listHardwarePreparations(),
-      farmService.getFarms(),
     ])
-      .then(([stock, deployments, releases, preparations, farms]) => {
+      .then(([stock, deployments, releases, preparations]) => {
         setItems(
           (Array.isArray(stock) ? stock : []).filter((item: any) =>
             String(item.category || "")
@@ -78,10 +81,10 @@ export const GatewayEnrollmentPage: React.FC = () => {
               .includes("gateway"),
           ),
         );
-        setRequests(Array.isArray(deployments) ? deployments : []);
+        const activationRequests = (Array.isArray(deployments) ? deployments : []).filter(isActivationRequest);
+        setRequests(activationRequests);
         const farmIds = [...new Set([
-          ...(Array.isArray(farms) ? farms : []).map((farm: any) => farm.id || farm.farmId),
-          ...(Array.isArray(deployments) ? deployments : [])
+          ...activationRequests
           .map((item: any) => item.farmId || item.context?.farmId || item.farm?.id)
           .filter(Boolean),
         ])] as string[];
@@ -227,27 +230,15 @@ export const GatewayEnrollmentPage: React.FC = () => {
   };
 
   const activate = async () => {
-    const request = requests.find(
-      (item) => (item.id || item.requestId) === deploymentRequestId,
-    ) || requests[0];
-    if (!enrollment || !request?.farmId) return;
+    if (!enrollment) return;
     setError("");
     try {
       const result = await deviceService.activateGatewayEnrollment(
         enrollment.id,
-        { farmId: request.farmId, ...(deploymentRequestId ? { deploymentRequestId } : {}), frequencyBand },
+        { frequencyBand },
       );
       setActivated(result);
-      const gateways = await deviceService.getGateways(request.farmId);
-      const gateway = (Array.isArray(gateways) ? gateways : []).find(
-        (item: any) =>
-          String(item.macAddress || "")
-            .replace(/[:-]/g, "")
-            .toUpperCase() ===
-          String(form.macAddress).replace(/[:-]/g, "").toUpperCase(),
-      );
-      const resolvedGatewayId =
-        result.gatewayId || gateway?.id || gateway?.gatewayId || "";
+      const resolvedGatewayId = result.gatewayId || "";
       setGatewayId(resolvedGatewayId);
       if (resolvedGatewayId)
         setOtaJob(
@@ -267,12 +258,10 @@ export const GatewayEnrollmentPage: React.FC = () => {
     try {
       if (!otaReleaseId) throw new Error("Vui lòng chọn phiên bản Runtime để OTA lần đầu.");
       const existing = await deviceService.getGatewayEnrollment(prepared.hardwareItemId);
-      const request = requests[0];
       if (!existing) throw new Error("Gateway chưa có enrollment hoặc chưa nhận handshake.");
       if (String(existing.status).toLowerCase() === "activated") throw new Error("Gateway này đã được kích hoạt.");
-      if (!request?.farmId) throw new Error("Chưa có yêu cầu triển khai đang hoạt động để gán Gateway.");
       if (!existing.handshakeVerifiedAtUtc) throw new Error("Gateway chưa nhận bootstrap handshake từ ESP.");
-      const result = await deviceService.activateGatewayEnrollment(existing.id, { farmId: request.farmId, frequencyBand });
+      const result = await deviceService.activateGatewayEnrollment(existing.id, { frequencyBand });
       setActivated(result);
       setActiveGateways((current) => current.filter((gateway: any) => gateway.hardwareItemId !== prepared.hardwareItemId));
       const resolvedGatewayId = result.gatewayId || "";
@@ -349,16 +338,13 @@ export const GatewayEnrollmentPage: React.FC = () => {
 
   return (
     <div className="min-h-full bg-slate-50/70">
-      <div className="mx-auto max-w-6xl space-y-6 p-4 md:p-8">
-      <div className="overflow-hidden rounded-3xl bg-gradient-to-br from-slate-950 via-indigo-950 to-sky-900 p-6 text-white shadow-xl md:p-8">
-        <h1 className="text-2xl font-black tracking-tight text-white md:text-3xl">
+      <div className="space-y-6">
+      <PageHeader>
+        <h1 className={pageTitleClassName}>
           <Radio className="inline mr-2 text-sky-300" />
-          Kích hoạt và quản lý Gateway
+          Kích hoạt Gateway
         </h1>
-        <p className="text-sm text-slate-300 mt-1">
-          Kích hoạt Gateway mới và quản lý các Gateway đang hoạt động.
-        </p>
-      </div>
+      </PageHeader>
       <div className="rounded-3xl border border-indigo-100 bg-white p-6 shadow-sm">
         <div className="flex items-center justify-between gap-3"><span className="text-sm font-semibold text-slate-700">Danh sách Gateway</span><select value={gatewayFilter} onChange={(event) => setGatewayFilter(event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"><option value="ALL">Tất cả trạng thái</option><option value="ACTIVE">Đang hoạt động</option><option value="READY">Chưa kích hoạt</option></select></div>
         {activeGateways.length === 0 ? <p className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">Chưa có Gateway trong danh sách.</p> : <div className="mt-3 overflow-x-auto rounded-xl border border-slate-200"><table className="w-full min-w-[760px] text-left text-xs"><thead className="bg-slate-50 text-slate-500"><tr><th className="p-3">Gateway</th><th className="p-3">Trang trại</th><th className="p-3">Vị trí</th><th className="p-3">Phiên bản đang chạy</th><th className="p-3">Trạng thái</th><th className="p-3 text-right">Thao tác</th></tr></thead><tbody className="divide-y divide-slate-100">{activeGateways.filter((gateway: any) => gatewayFilter === 'ALL' || (gatewayFilter === 'ACTIVE' && !gateway.isReady) || (gatewayFilter === 'READY' && gateway.isReady)).map((gateway: any) => { const id = gateway.gatewayId || gateway.id; const failed = ['Failed', 'RolledBack', 'TimedOut'].includes(String(gateway.otaJob?.status)); const hasUpdate = Boolean(latestRuntimeRelease && isNewerVersion(latestRuntimeRelease.version, gateway.firmwareVersion)); return <tr key={id} className="hover:bg-slate-50"><td className="p-3"><strong className="block text-slate-900">{gateway.gatewaySerial || gateway.serialNumber || 'Gateway'}</strong><span className="text-slate-400">{gateway.macAddress || gateway.hardwareItemId || id}</span></td><td className="p-3 text-slate-700">{(gateway.isReady || gateway.enrollmentOnly || !gateway.deploymentRequestId) ? '—' : (gateway.farmName || 'Chưa xác định')}</td><td className="p-3 text-slate-700">{(gateway.isReady || gateway.enrollmentOnly || !gateway.deploymentRequestId) ? 'Chưa gán' : (gateway.installationLocation || 'Chưa khai báo')}</td><td className="p-3 font-semibold text-slate-700">{gateway.isReady ? '—' : `Runtime v${gateway.firmwareVersion || 'Chưa xác định'}`}</td><td className="p-3"><span className={`font-semibold ${gateway.isReady ? 'text-amber-700' : 'text-emerald-700'}`}>{gateway.isReady ? 'Sẵn sàng kích hoạt' : 'Đã kích hoạt'}</span></td><td className="p-3 text-right">{gateway.enrollmentOnly ? <span>—</span> : gateway.isReady ? <Button size="sm" className="bg-emerald-600 text-white" onClick={() => { setForm((previous) => ({ ...previous, hardwareItemId: gateway.hardwareItemId || '' })); setSelectedHardwareId?.(''); }}>Kích hoạt</Button> : failed ? <Button size="sm" className="bg-amber-600 text-white" onClick={() => { setGatewayId(id); setActivated(gateway); setOtaJob(gateway.otaJob); setShowOta(true); }}><RefreshCw size={14} /> Thử lại</Button> : <Button size="sm" className={hasUpdate ? "bg-indigo-600 text-white" : "border border-indigo-200 bg-white text-indigo-700"} onClick={() => { setGatewayId(id); setActivated(gateway); setOtaJob(gateway.otaJob); setShowOta(true); }}><Rocket size={14} /> {hasUpdate ? "Chuyển OTA" : "OTA bản khác"}</Button>}</td></tr>; })}</tbody></table></div>}
@@ -498,7 +484,7 @@ export const GatewayEnrollmentPage: React.FC = () => {
         )}
         {enrollment && !activated && (
           <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-3">
-            <span className="text-sm text-slate-500">Gateway đã sẵn sàng kích hoạt với cấu hình mặc định.</span>
+            <span className="text-sm text-slate-500">Khi đã có yêu cầu lắp đặt, kích hoạt OTA độc lập; sau đó vào GIS để chọn yêu cầu cần lắp.</span>
             <Button className="shrink-0 bg-amber-600 text-white" disabled={!selectedItem || requests.length === 0} onClick={() => void activate()}>Kích hoạt Gateway</Button>
           </div>
         )}

@@ -104,7 +104,7 @@ export const SafetyInterlockRulesCard: React.FC<SafetyInterlockRulesCardProps> =
             <AlertTriangle size={14} className="text-purple-600" /> Ưu tiên Lệnh Thủ công
           </h4>
           <p className="text-[11px] text-slate-600 leading-relaxed">
-            Lệnh điều khiển bằng tay từ Farm Owner (Priority = 1) có quyền ghi đè toàn bộ lịch tưới và tự động hóa.
+            Tắt dừng thiết bị đã chọn và tạm giữ tự động 15 phút. Để tiếp quản lượt đang chạy, chọn Dừng lượt hiện tại và tưới thủ công. Mọi lệnh bật đều phải qua kiểm tra an toàn.
           </p>
         </div>
       </div>

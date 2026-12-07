@@ -86,6 +86,17 @@ public sealed class IoTHardwareController(IIoTDeploymentService service, MqttBro
     // API catalog #54
     [HttpGet("api/v1/farms/{farmId:guid}/gateways"), Authorize(Roles = "FarmOwner,PlatformTechnician,PlatformAdmin")]
     public async Task<ActionResult<IReadOnlyList<GatewayView>>> Gateways(Guid farmId, CancellationToken ct) => Ok(await service.ListGatewaysAsync(User.GetUserId(), User.GetOptionalTenantId(), farmId, ct));
+    [HttpPut("api/v1/platform/deployment-requests/{requestId:guid}/gateway"), Authorize(Roles = "PlatformTechnician")]
+    public async Task<ActionResult<GatewayView>> AssignGateway(Guid requestId, AssignGatewayToDeploymentRequestRequest body, CancellationToken ct)
+    {
+        var gateway = await service.AssignGatewayToDeploymentRequestAsync(User.GetUserId(), requestId, new(body.GatewayId), ct);
+        if (gateway.ConfiguredAtUtc.HasValue)
+        {
+            var config = await service.GetFirmwareConfigAsync(User.GetUserId(), body.GatewayId, ct);
+            await mqttBroker.PublishGatewayConfigurationAsync(config, ct);
+        }
+        return Ok(gateway);
+    }
     // API catalog #55
     [HttpPost("api/v1/gateways"), Authorize(Roles = "PlatformTechnician")]
     [Obsolete("Use gateway enrollment and activation instead.")]
@@ -131,8 +142,11 @@ public sealed class IoTHardwareController(IIoTDeploymentService service, MqttBro
     public async Task<ActionResult<GatewayView>> ConfigureGateway(Guid gatewayId, GatewayConfigurationRequest body, CancellationToken ct)
     {
         var result = await service.ConfigureGatewayAsync(User.GetUserId(), gatewayId, new(body.NodeIds, body.TelemetryIntervalSec, body.SamplesPerInterval, body.InstallationLocation, body.PollingIntervalSeconds, body.HeartbeatIntervalSeconds, body.ResponseTimeoutMs, body.RetryCount), ct);
-        var config = await service.GetFirmwareConfigAsync(User.GetUserId(), gatewayId, ct);
-        await mqttBroker.PublishGatewayConfigurationAsync(config, ct);
+        if (result.DeploymentRequestId.HasValue)
+        {
+            var config = await service.GetFirmwareConfigAsync(User.GetUserId(), gatewayId, ct);
+            await mqttBroker.PublishGatewayConfigurationAsync(config, ct);
+        }
         return Ok(result);
     }
     [HttpPost("api/v1/gateways/{gatewayId:guid}/ack-configuration"), Authorize(Roles = "PlatformTechnician")]
@@ -251,4 +265,5 @@ public sealed class GatewayEnrollmentRequest { public Guid TechnicianUserId { ge
 public sealed class GatewayEnrollmentHandshakeRequest { [Required] public string MacAddress { get; init; } = ""; [Required] public string ChipId { get; init; } = ""; [Required] public string BootstrapToken { get; init; } = ""; internal GatewayEnrollmentHandshakeCommand ToCommand() => new(MacAddress, ChipId, BootstrapToken); }
 public sealed class AutoGatewayEnrollmentRequest { [Required] public string MacAddress { get; init; } = ""; [Required] public string ChipId { get; init; } = ""; public string? GatewaySerial { get; init; } [Required] public string BootstrapFirmwareVersion { get; init; } = ""; internal AutoGatewayEnrollmentCommand ToCommand() => new(MacAddress, ChipId, GatewaySerial, BootstrapFirmwareVersion); }
 public sealed class GatewayOtaResultRequest { [Required] public string MacAddress { get; init; } = ""; [Required] public string Version { get; init; } = ""; [Required] public string Result { get; init; } = ""; public string? CommandId { get; init; } public string? ErrorCode { get; init; } public string? ErrorMessage { get; init; } }
-public sealed class ActivateGatewayEnrollmentRequest { [Required] public Guid FarmId { get; init; } public Guid? DeploymentRequestId { get; init; } [Required] public string FrequencyBand { get; init; } = ""; internal ActivateGatewayEnrollmentCommand ToCommand() => new(FarmId, DeploymentRequestId, FrequencyBand); }
+public sealed class ActivateGatewayEnrollmentRequest { [Required] public string FrequencyBand { get; init; } = ""; internal ActivateGatewayEnrollmentCommand ToCommand() => new(FrequencyBand); }
+public sealed class AssignGatewayToDeploymentRequestRequest { [Required] public Guid GatewayId { get; init; } }

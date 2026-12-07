@@ -26,6 +26,7 @@ public interface IIoTDeploymentService
     Task<DeploymentRequestView> CompleteAsync(Guid technicianId, Guid requestId, string? notes, CancellationToken ct);
     Task<ServiceHandoffView> FailAsync(Guid technicianId, Guid requestId, FailDeploymentCommand command, CancellationToken ct);
     Task<IReadOnlyList<GatewayView>> ListGatewaysAsync(Guid userId, Guid? tenantId, Guid farmId, CancellationToken ct);
+    Task<GatewayView> AssignGatewayToDeploymentRequestAsync(Guid technicianId, Guid requestId, AssignGatewayToDeploymentRequestCommand command, CancellationToken ct);
     Task<GatewayView> ProvisionGatewayAsync(Guid technicianId, ProvisionGatewayCommand command, CancellationToken ct);
     Task<GatewayEnrollmentView> VerifyGatewayEnrollmentHandshakeAsync(Guid enrollmentId, GatewayEnrollmentHandshakeCommand command, CancellationToken ct);
     Task<GatewayEnrollmentView> AutoEnrollGatewayAsync(AutoGatewayEnrollmentCommand command, CancellationToken ct);

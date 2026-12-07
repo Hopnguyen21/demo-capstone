@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect } from 'react';
 import { Field, Farm, Zone } from '../../types';
 import { fieldService, farmService, zoneService, extractApiError } from '../../services';
@@ -104,14 +105,11 @@ export const FieldsPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <PageHeader>
         <div>
-          <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-            <MapPin className="text-[#119653]" size={22} /> Phân khu Đất canh tác
+          <h1 className={pageTitleClassName}>
+            <MapPin className="text-[#119653]" size={22} /> Đất canh tác
           </h1>
-          <p className="text-xs text-slate-600 mt-1">
-            Các phân khu lô đất lớn được quy hoạch lồng bên trong <strong>Trang trại Mẹ</strong> và chứa các <strong>Zone </strong>.
-          </p>
         </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" onClick={() => navigate('/owner/farms/create')}>
@@ -120,7 +118,7 @@ export const FieldsPage: React.FC = () => {
             <Plus size={16} className="mr-1.5" /> Tạo Field Mới (GIS Map)
           </Button>
         </div>
-      </div>
+      </PageHeader>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {fields.map(field => {

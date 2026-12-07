@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect } from 'react';
 import { 
   Sliders, Power, ShieldAlert, CheckCircle2, RefreshCw, 
@@ -28,11 +29,14 @@ export const ControlPage: React.FC = () => {
       const [actData, cfgData, logData] = await Promise.all([
         Promise.all(zoneIds.map((zoneId: string) => controlService.getActuators(zoneId))).then((items) => items.flat()),
         controlService.getEnvironmentalConfigs(),
-        controlService.getControlLogs()
+        Promise.all(zoneIds.map((zoneId: string) => controlService.getControlLogs(zoneId))).then(items => items.flat())
       ]);
       setActuators(actData);
       setConfigs(cfgData);
-      setLogs(logData);
+      setLogs(logData.map(log => ({ ...log,
+        zoneName: zones.find((zone: any) => zone.zoneId === log.zoneId)?.name,
+        actuatorName: actData.find((actuator: Actuator) => actuator.actuatorId === log.actuatorId)?.name,
+      })));
     } catch (err) {
       console.error('Failed to load control data:', err);
     } finally {
@@ -44,20 +48,37 @@ export const ControlPage: React.FC = () => {
     loadData();
   }, []);
 
-  const handleToggleActuator = async (actuatorId: string, targetState: 'ON' | 'OFF', durationMinutes?: number) => {
+  useEffect(() => {
+    const zoneIds = Array.from(new Set(actuators.flatMap(actuator => actuator.zoneId ? [actuator.zoneId] : [])));
+    if (!zoneIds.length) return;
+    let cancelled = false;
+    const timer = window.setInterval(async () => {
+      try {
+        const results = await Promise.all(zoneIds.map(zoneId => controlService.getActuators(zoneId)));
+        if (!cancelled) setActuators(results.flat());
+      } catch {
+        // Keep the last known state until the next refresh.
+      }
+    }, 2000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [actuators.map(actuator => actuator.zoneId).join(',')]);
+
+  const handleToggleActuator = async (actuatorId: string, targetState: 'ON' | 'OFF', durationMinutes?: number, overrideActiveSchedules = false) => {
     try {
       const actuator = actuators.find((item) => item.actuatorId === actuatorId);
       if (!actuator?.zoneId) throw new Error('Actuator is not assigned to a Zone');
-      const updated = await controlService.toggleActuator(actuator.zoneId, actuatorId, targetState, durationMinutes);
+      const updated = await controlService.toggleActuator(actuator.zoneId, actuatorId, targetState, durationMinutes, overrideActiveSchedules);
+      if (updated?.status === 'Failed') throw new Error(updated.errorMessage || 'Không thể phát lệnh.');
+
       setNotification({
         type: 'success',
-        message: `Đã phát lệnh ${targetState === 'ON' ? 'BẬT' : 'TẮT'} rơ-le thiết bị [${updated?.name}] qua LoRa Gateway!`
+        message: updated?.status === 'Pending' ? 'Đang chờ thiết bị xác nhận dừng lượt cũ.' : 'Đã gửi lệnh. Đang chờ thiết bị xác nhận.'
       });
       loadData();
-    } catch (err) {
+    } catch (err: any) {
       setNotification({
         type: 'error',
-        message: 'Lỗi phát lệnh điều khiển. Vui lòng kiểm tra kết nối Gateway!'
+        message: err?.response?.data?.detail || err?.message || 'Lỗi phát lệnh điều khiển.'
       });
     }
   };
@@ -66,41 +87,21 @@ export const ControlPage: React.FC = () => {
     const res = await controlService.emergencyStopAll();
     setNotification({
       type: 'error',
-      message: `ĐÃ DỪNG KHẨN CẤP HỆ THỐNG: Ngắt toàn bộ ${res.stoppedCount} rơ-le đang chạy!`
+      message: res.message
     });
     loadData();
   };
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-10">
-      {/* Top Banner & Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-gradient-to-r from-[#119653] via-emerald-600 to-emerald-500 p-6 rounded-3xl text-white shadow-xl border border-emerald-400/40">
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-2">
-            <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-800/30 text-emerald-100 border border-emerald-300/40 font-mono tracking-wide backdrop-blur-xs">
-              HỆ THỐNG ĐIỀU KHIỂN VI KHÍ HẬU THÔNG MINH
-            </span>
-            <span className="flex items-center gap-1.5 text-xs text-emerald-100 font-mono">
-              <span className="w-2 h-2 rounded-full bg-emerald-200 animate-pulse" />
-              LoRa GW-ESP32 ONLINE (915 MHz)
-            </span>
-          </div>
-          <h1 className="text-2xl font-bold tracking-tight text-white flex items-center gap-2">
-            <Sliders className="text-white" size={26} />
-            Điều khiển Vi khí hậu & Chấp hành Thực địa
-          </h1>
-          <p className="text-xs text-emerald-100 max-w-2xl leading-relaxed">
-            Hệ thống tự động và điều khiển thủ công cho Bơm tưới, Van solenoid, Quạt đối lưu và Đèn quang hợp theo tiêu chuẩn canh tác thông minh VietGAP / GlobalGAP.
-          </p>
-        </div>
-
+      <PageHeader>
+        <h1 className={pageTitleClassName}><Sliders size={24} /> Điều khiển thiết bị</h1>
         {/* Action Controls */}
         <div className="flex items-center gap-3">
           <Button
             variant="outline"
             size="sm"
             onClick={loadData}
-            className="bg-white/10 text-white border-white/30 hover:bg-white/20"
           >
             <RefreshCw size={14} className={`mr-1.5 ${isLoading ? 'animate-spin' : ''}`} />
             Làm mới
@@ -113,10 +114,21 @@ export const ControlPage: React.FC = () => {
             className="font-bold shadow-lg animate-pulse"
           >
             <AlertOctagon size={16} className="mr-1.5" />
-            HỦY LỆNH KHẨN CẤP
+            DỪNG KHẨN CẤP TOÀN BỘ
           </Button>
+              {actuators.some(actuator => actuator.emergencyLocked) && (
+                <button type="button" className="rounded-lg border px-3 py-2 text-xs font-semibold" onClick={async () => {
+                  try {
+                    const result = await controlService.resumeOperations();
+                    setNotification({ type: 'success', message: result.message });
+                    await loadData();
+                  } catch {
+                    setNotification({ type: 'error', message: 'Chưa thể cho phép vận hành lại.' });
+                  }
+                }}>Cho phép vận hành lại</button>
+              )}
         </div>
-      </div>
+      </PageHeader>
 
       {/* Notification Banner */}
       {notification && (

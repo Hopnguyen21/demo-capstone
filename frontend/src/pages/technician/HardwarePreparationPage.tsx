@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useEffect, useState } from "react";
 import { CheckCircle2, RefreshCw, Wrench, Search, SlidersHorizontal } from "lucide-react";
 import { Button, Modal } from "../../components/ui/BaseUI";
@@ -157,23 +158,22 @@ export const HardwarePreparationPage: React.FC = () => {
       .catch(() => setGatewayEnrollment(null));
   }, [selected?.hardwareItemId, selectedIsGateway]);
   return (
-    <div className="max-w-6xl mx-auto space-y-5 p-4 md:p-6">
-      <div className="rounded-2xl bg-gradient-to-r from-emerald-950 to-slate-900 p-6 text-white shadow-lg flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+    <div className="space-y-6">
+      <PageHeader>
         <div>
-          <div className="text-xs font-bold uppercase tracking-widest text-emerald-300">Technician workspace</div>
-          <h1 className="mt-1 text-2xl font-bold">
+          <h1 className={pageTitleClassName}>
             <Wrench className="inline mr-2 text-emerald-300" />
             Chuẩn bị phần cứng
           </h1>
-          <p className="text-sm text-slate-300 mt-1 max-w-2xl">
+          <p className="text-sm text-slate-600 mt-1 max-w-2xl">
             Nạp firmware và xác minh định danh trước khi gán Gateway–Node trong
             GIS; kiểm tra LoRa sẽ do Runtime tự thực hiện sau khi được gán.
           </p>
         </div>
-        <Button variant="outline" onClick={() => void load()} disabled={busy} className="border-slate-500 text-white hover:bg-white/10">
+        <Button variant="outline" onClick={() => void load()} disabled={busy}>
           <RefreshCw size={14} /> Làm mới
         </Button>
-      </div>
+      </PageHeader>
       {error && (
         <div className="p-3 bg-rose-50 text-rose-700 rounded">{error}</div>
       )}

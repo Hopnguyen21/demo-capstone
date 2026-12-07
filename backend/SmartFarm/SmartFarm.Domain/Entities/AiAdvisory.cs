@@ -5,6 +5,8 @@ namespace SmartFarm.Domain.Entities;
 
 public sealed class AiConsultationRequest : AuditableEntity
 {
+    public Guid? ConversationId { get; set; }
+    public AiConversation? Conversation { get; set; }
     public Guid TenantId { get; set; }
     public Guid FarmId { get; set; }
     public Guid ZoneId { get; set; }

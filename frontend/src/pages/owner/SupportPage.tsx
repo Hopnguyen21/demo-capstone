@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import {
@@ -404,6 +405,31 @@ export const SupportPage: React.FC = () => {
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
+      <PageHeader>
+        <h1 className={pageTitleClassName}>Hỗ trợ kỹ thuật</h1>
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => loadRequests()}
+            disabled={isLoading}
+            className="px-3.5 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-semibold flex items-center gap-2 backdrop-blur-xs transition-all cursor-pointer shadow-xs disabled:opacity-50"
+            title="Làm mới danh sách từ máy chủ"
+          >
+            <RefreshCw size={14} className={isLoading ? 'animate-spin' : ''} />
+            <span>Làm mới</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsModalOpen(true)}
+            className="px-4 py-2.5 rounded-xl bg-[#119653] hover:bg-[#0e8046] text-white font-bold text-xs flex items-center gap-2 shadow-md transition-all cursor-pointer hover:shadow-lg hover:scale-[1.02]"
+          >
+            <Plus size={16} />
+            <span>Tạo Yêu Cầu Mới</span>
+          </button>
+        </div>
+      </PageHeader>
+
       {/* ─── 1. HERO BANNER (SYSTEM GREEN THEME) ─── */}
       <div className="relative bg-gradient-to-r from-[#119653] via-[#0f874a] to-[#0b6f3c] rounded-3xl p-6 sm:p-8 text-white shadow-xl border border-emerald-400/30 overflow-hidden">
         {/* Glow ambient background orbs */}
@@ -411,43 +437,6 @@ export const SupportPage: React.FC = () => {
         <div className="absolute -bottom-24 -left-24 w-80 h-80 bg-emerald-300/10 rounded-full blur-3xl pointer-events-none" />
 
         <div className="relative z-10 space-y-5">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="space-y-2">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/15 text-emerald-100 text-xs font-semibold border border-white/20 backdrop-blur-xs">
-                <Sparkles size={13} className="text-emerald-200" />
-                <span className="uppercase tracking-wider">Hỗ Trợ Kỹ Thuật & Dịch Vụ IoT</span>
-              </div>
-              <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-                Yêu Cầu Kỹ Thuật, Hợp Đồng & Nghiệm Thu
-              </h1>
-              <p className="text-xs sm:text-sm text-emerald-100/90 max-w-3xl leading-relaxed">
-                Theo dõi tiến độ xử lý sự cố thiết bị, duyệt báo giá phần cứng, ký hợp đồng điện tử tạm ứng cọc {depositPct}%, và nghiệm thu bàn giao thực địa trực tiếp.
-              </p>
-            </div>
-
-            <div className="flex items-center gap-2.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => loadRequests()}
-                disabled={isLoading}
-                className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 text-xs font-semibold flex items-center gap-2 backdrop-blur-xs transition-all cursor-pointer shadow-xs disabled:opacity-50"
-                title="Làm mới danh sách từ máy chủ"
-              >
-                <RefreshCw size={14} className={isLoading ? 'animate-spin' : ''} />
-                <span>Làm mới</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setIsModalOpen(true)}
-                className="px-4 py-2.5 rounded-xl bg-white hover:bg-emerald-50 text-[#119653] font-bold text-xs flex items-center gap-2 shadow-md transition-all cursor-pointer hover:shadow-lg hover:scale-[1.02]"
-              >
-                <Plus size={16} className="text-[#119653]" />
-                <span>Tạo Yêu Cầu Mới</span>
-              </button>
-            </div>
-          </div>
-
           {/* Quick Stat KPI Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
             <div className="bg-white/10 backdrop-blur-md rounded-2xl p-3.5 border border-white/15 flex items-center gap-3">

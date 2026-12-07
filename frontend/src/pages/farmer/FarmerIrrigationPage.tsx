@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React from 'react';
 import { Sliders, ShieldCheck, Power, Droplets, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { CF3ControlSection } from '../../components/control/CF3ControlSection';
@@ -6,19 +7,13 @@ export const FarmerIrrigationPage: React.FC = () => {
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
       {/* Header Banner */}
-      <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <PageHeader>
         <div>
           <div className="flex items-center gap-2">
-            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#119653] text-white font-mono">
-              TRUNG TÂM TƯỚI TIÊU THỰC ĐỊA
-            </span>
-            <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-              <Sliders className="text-[#119653]" size={22} /> Kích hoạt Bơm Tưới Thực địa & Điều khiển Rơ-le
+            <h1 className={pageTitleClassName}>
+              <Sliders className="text-[#119653]" size={22} /> Điều khiển tưới
             </h1>
           </div>
-          <p className="text-xs text-slate-600 mt-1">
-            Nông dân được cấp quyền bật/tắt tưới thủ công theo phân khu phụ trách và theo dõi lịch tưới tự động với cơ chế tự ngắt bảo vệ an toàn phần cứng.
-          </p>
         </div>
 
         <div className="flex items-center gap-2 text-xs font-mono">
@@ -26,7 +21,7 @@ export const FarmerIrrigationPage: React.FC = () => {
             <ShieldCheck size={14} className="text-[#119653]" /> Bảo vệ tự ngắt: Tối đa 15 phút/lượt
           </span>
         </div>
-      </div>
+      </PageHeader>
 
       {/* Safety Guidelines Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">

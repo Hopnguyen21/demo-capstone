@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '@/app/providers/AuthContext';
 import { farmInvitationService } from '../../services';
@@ -56,13 +57,13 @@ export const FarmerInvitationsPage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6 max-w-2xl mx-auto">
-      <div>
-        <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-          <Mail className="text-[#119653]" size={22} /> Lời mời tham gia Farm
+    <div className="space-y-6">
+      <PageHeader>
+        <h1 className={pageTitleClassName}>
+          <Mail className="text-[#119653]" size={22} /> Lời mời vào trang trại
         </h1>
         <p className="text-xs text-slate-500 mt-1">Lời mời gửi tới email tài khoản của bạn. Chỉ khi bạn chấp nhận mới trở thành nhân công của trang trại.</p>
-      </div>
+      </PageHeader>
 
       {message && (
         <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-semibold text-emerald-900 flex items-center gap-2">

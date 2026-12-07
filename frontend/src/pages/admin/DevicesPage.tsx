@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect, useMemo } from 'react';
 import { StatusBadge, Button, Input, Modal } from '../../components/ui/BaseUI';
 import { adminService, userService } from '../../services';
@@ -229,7 +230,7 @@ export const DevicesPage: React.FC = () => {
   const rejectAllocationRequest = async (requestId: string) => { const reason = window.prompt('Lý do từ chối đơn cấp phát:'); if (!reason?.trim()) return; try { await adminService.rejectHardwareAllocationRequest(requestId, reason.trim()); setSuccessNotice('Đã từ chối đơn cấp phát.'); loadAllocationRequests(); } catch (err: any) { alert(`Không thể từ chối đơn: ${err?.response?.data?.detail || err?.message || 'Lỗi không xác định'}`); } };
 
   useEffect(() => {
-    userService.getUsers().then((users: any[]) => setTechnicians((users || []).filter(u => String(u.role || u.userRole || '').toUpperCase().includes('TECHNICIAN')))).catch(() => setTechnicians([]));
+    userService.getUsers().then((users: any[]) => setTechnicians((users || []).filter(u => String(u.status).toLowerCase() === 'active' && String(u.role || u.userRole || '').toUpperCase().includes('TECHNICIAN')))).catch(() => setTechnicians([]));
   }, []);
 
   // Form State for Adding New Hardware Item
@@ -545,10 +546,10 @@ export const DevicesPage: React.FC = () => {
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-10">
       {/* Top Banner Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-6 bg-gradient-to-r from-[#119653] via-emerald-600 to-emerald-500 text-white rounded-2xl shadow-md border border-emerald-400/40">
+      <PageHeader>
         <div>
-          <h1 className="text-xl md:text-2xl font-bold text-white flex items-center gap-2">
-            Quản lý kho thiết bị IoT
+          <h1 className={pageTitleClassName}>
+            Kho thiết bị IoT
           </h1>
         </div>
 
@@ -563,7 +564,7 @@ export const DevicesPage: React.FC = () => {
             Cấp phát
           </Button>
         </div>
-      </div>
+      </PageHeader>
 
       {successNotice && (
         <div className="p-3.5 bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center gap-2 animate-in fade-in">

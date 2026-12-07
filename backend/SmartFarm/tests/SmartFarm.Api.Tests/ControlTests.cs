@@ -110,11 +110,82 @@ public sealed class ControlTests
     [Fact]
     public async Task Schedule_and_auto_rule_create_audited_commands_with_correct_source()
     {
-        using var factory = new TestApplicationFactory(); var f = await PrepareAsync(factory); using var client = factory.CreateClient(); await Login(client, "owner-a@example.com");
-        var scheduleResponse = await client.PostAsJsonAsync($"/api/v1/zones/{f.ZoneId}/schedules", new { name = "Due schedule", actuatorId = f.PumpAId, cronExpression = "0 6 * * *", durationSeconds = 60, enableRainDelay = true, rainThresholdPercent = 70 }); var schedule = await Read<ScheduleView>(scheduleResponse);
-        using (var scope = factory.Services.CreateScope()) { var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>(); (await db.ControlSchedules.SingleAsync(x => x.Id == schedule.ScheduleId)).NextRunAtUtc = DateTime.UtcNow.AddMinutes(-1); await db.SaveChangesAsync(); var control = scope.ServiceProvider.GetRequiredService<IControlService>(); Assert.Equal(1, await control.ProcessDueSchedulesAsync(DateTime.UtcNow, CancellationToken.None)); var command = await db.ActuatorCommands.SingleAsync(x => x.ScheduleId == schedule.ScheduleId); Assert.Equal(CommandTriggerSource.Schedule, command.TriggerSource); command.Status = ActuatorCommandStatus.Failed; command.TerminalAtUtc = DateTime.UtcNow; await db.SaveChangesAsync(); }
-        var ruleResponse = await client.PostAsJsonAsync($"/api/v1/zones/{f.ZoneId}/rules", new { name = "Dry soil rule", parameterCode = "SoilMoisture", @operator = "LessThan", threshold = 45, conditionDurationMinutes = 1, actuatorId = f.PumpAId, action = "TurnOn", durationSeconds = 60, priority = 1, cooldownMinutes = 60, enableRainDelay = true, rainThresholdPercent = 70 }); ruleResponse.EnsureSuccessStatusCode(); var rule = await Read<AutoRuleView>(ruleResponse);
-        using (var scope = factory.Services.CreateScope()) { var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>(); (await db.AutoControlRules.SingleAsync(x => x.Id == rule.RuleId)).ConditionTrueSinceUtc = DateTime.UtcNow.AddMinutes(-2); (await db.TelemetryReadings.SingleAsync(x => x.DeviceId == f.DeviceId && x.ParameterCode == EnvironmentalParameterCode.SoilMoisture)).Value = 20; await db.SaveChangesAsync(); var control = scope.ServiceProvider.GetRequiredService<IControlService>(); Assert.Equal(1, await control.EvaluateRulesAsync(f.ZoneId, CancellationToken.None)); Assert.Equal(CommandTriggerSource.AutoRule, (await db.ActuatorCommands.SingleAsync(x => x.AutoRuleId == rule.RuleId)).TriggerSource); }
+        using var factory = new TestApplicationFactory();
+        var f = await PrepareAsync(factory);
+        using var client = factory.CreateClient();
+        await Login(client, "owner-a@example.com");
+        var schedule = await Read<ScheduleView>(await client.PostAsJsonAsync($"/api/v1/zones/{f.ZoneId}/schedules",
+            new { name = "Due schedule", actuatorId = f.PumpAId, cronExpression = "0 6 * * *", durationSeconds = 60 }));
+        var rule = await Read<AutoRuleView>(await client.PostAsJsonAsync($"/api/v1/zones/{f.ZoneId}/rules",
+            new { name = "Dry soil rule", parameterCode = "SoilMoisture", @operator = "LessThan", threshold = 45,
+                conditionDurationMinutes = 1, actuatorId = f.PumpAId, action = "TurnOn", durationSeconds = 60, priority = 1 }));
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+        var now = DateTime.UtcNow;
+        (await db.ControlSchedules.SingleAsync(x => x.Id == schedule.ScheduleId)).NextRunAtUtc = now.AddSeconds(-1);
+        (await db.AutoControlRules.SingleAsync(x => x.Id == rule.RuleId)).ConditionTrueSinceUtc = now.AddMinutes(-2);
+        (await db.TelemetryReadings.SingleAsync(x => x.DeviceId == f.DeviceId && x.ParameterCode == EnvironmentalParameterCode.SoilMoisture)).Value = 20;
+        await db.SaveChangesAsync();
+
+        var control = scope.ServiceProvider.GetRequiredService<IControlService>();
+        Assert.Equal(0, await control.EvaluateRulesAsync(f.ZoneId, default));
+        Assert.Equal(1, await control.ProcessDueSchedulesAsync(now, default));
+        Assert.Equal(0, await control.EvaluateRulesAsync(f.ZoneId, default));
+        var command = await db.ActuatorCommands.SingleAsync(x => x.ScheduleId == schedule.ScheduleId);
+        Assert.Equal(CommandTriggerSource.Schedule, command.TriggerSource);
+
+        command.Status = ActuatorCommandStatus.Failed;
+        command.TerminalAtUtc = now;
+        await db.SaveChangesAsync();
+        Assert.Equal(1, await control.EvaluateRulesAsync(f.ZoneId, default));
+        Assert.Equal(CommandTriggerSource.AutoRule,
+            (await db.ActuatorCommands.SingleAsync(x => x.AutoRuleId == rule.RuleId)).TriggerSource);
+    }
+
+    [Fact]
+    public async Task Emergency_stop_publishes_to_each_relay_and_blocks_turn_on_until_resume()
+    {
+        using var factory = new TestApplicationFactory();
+        var f = await PrepareAsync(factory);
+        using var client = factory.CreateClient();
+        await Login(client, "owner-a@example.com");
+
+        (await client.PostAsJsonAsync("/api/v1/control/emergency-stop", new { zoneId = f.ZoneId })).EnsureSuccessStatusCode();
+        Assert.Equal(2, factory.ControlTransport.EmergencyStops.Count);
+        var commandUrl = $"/api/v1/zones/{f.ZoneId}/actuators/{f.PumpAId}/command";
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(commandUrl, Manual("locked"))).StatusCode);
+
+        (await client.PostAsJsonAsync("/api/v1/control/resume", new { zoneId = f.ZoneId })).EnsureSuccessStatusCode();
+        (await client.PostAsJsonAsync(commandUrl, Manual("unlocked"))).EnsureSuccessStatusCode();
+    }
+
+    [Fact]
+    public async Task Manual_off_on_short_duration_relay_holds_scheduled_automation()
+    {
+        using var factory = new TestApplicationFactory();
+        var f = await PrepareAsync(factory);
+        using var client = factory.CreateClient();
+        await Login(client, "owner-a@example.com");
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+        var relay = await db.DeviceActuators.SingleAsync(x => x.Id == f.PumpAId);
+        relay.MaxDurationMinutes = 10;
+        await db.SaveChangesAsync();
+
+        var stop = await Read<ActuatorCommandView>(await client.PostAsJsonAsync(
+            $"/api/v1/zones/{f.ZoneId}/actuators/{f.PumpAId}/command",
+            new { action = "TurnOff", durationSeconds = 900, idempotencyKey = "manual-stop" }));
+        Assert.Equal(ActuatorCommandStatus.Sent, stop.Status);
+        await FeedbackAsync(factory, f, stop.CommandId, ActuatorCommandStatus.Cancelled, "OFF");
+        await db.Entry(relay).ReloadAsync();
+        Assert.InRange(relay.AutomationHoldUntilUtc!.Value, DateTime.UtcNow.AddMinutes(14), DateTime.UtcNow.AddMinutes(16));
+
+        var schedule = await Read<ScheduleView>(await client.PostAsJsonAsync($"/api/v1/zones/{f.ZoneId}/schedules",
+            new { name = "Held schedule", actuatorId = f.PumpAId, cronExpression = "0 6 * * *", durationSeconds = 60 }));
+        (await db.ControlSchedules.SingleAsync(x => x.Id == schedule.ScheduleId)).NextRunAtUtc = DateTime.UtcNow.AddSeconds(-1);
+        await db.SaveChangesAsync();
+        Assert.Equal(0, await scope.ServiceProvider.GetRequiredService<IControlService>().ProcessDueSchedulesAsync(DateTime.UtcNow, default));
     }
 
     private static object Manual(string key, bool overrideActive = false) => new { action = "TurnOn", durationSeconds = 600, overrideActiveSchedules = overrideActive, idempotencyKey = key, notes = "integration test" };

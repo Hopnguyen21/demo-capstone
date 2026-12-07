@@ -108,8 +108,8 @@ public sealed class DeploymentDecisionHistory : AuditableEntity
 
 public sealed class Gateway : AuditableEntity
 {
-    public Guid FarmId { get; set; }
-    public Farm Farm { get; set; } = null!;
+    public Guid? FarmId { get; set; }
+    public Farm? Farm { get; set; }
     public Guid? DeploymentRequestId { get; set; }
     public DeploymentRequest? DeploymentRequest { get; set; }
     public string MacAddress { get; set; } = string.Empty;
@@ -284,6 +284,8 @@ public sealed class DeviceActuator : AuditableEntity
     public decimal? RatedPowerWatt { get; set; }
     public decimal? FlowRateLitersPerMinute { get; set; }
     public int MaxDurationMinutes { get; set; }
+    public bool EmergencyLocked { get; set; }
+    public DateTime? AutomationHoldUntilUtc { get; set; }
 }
 
 /// <summary>Consumable/support material declared on a node, such as LoRa, wire, resistor or connectors.</summary>

@@ -1,9 +1,10 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Sprout, CheckCircle2, ArrowRight, ArrowLeft, MapPin, Layers, Cpu, Building2,
   GitBranch, Check, Plus, Trash2, ArrowDown, ChevronRight, CornerDownRight,
-  UserCheck, Wrench, ShieldCheck, Calendar, Info, Send, Compass, Loader2,
+  Wrench, ShieldCheck, Calendar, Info, Send, Compass, Loader2,
   Radio, Zap, ChevronDown, TrendingUp, AlertTriangle, Wifi, Package, ClipboardCheck, RefreshCw,
   Copy, Edit3, Sliders, Settings2
 } from 'lucide-react';
@@ -323,23 +324,10 @@ export const CreateFarmWizard: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6 max-w-5xl mx-auto">
-      {/* Visual Workflow Layer Indicator (Flowchart Header aligned with Diagram CF1) */}
-      <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 text-xs font-semibold mb-1 border border-emerald-200">
-              <UserCheck size={14} className="text-[#119653]" /> Vai trò: Chủ Trang trại (Farm Owner / Tenant)
-            </div>
-            <h1 className="text-2xl font-bold text-slate-900">
-              Quy trình Khởi tạo Phân cấp Nông trang
-            </h1>
-          </div>
-
-        </div>
-
-
-      </div>
+    <div className="space-y-6">
+      <PageHeader>
+        <h1 className={pageTitleClassName}>Tạo trang trại</h1>
+      </PageHeader>
 
       {/* Stepper Tabs */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-2">

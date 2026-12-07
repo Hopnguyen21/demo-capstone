@@ -121,6 +121,12 @@ export const ControlHistoryLogsTable: React.FC<ControlHistoryLogsTableProps> = (
                 <td className="py-3 px-4">
                   {log.executionStatus === 'SUCCESS' ? (
                     <StatusBadge status="COMPLETED" label="THÀNH CÔNG" />
+                  ) : log.executionStatus === 'SKIPPED' ? (
+                    <StatusBadge status="WARNING" label="BỎ QUA LƯỢT TƯỚI" />
+                  ) : log.executionStatus === 'PENDING' ? (
+                    <StatusBadge status="WARNING" label="CHỜ XÁC NHẬN" />
+                  ) : log.executionStatus === 'CANCELLED' ? (
+                    <StatusBadge status="WARNING" label="ĐÃ HỦY" />
                   ) : log.executionStatus === 'INTERLOCK_BLOCKED' ? (
                     <StatusBadge status="WARNING" label="INTERLOCK CHẶN" />
                   ) : log.executionStatus === 'EMERGENCY_STOP' ? (
@@ -128,6 +134,7 @@ export const ControlHistoryLogsTable: React.FC<ControlHistoryLogsTableProps> = (
                   ) : (
                     <StatusBadge status="ERROR" label="THẤT BẠI" />
                   )}
+                  {log.errorMessage && <p className="mt-1 text-xs text-slate-600">{log.errorMessage}</p>}
                 </td>
               </tr>
             ))}

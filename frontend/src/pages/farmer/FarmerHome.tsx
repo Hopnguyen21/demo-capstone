@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '@/app/providers/AuthContext';
@@ -6,7 +7,6 @@ import { Alert, Zone } from '../../types';
 import { Button, Modal } from '../../components/ui/BaseUI';
 import { dueLabel, DUE_TONE_CLASS as TONE } from '../../utils/dueLabel';
 import { zoneCropLabel, zoneStageLabel } from '../../utils/zoneCrop';
-import { mockWeather } from '../../mocks/mockData';
 import {
   Sprout, CheckSquare, ShieldAlert, Power, ClipboardList, Gauge,
   AlertTriangle, CheckCircle2, Clock, MapPin, Calendar, Droplets,
@@ -54,7 +54,7 @@ export const FarmerHome: React.FC = () => {
   const [isActuatorBusy, setIsActuatorBusy] = useState(false);
   const [irrigationSuccessMessage, setIrrigationSuccessMessage] = useState<string | null>(null);
 
-  const farmId = (user as any)?.farmId || selectedFarmId || '30000000-0000-0000-0000-000000000001';
+  const farmId = user?.farmId || selectedFarmId;
   const currentFarm = authFarms.find(f => f.farmId === farmId);
 
   const loadData = useCallback(async () => {
@@ -70,7 +70,7 @@ export const FarmerHome: React.FC = () => {
       if (Array.isArray(alertsRes)) setAlerts(alertsRes);
       if (Array.isArray(tasksRes)) setTasks(tasksRes);
       if (Array.isArray(zonesRes)) setZones(zonesRes);
-      if (weatherRes) setWeatherData(weatherRes);
+      setWeatherData(weatherRes);
     } finally {
       setIsRefreshing(false);
     }
@@ -153,12 +153,13 @@ export const FarmerHome: React.FC = () => {
     return zones.filter(z => (z.name || z.zoneName || '').toLowerCase().includes(q) || (z.currentCrop || '').toLowerCase().includes(q));
   }, [zones, zoneSearch]);
 
-  const weather = weatherData || mockWeather;
+  const weather = weatherData ?? {};
+  const windSpeed = weather.windSpeed ?? weather.windSpeedKmH;
 
   // Thao tác nhanh với công việc
   const handleQuickTaskAction = async (task: any, action: 'Accept' | 'Start') => {
     try {
-      await supportService.updateTask(farmId, task.taskId || task.id, { action });
+      await supportService.updateTask(task.farmId || farmId, task.taskId || task.id, { action });
       setTaskFeedback({ type: 'success', message: action === 'Accept' ? 'Đã nhận việc thành công!' : 'Đã bắt đầu công việc!' });
       await loadData();
     } catch (err: any) {
@@ -207,7 +208,7 @@ export const FarmerHome: React.FC = () => {
     setIsSubmittingTask(true);
     setTaskFeedback(null);
     try {
-      await supportService.updateTask(farmId, completingTask.taskId || completingTask.id, {
+      await supportService.updateTask(completingTask.farmId || farmId, completingTask.taskId || completingTask.id, {
         action: 'Complete',
         result: resultNotes.trim() || 'Hoàn thành công việc theo quy trình thực địa.',
         imageUrls: taskPhotos.length > 0 ? taskPhotos : undefined
@@ -245,6 +246,10 @@ export const FarmerHome: React.FC = () => {
 
   return (
     <div className="space-y-6 w-full max-w-7xl mx-auto pb-12">
+      <PageHeader>
+        <h1 className={pageTitleClassName}>Tổng quan công việc</h1>
+      </PageHeader>
+
       {/* ─── 1. HERO BANNER: PHONG CÁCH XANH NÔNG NGHIỆP HIỆN ĐẠI ─── */}
       <div className="relative bg-gradient-to-r from-[#119653] via-[#0f874a] to-[#0a5e33] rounded-3xl p-6 sm:p-8 text-white shadow-xl border border-emerald-400/30 overflow-hidden">
         {/* Ambient background glows */}
@@ -277,9 +282,9 @@ export const FarmerHome: React.FC = () => {
           {/* Main Title & Weather Summary */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-center">
             <div className="lg:col-span-2 space-y-2">
-              <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
+              <h2 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
                 Xin chào, {user?.fullName || 'Nông dân'}!
-              </h1>
+              </h2>
               <p className="text-emerald-100 text-xs sm:text-sm max-w-xl leading-relaxed">
                 Hôm nay bạn đang phụ trách <strong>{zones.length} khu vực đất trồng</strong>. Có <strong>{todoTasks.length} công việc cần thực hiện</strong> ({overdueTasks.length > 0 ? `${overdueTasks.length} việc quá hạn` : 'tất cả đúng tiến độ'}).
               </p>
@@ -292,20 +297,20 @@ export const FarmerHome: React.FC = () => {
                   <Sun size={14} className="text-amber-300" /> Thời tiết thực địa
                 </span>
                 <span className="text-[10px] font-mono px-2 py-0.5 bg-white/20 rounded-full text-white">
-                  {weather.condition || weather.weatherDescription || 'Mát mẻ'}
+                  {weather.weatherDescription || 'Chưa có dữ liệu'}
                 </span>
               </div>
 
               <div className="flex items-baseline justify-between">
                 <div className="text-3xl font-black tracking-tight">
-                  {weather.temperature != null ? `${weather.temperature}°C` : '24.5°C'}
+                  {weather.temperature != null ? `${weather.temperature}°C` : '—'}
                 </div>
                 <div className="text-right text-xs space-y-0.5">
                   <div className="flex items-center gap-1 text-emerald-100 justify-end">
-                    <Droplets size={12} className="text-sky-300" /> Độ ẩm: <strong>{weather.humidity}%</strong>
+                    <Droplets size={12} className="text-sky-300" /> Độ ẩm: <strong>{weather.humidity == null ? "—" : `${weather.humidity}%`}</strong>
                   </div>
                   <div className="flex items-center gap-1 text-emerald-100 justify-end">
-                    <Wind size={12} className="text-emerald-200" /> Gió: <strong>{weather.windSpeed || weather.windSpeedKmH || 5} km/h</strong>
+                    <Wind size={12} className="text-emerald-200" /> Gió: <strong>{windSpeed == null ? "—" : `${windSpeed} km/h`}</strong>
                   </div>
                 </div>
               </div>

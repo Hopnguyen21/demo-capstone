@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import { zoneCropLabel, zoneStageLabel } from '../../utils/zoneCrop';
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '@/app/providers/AuthContext';
@@ -109,17 +110,13 @@ export const FarmerZonesPage: React.FC = () => {
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-10">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
+      <PageHeader>
         <div>
           <div className="flex items-center gap-2">
-            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#119653] text-white font-mono">
-              FARMER ZONE CONTROL HUB
-            </span>
-            <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-              <Sprout className="text-[#119653]" size={22} /> Điều khiển & Cảnh báo Nhà màng được Phân công ({zones.length})
+            <h1 className={pageTitleClassName}>
+              <Sprout className="text-[#119653]" size={22} /> Khu vực được phân công ({zones.length})
             </h1>
           </div>
-          <p className="text-xs text-slate-600 mt-1">Danh sách khu vực đất trồng thuộc phạm vi phụ trách kỹ thuật & tích hợp Trung tâm Cảnh báo Nông nghiệp.</p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
@@ -138,7 +135,7 @@ export const FarmerZonesPage: React.FC = () => {
             <ShieldAlert size={14} className="mr-1.5" /> Xem Cảnh báo Zone
           </Button>
         </div>
-      </div>
+      </PageHeader>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {zones

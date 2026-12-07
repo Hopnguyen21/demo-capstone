@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import { Link } from 'react-router-dom';
 import React, { useState, useEffect } from 'react';
 import { cropService, zoneService, knowledgeService } from '../../services';
@@ -283,6 +284,20 @@ export const CropsPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {/* Page Title */}
+      <PageHeader>
+        <div>
+          <h1 className={pageTitleClassName}>
+            <Sprout className="text-[#119653]" size={24} /> Thư viện cây trồng
+          </h1>
+        </div>
+        <div className="flex items-center gap-2.5">
+          <Button onClick={openCreateModal}>
+            <Plus size={16} className="mr-1.5" /> Thêm Cây trồng Thủ công
+          </Button>
+        </div>
+      </PageHeader>
+
       {/* Toast Notification */}
       {notification && (
         <div className={`p-4 rounded-xl border flex items-center justify-between text-xs font-medium ${
@@ -295,23 +310,6 @@ export const CropsPage: React.FC = () => {
           <button onClick={() => setNotification(null)} className="text-slate-400 hover:text-slate-600">✕</button>
         </div>
       )}
-
-      {/* Page Title */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-            <Sprout className="text-[#119653]" size={24} /> Thư viện Cây trồng Chuẩn (System Crop Library)
-          </h1>
-          <p className="text-xs text-slate-600 mt-1">
-            Danh mục các loài cây mẫu VietGAP tích hợp Lịch tưới dạng Cuốn Lịch (Sáng - Trưa - Chiều) và tự động đồng bộ sang Zone của Owner.
-          </p>
-        </div>
-        <div className="flex items-center gap-2.5">
-          <Button onClick={openCreateModal}>
-            <Plus size={16} className="mr-1.5" /> Thêm Cây trồng Thủ công
-          </Button>
-        </div>
-      </div>
 
       {/* VietGAP System Standards Overview Widget */}
       <div className="p-5 bg-gradient-to-r from-emerald-900 via-emerald-800 to-teal-900 text-white rounded-2xl shadow-sm space-y-4">

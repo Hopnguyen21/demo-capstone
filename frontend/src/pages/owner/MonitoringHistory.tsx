@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useEffect, useMemo, useState } from 'react';
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { Activity, ArrowLeft, Calendar, RefreshCw } from 'lucide-react';
@@ -104,10 +105,10 @@ export const MonitoringHistory: React.FC = () => {
   useEffect(() => { void load(); }, [zoneId, parameter, deviceId, rangeHours, interval]);
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div><h1 className="text-xl font-bold text-slate-900 flex items-center gap-2"><Activity className="text-[#119653]" size={22} /> Biểu đồ Lịch sử Vi khí hậu</h1><p className="text-xs text-slate-600 mt-1">Dữ liệu lấy từ telemetry thực tế của Gateway/Node.</p></div>
+      <PageHeader>
+        <div><h1 className={pageTitleClassName}><Activity className="text-[#119653]" size={22} /> Lịch sử vi khí hậu</h1></div>
         <div className="flex gap-2"><Button variant="outline" onClick={() => navigate(-1)}><ArrowLeft size={15} className="mr-1.5" /> Quay lại</Button><Button variant="outline" onClick={() => void load()} disabled={loading}><RefreshCw size={15} className={`mr-1.5 ${loading ? 'animate-spin' : ''}`} /> Làm mới</Button></div>
-      </div>
+      </PageHeader>
       <div className="p-5 bg-white border border-slate-200 rounded-xl shadow-xs space-y-4">
         <div className="flex flex-col md:flex-row md:items-center gap-3">
           <select value={zoneId} onChange={e => setZoneId(e.target.value)} className="border border-slate-300 rounded-lg px-3 py-2 text-xs"><option value="">-- Chọn Zone --</option>{historyZones.map((zone: any) => <option key={zone.zoneId || zone.id} value={zone.zoneId || zone.id}>{zone.name}</option>)}</select>

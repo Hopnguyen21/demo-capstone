@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   Receipt, Plus, Search, Filter, DollarSign, CheckCircle2, Clock,
@@ -215,16 +216,11 @@ export const BillsPage: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <PageHeader>
         <div>
-          <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-            <Receipt className="text-[#119653]" size={24} /> {isManager ? 'Quản lý Hóa đơn & Thu phí (Bill Management)' : 'Lịch sử Giao dịch & Hóa đơn Thu phí (Transaction History)'}
+          <h1 className={pageTitleClassName}>
+            <Receipt className="text-[#119653]" size={24} /> {isManager ? 'Hóa đơn và thu phí' : 'Hóa đơn và giao dịch'}
           </h1>
-          <p className="text-xs text-slate-600 mt-1">
-            {isManager
-              ? 'Module hóa đơn độc lập liên kết Hợp đồng Zone: theo dõi các đợt thanh toán, công nợ và lịch sử thu tiền.'
-              : 'Xem lịch sử các đợt phát hành hóa đơn, số tiền đã thanh toán và biên nhận giao dịch theo hợp đồng canh tác.'}
-          </p>
         </div>
 
         {isManager && (
@@ -238,7 +234,7 @@ export const BillsPage: React.FC = () => {
             <Plus size={16} /> Tạo Hóa Đơn từ Hợp Đồng
           </Button>
         )}
-      </div>
+      </PageHeader>
 
       {/* Filter & Search Bar */}
       <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-3">

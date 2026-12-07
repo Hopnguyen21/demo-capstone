@@ -4,12 +4,14 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SmartFarm.Application.Common.Exceptions;
+using SmartFarm.Application.Common.Interfaces;
 using SmartFarm.Application.Features.Finance;
 using SmartFarm.Application.Features.Platform;
 using SmartFarm.Domain.Entities;
 using SmartFarm.Domain.Enums;
 using SmartFarm.Infrastructure.Ai;
 using SmartFarm.Infrastructure.CropGrowth;
+using SmartFarm.Infrastructure.Control;
 using SmartFarm.Infrastructure.Inventory;
 using SmartFarm.Infrastructure.Ai.Knowledge;
 using SmartFarm.Infrastructure.Identity;
@@ -1348,7 +1350,7 @@ public sealed class WeatherService(SmartFarmDbContext db, HttpClient httpClient,
         var farm = await db.Farms.AsNoTracking().SingleOrDefaultAsync(x => x.Id == farmId && (weatherCaller.Role == UserRole.PlatformAdmin || weatherCaller.Role == UserRole.PlatformTechnician || x.TenantId == weatherCaller.TenantId), ct)
             ?? throw new ResourceNotFoundException("Farm not found.");
         if (farm.Latitude is null || farm.Longitude is null)
-            return new FarmWeatherView(24.5m, 68m, 10m, 5m, "Thời tiết mát mẻ (Mặc định)", [], DateTime.UtcNow);
+            return UnavailableWeather();
 
         var key = (farm.Latitude.Value, farm.Longitude.Value);
         if (_cache.TryGetValue(key, out var cached) && (DateTime.UtcNow - cached.Cached).TotalMinutes < 30)
@@ -1359,12 +1361,12 @@ public sealed class WeatherService(SmartFarmDbContext db, HttpClient httpClient,
             var url = FormattableString.Invariant($"{_opts.BaseUrl}?latitude={farm.Latitude}&longitude={farm.Longitude}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code&forecast_days=7&timezone=Asia%2FHo_Chi_Minh");
             using var response = await httpClient.GetAsync(url, ct);
             if (!response.IsSuccessStatusCode)
-                return new FarmWeatherView(24.5m, 68m, 10m, 5m, $"Thời tiết mát mẻ", [], DateTime.UtcNow);
+                return UnavailableWeather();
             using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
             var cur = json.RootElement.GetProperty("current");
-            var temp = cur.TryGetProperty("temperature_2m", out var t) ? (decimal?)t.GetDecimal() : 24.5m;
-            var humidity = cur.TryGetProperty("relative_humidity_2m", out var h) ? (decimal?)h.GetDecimal() : 68m;
-            var wind = cur.TryGetProperty("wind_speed_10m", out var w) ? (decimal?)w.GetDecimal() : 5m;
+            var temp = ReadWeatherNumber(cur, "temperature_2m");
+            var humidity = ReadWeatherNumber(cur, "relative_humidity_2m");
+            var wind = ReadWeatherNumber(cur, "wind_speed_10m");
             var code = cur.TryGetProperty("weather_code", out var wc) ? wc.GetInt32() : -1;
 
             var daily = new List<DailyForecastView>();
@@ -1378,13 +1380,21 @@ public sealed class WeatherService(SmartFarmDbContext db, HttpClient httpClient,
                 for (int i = 0; i < dates.Count; i++)
                     daily.Add(new(dates[i], maxTemps.ElementAtOrDefault(i), minTemps.ElementAtOrDefault(i), probs.ElementAtOrDefault(i), DescribeCode(codes.ElementAtOrDefault(i))));
             }
-            var rainProb = daily.FirstOrDefault()?.PrecipitationProbability ?? 10m;
+            var rainProb = daily.FirstOrDefault()?.PrecipitationProbability;
             var result = new FarmWeatherView(temp, humidity, rainProb, wind, DescribeCode(code), daily, DateTime.UtcNow);
             _cache[key] = (result, DateTime.UtcNow);
             return result;
         }
-        catch { return new FarmWeatherView(24.5m, 68m, 10m, 5m, "Thời tiết mát mẻ", [], DateTime.UtcNow); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch { return UnavailableWeather(); }
     }
+
+    private static FarmWeatherView UnavailableWeather() =>
+        new(null, null, null, null, null, [], DateTime.UtcNow);
+
+    private static decimal? ReadWeatherNumber(JsonElement source, string name) =>
+        source.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out var number)
+            ? number : null;
 
     private static string DescribeCode(int code) => code switch
     {
@@ -1775,14 +1785,23 @@ internal static class CropIrrigationPlanReader
 }
 
 // ─── Control Automation & Safety Service ─────────────────────────────────────
-public sealed class ControlAutomationService(SmartFarmDbContext db) : IControlAutomationService
+public sealed class ControlAutomationService(SmartFarmDbContext db, IControlService control) : IControlAutomationService
 {
     public async Task<EmergencyStopResult> EmergencyStopAllAsync(Guid userId, Guid tenantId, Guid? zoneId, CancellationToken ct)
     {
+        return await SetEmergencyLockAsync(userId, tenantId, zoneId, true, ct);
+    }
+
+    public Task<EmergencyStopResult> ResumeAsync(Guid userId, Guid tenantId, Guid? zoneId, CancellationToken ct) =>
+        SetEmergencyLockAsync(userId, tenantId, zoneId, false, ct);
+
+    private async Task<EmergencyStopResult> SetEmergencyLockAsync(Guid userId, Guid tenantId, Guid? zoneId, bool locked, CancellationToken ct)
+    {
+        using var operation = await ControlExecutionGate.EnterAsync(ct);
         var caller = await db.AppUsers.AsNoTracking().FirstOrDefaultAsync(x => x.Id == userId, ct);
         var effectiveTenantId = caller?.Role == UserRole.PlatformAdmin ? (caller.TenantId ?? tenantId) : tenantId;
 
-        var actuatorsQuery = db.DeviceActuators.Include(a => a.Device).ThenInclude(d => d.Farm).AsQueryable();
+        var actuatorsQuery = db.DeviceActuators.Include(a => a.Device).ThenInclude(d => d.Farm).Where(a => a.Device.ZoneId != null);
         // Luôn giới hạn trong Tenant của người gọi (kể cả khi chỉ định Zone), và Farmer chỉ dừng được Zone mình được quyền điều khiển.
         if (caller is null) throw new AuthorizationException();
         if (caller.Role != UserRole.PlatformAdmin)
@@ -1797,19 +1816,27 @@ public sealed class ControlAutomationService(SmartFarmDbContext db) : IControlAu
         }
 
         var actuators = await actuatorsQuery.ToListAsync(ct);
-        var stoppedCount = 0;
+        foreach (var actuator in actuators) actuator.EmergencyLocked = locked;
+        if (!locked)
+        {
+            await db.SaveChangesAsync(ct);
+            return new EmergencyStopResult(true, 0, "Đã cho phép vận hành lại.");
+        }
+
+        var stopCommands = new List<ActuatorCommand>();
         var now = DateTime.UtcNow;
 
         foreach (var act in actuators)
         {
             var activeCommands = await db.ActuatorCommands
-                .Where(c => c.ActuatorId == act.Id && (c.Status == ActuatorCommandStatus.Pending || c.Status == ActuatorCommandStatus.Sent))
+                .Where(c => c.ActuatorId == act.Id && c.Action == ActuatorCommandAction.TurnOn && (c.Status == ActuatorCommandStatus.Pending || c.Status == ActuatorCommandStatus.Sent || (c.Status == ActuatorCommandStatus.Acknowledged && c.ExecutionEndsAtUtc > now)))
                 .ToListAsync(ct);
 
             foreach (var cmd in activeCommands)
             {
-                cmd.Status = ActuatorCommandStatus.Failed;
+                cmd.Status = ActuatorCommandStatus.Cancelled;
                 cmd.TerminalAtUtc = now;
+                cmd.Events.Add(new ActuatorCommandEvent { EventKind = CommandEventKind.CancellationRequested, Status = cmd.Status, OccurredAtUtc = now, Detail = "Dừng khẩn cấp." });
             }
 
             var stopCmd = new ActuatorCommand
@@ -1829,7 +1856,7 @@ public sealed class ControlAutomationService(SmartFarmDbContext db) : IControlAu
                 Notes = "Dừng khẩn cấp toàn bộ thiết bị truyền động từ Dashboard."
             };
             db.ActuatorCommands.Add(stopCmd);
-            stoppedCount++;
+            stopCommands.Add(stopCmd);
         }
 
         db.AuditLogs.Add(new AuditLog
@@ -1840,12 +1867,19 @@ public sealed class ControlAutomationService(SmartFarmDbContext db) : IControlAu
             Action = "EMERGENCY_STOP",
             EntityName = zoneId.HasValue ? "Zone" : "Tenant",
             EntityId = (zoneId ?? effectiveTenantId).ToString(),
-            Details = $"Đã ngắt khẩn cấp {stoppedCount} thiết bị rơ-le truyền động.",
+            Details = $"Đã khóa bật và yêu cầu dừng {stopCommands.Count} thiết bị.",
             CreatedAtUtc = now
         });
 
         await db.SaveChangesAsync(ct);
-        return new EmergencyStopResult(true, stoppedCount, $"Đã dừng khẩn cấp thành công {stoppedCount} rơ-le thiết bị.");
+        var sent = 0;
+        foreach (var command in stopCommands)
+        {
+            var result = await control.DispatchPendingCommandAsync(command.Id, CancellationToken.None);
+            if (result.Status == ActuatorCommandStatus.Sent) sent++;
+        }
+        return new EmergencyStopResult(sent == stopCommands.Count, 0,
+            $"Đã khóa bật. Đã gửi yêu cầu dừng {sent}/{stopCommands.Count} thiết bị. Đang chờ xác nhận.");
     }
 
     public async Task<IReadOnlyList<EnvironmentalTargetConfigView>> GetEnvironmentalConfigsAsync(Guid userId, Guid tenantId, Guid? zoneId, CancellationToken ct)

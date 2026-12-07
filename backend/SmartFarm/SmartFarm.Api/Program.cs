@@ -253,7 +253,7 @@ if (app.Environment.IsDevelopment())
     app.UseSwagger();
     app.UseSwaggerUI();
 }
-else
+else if (app.Configuration.GetValue("HttpsRedirection:Enabled", true))
 {
     app.UseHttpsRedirection();
 }
@@ -277,7 +277,7 @@ app.MapHealthChecks("/health", new HealthCheckOptions
             })
         }));
     }
-});
+}).AllowAnonymous();
 app.MapControllers();
 
 app.Run();

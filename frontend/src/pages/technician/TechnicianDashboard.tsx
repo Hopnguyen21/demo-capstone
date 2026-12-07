@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import { ServiceRequestStatus, serviceStatusLabels } from '../../components/ui/ServiceRequestStatus';
 import React, { useState, useEffect } from 'react';
 import { MetricCard, StatusBadge, Button } from '../../components/ui/BaseUI';
@@ -38,9 +39,9 @@ export const TechnicianDashboard: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* Top Technician Banner */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-gradient-to-r from-[#119653] via-emerald-600 to-emerald-500 text-white rounded-2xl shadow-md border border-emerald-400/40">
+      <PageHeader>
         <div>
-          <h1 className="text-xl font-bold text-white">Trung tâm Điều hành Kỹ thuật IoT</h1>
+          <h1 className={pageTitleClassName}>Tổng quan kỹ thuật</h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button onClick={() => navigate('/technician/provisioning')} className="w-full sm:w-auto bg-white hover:bg-emerald-50 text-[#119653] font-bold shadow-sm">
@@ -50,7 +51,7 @@ export const TechnicianDashboard: React.FC = () => {
             <Wrench size={16} className="mr-1.5" /> Yêu cầu Bảo trì ({maintenanceRequests.length})
           </Button>
         </div>
-      </div>
+      </PageHeader>
 
       {/* Newly Assigned Service Requests Alert Banner */}
       {assignedRequests.length > 0 && (

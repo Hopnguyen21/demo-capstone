@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { alertService } from '../../services';
 import { StatusBadge, Button, Modal } from '../../components/ui/BaseUI';
@@ -147,17 +148,16 @@ export const AlertsPage: React.FC = () => {
   return (
     <div className="space-y-6 pb-36">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <PageHeader>
         <div>
-          <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-            <ShieldAlert className="text-rose-600" size={22} /> Trung tâm Cảnh báo Nông nghiệp (Alert Management)
+          <h1 className={pageTitleClassName}>
+            <ShieldAlert className="text-rose-600" size={22} /> Cảnh báo
           </h1>
-          <p className="text-xs text-slate-600 mt-1">Danh sách các vi phạm dải vi khí hậu an toàn và thông báo sự cố phần cứng.</p>
         </div>
         <Button onClick={openNew} className="bg-[#119653] hover:bg-emerald-700 text-white font-bold shadow-xs">
           <Plus size={16} className="mr-1.5" /> Cấu hình Luật Cảnh báo
         </Button>
-      </div>
+      </PageHeader>
 
       {/* Live alerts */}
       {liveAlerts.filter(a => !a.acked).length > 0 && (

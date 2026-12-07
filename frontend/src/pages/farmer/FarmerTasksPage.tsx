@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '@/app/providers/AuthContext';
@@ -134,17 +135,13 @@ export const FarmerTasksPage: React.FC = () => {
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto pb-10">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
+      <PageHeader>
         <div>
           <div className="flex items-center gap-2">
-            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#119653] text-white font-mono">
-              FARM WORKER TASKS
-            </span>
-            <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-              <CheckSquare className="text-[#119653]" size={22} /> Công việc Thực địa của Tôi
+            <h1 className={pageTitleClassName}>
+              <CheckSquare className="text-[#119653]" size={22} /> Công việc của tôi
             </h1>
           </div>
-          <p className="text-xs text-slate-500 mt-1">Các công việc chủ trang trại giao cho bạn. Bạn chỉ thấy và cập nhật phần việc của chính mình.</p>
         </div>
 
         {tasks.length > 0 && (
@@ -154,7 +151,7 @@ export const FarmerTasksPage: React.FC = () => {
             </span>
           </div>
         )}
-      </div>
+      </PageHeader>
 
       {!farmId && <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">Bạn chưa thuộc trang trại nào. Hãy chấp nhận lời mời tham gia ở mục "Lời mời tham gia Farm".</div>}
       {loadError && <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800">Không tải được công việc: {loadError}</div>}

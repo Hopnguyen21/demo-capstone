@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import { NO_CROP_LABEL, zoneCropLabel, zoneStageLabel } from '../../utils/zoneCrop';
 import React, { useState, useEffect, useRef } from 'react';
 import { Farm, Field, Zone, ZoneContract, DeviceDepreciation, Crop, ServiceRequest } from '../../types';
@@ -1261,6 +1262,10 @@ export const FarmsPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      <PageHeader>
+        <h1 className={pageTitleClassName}><Building2 size={24} /> Trang trại</h1>
+      </PageHeader>
+
       {/* Dynamic Interactive Breadcrumb Navigation */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-white border border-slate-200 rounded-2xl shadow-xs">
         <div className="flex items-center gap-2 flex-wrap text-xs font-semibold text-slate-700">
@@ -1329,17 +1334,6 @@ export const FarmsPage: React.FC = () => {
       {/* VIEW LEVEL 1: ALL FARMS LIST */}
       {!selectedFarm && (
         <div className="space-y-6">
-          <div className="flex items-center justify-between">
-            <div>
-              <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-                <Building2 className="text-[#119653]" size={22} /> Danh sách Trang trại Sở hữu
-              </h1>
-              <p className="text-xs text-slate-600 mt-1">
-                Nhấn vào thẻ Trang trại bất kỳ để mở danh sách Phân khu Lô đất (Fields) lồng bên trong.
-              </p>
-            </div>
-          </div>
-
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {farms.map(farm => {
               const farmFields = fields.filter(fd => fd.farmId === farm.farmId);

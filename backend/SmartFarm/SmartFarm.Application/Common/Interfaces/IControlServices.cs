@@ -33,6 +33,7 @@ public interface IControlService
     Task<ActuatorCommandView> CreateManualCommandAsync(Guid userId, Guid tenantId, Guid zoneId, Guid actuatorId, ManualCommandRequest request, CancellationToken ct);
     Task<ActuatorCommandView> CreateAiApprovedCommandAsync(Guid ownerId, Guid tenantId, Guid zoneId, Guid recommendationId, Guid actuatorId, ActuatorCommandAction action, int durationSeconds, CancellationToken ct);
     Task<ActuatorCommandView> DispatchPendingCommandAsync(Guid commandId, CancellationToken ct);
+    Task DispatchPendingEmergencyStopsAsync(CancellationToken ct);
     Task<int> DispatchPendingAiCommandsAsync(CancellationToken ct);
     Task<ActuatorStatusView> GetStatusAsync(Guid userId, Guid tenantId, Guid zoneId, Guid actuatorId, CancellationToken ct);
     Task<ActuatorCommandView> CancelAsync(Guid userId, Guid tenantId, Guid zoneId, Guid commandId, string reason, CancellationToken ct);

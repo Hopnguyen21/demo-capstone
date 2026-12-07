@@ -1,3 +1,4 @@
+import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Sensor } from '../../types';
@@ -196,15 +197,15 @@ export const MonitoringRealtime: React.FC = () => {
   return (
     <div className="space-y-6 pb-12">
       {/* Header Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs">
+      <PageHeader>
         <div>
           <div className="flex items-center gap-2.5">
             <div className="p-2.5 bg-emerald-50 text-[#119653] rounded-xl border border-emerald-100">
               <Gauge size={22} />
             </div>
             <div>
-              <h1 className="text-xl font-bold text-slate-900 tracking-tight flex items-center gap-2 flex-wrap">
-                Giám Sát Vi Khí Hậu & Sức Khỏe IoT
+              <h1 className={pageTitleClassName + " flex-wrap"}>
+                Giám sát vi khí hậu
                 {/* Data Trust Tag Badge */}
                 {trustTag === 'LIVE' && (
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
@@ -231,9 +232,6 @@ export const MonitoringRealtime: React.FC = () => {
                   </span>
                 )}
               </h1>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Thu thập qua mạng LoRa 433MHz Gateway Master Polling • Đánh giá ngưỡng theo Giai đoạn sinh trưởng VietGAP.
-              </p>
             </div>
           </div>
         </div>
@@ -291,7 +289,7 @@ export const MonitoringRealtime: React.FC = () => {
             <span>Dừng Khẩn Cấp (E-Stop)</span>
           </Button>
         </div>
-      </div>
+      </PageHeader>
 
       {/* Main Environmental Monitoring Panel */}
       <div className="p-5 bg-white border border-slate-200/80 rounded-2xl shadow-xs space-y-4">
