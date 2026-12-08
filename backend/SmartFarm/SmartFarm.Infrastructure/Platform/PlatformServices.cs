@@ -1834,9 +1834,20 @@ public sealed class ControlAutomationService(SmartFarmDbContext db, IControlServ
 
             foreach (var cmd in activeCommands)
             {
-                cmd.Status = ActuatorCommandStatus.Cancelled;
-                cmd.TerminalAtUtc = now;
-                cmd.Events.Add(new ActuatorCommandEvent { EventKind = CommandEventKind.CancellationRequested, Status = cmd.Status, OccurredAtUtc = now, Detail = "Dừng khẩn cấp." });
+                if (cmd.Status == ActuatorCommandStatus.Pending)
+                {
+                    cmd.Status = ActuatorCommandStatus.Cancelled;
+                    cmd.TerminalAtUtc = now;
+                }
+
+                db.ActuatorCommandEvents.Add(new ActuatorCommandEvent
+                {
+                    CommandId = cmd.Id,
+                    EventKind = CommandEventKind.CancellationRequested,
+                    Status = cmd.Status,
+                    OccurredAtUtc = now,
+                    Detail = "Dừng khẩn cấp."
+                });
             }
 
             var stopCmd = new ActuatorCommand

@@ -94,12 +94,16 @@ export const ControlPage: React.FC = () => {
   };
 
   const handleEmergencyStop = async () => {
-    const res = await controlService.emergencyStopAll();
-    setNotification({
-      type: 'error',
-      message: res.message
-    });
-    loadData();
+    try {
+      const result = await controlService.emergencyStopAll();
+      setNotification({ type: result.success ? 'success' : 'error', message: result.message });
+      await loadData();
+    } catch (error: any) {
+      setNotification({
+        type: 'error',
+        message: error?.response?.data?.detail || 'Không gửi được yêu cầu Dừng khẩn cấp.',
+      });
+    }
   };
 
   return (

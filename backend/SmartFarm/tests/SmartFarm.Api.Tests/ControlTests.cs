@@ -151,15 +151,23 @@ public sealed class ControlTests
         using var client = factory.CreateClient();
         await Login(client, "owner-a@example.com");
 
+        var commandUrl = $"/api/v1/zones/{f.ZoneId}/actuators/{f.PumpAId}/command";
+        var running = await Read<ActuatorCommandView>(await client.PostAsJsonAsync(commandUrl, Manual("before-emergency")));
+        await FeedbackAsync(factory, f, running.CommandId, ActuatorCommandStatus.Acknowledged, "ON");
         (await client.PostAsJsonAsync("/api/v1/control/emergency-stop", new { zoneId = f.ZoneId })).EnsureSuccessStatusCode();
         Assert.Equal(2, factory.ControlTransport.EmergencyStops.Count);
-        var commandUrl = $"/api/v1/zones/{f.ZoneId}/actuators/{f.PumpAId}/command";
+        var statusUrl = $"/api/v1/zones/{f.ZoneId}/actuators/{f.PumpAId}/status";
+        Assert.Equal("PendingFeedback", (await Read<ActuatorStatusView>(await client.GetAsync(statusUrl))).CurrentState);
         Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(commandUrl, Manual("locked"))).StatusCode);
 
         (await client.PostAsJsonAsync("/api/v1/control/resume", new { zoneId = f.ZoneId })).EnsureSuccessStatusCode();
         Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(commandUrl, Manual("stop-still-pending"))).StatusCode);
         foreach (var stop in factory.ControlTransport.EmergencyStops)
             await FeedbackAsync(factory, f, stop.CommandId, ActuatorCommandStatus.Cancelled, "OFF");
+        Assert.Equal("Off", (await Read<ActuatorStatusView>(await client.GetAsync(statusUrl))).CurrentState);
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+        Assert.Equal(ActuatorCommandStatus.Cancelled, (await db.ActuatorCommands.SingleAsync(x => x.Id == running.CommandId)).Status);
         (await client.PostAsJsonAsync(commandUrl, Manual("unlocked"))).EnsureSuccessStatusCode();
     }
 
