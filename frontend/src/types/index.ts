@@ -370,6 +370,7 @@ export interface Actuator {
   automationHoldUntilUtc?: string;
   activeSource?: string;
   emergencyStopStatus?: string;
+  pendingAction?: "TurnOn" | "TurnOff";
   actuatorId: string;
   nodeId?: string;
   farmId?: string;

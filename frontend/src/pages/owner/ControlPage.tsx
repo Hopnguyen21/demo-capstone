@@ -1,5 +1,5 @@
 import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   Sliders, Power, ShieldAlert, CheckCircle2, RefreshCw, 
   Activity, Radio, FileText, Cpu, AlertOctagon, Sparkles 
@@ -44,6 +44,8 @@ export const ControlPage: React.FC = () => {
     }
   };
 
+  const commandRevision = useRef(0);
+
   useEffect(() => {
     loadData();
   }, []);
@@ -52,14 +54,20 @@ export const ControlPage: React.FC = () => {
     const zoneIds = Array.from(new Set(actuators.flatMap(actuator => actuator.zoneId ? [actuator.zoneId] : [])));
     if (!zoneIds.length) return;
     let cancelled = false;
+    let refreshing = false;
     const timer = window.setInterval(async () => {
+      if (refreshing) return;
+      refreshing = true;
+      const revision = commandRevision.current;
       try {
         const results = await Promise.all(zoneIds.map(zoneId => controlService.getActuators(zoneId)));
-        if (!cancelled) setActuators(results.flat());
+        if (!cancelled && revision === commandRevision.current) setActuators(results.flat());
       } catch {
         // Keep the last known state until the next refresh.
+      } finally {
+        refreshing = false;
       }
-    }, 2000);
+    }, 750);
     return () => { cancelled = true; window.clearInterval(timer); };
   }, [actuators.map(actuator => actuator.zoneId).join(',')]);
 
@@ -69,12 +77,14 @@ export const ControlPage: React.FC = () => {
       if (!actuator?.zoneId) throw new Error('Actuator is not assigned to a Zone');
       const updated = await controlService.toggleActuator(actuator.zoneId, actuatorId, targetState, durationMinutes, overrideActiveSchedules);
       if (updated?.status === 'Failed') throw new Error(updated.errorMessage || 'Không thể phát lệnh.');
-
+      commandRevision.current++;
+      setActuators(current => current.map(actuator => actuator.actuatorId === actuatorId
+        ? { ...actuator, pendingAction: targetState === 'ON' ? 'TurnOn' : 'TurnOff' }
+        : actuator));
       setNotification({
         type: 'success',
         message: updated?.status === 'Pending' ? 'Đang chờ thiết bị xác nhận dừng lượt cũ.' : 'Đã gửi lệnh. Đang chờ thiết bị xác nhận.'
       });
-      loadData();
     } catch (err: any) {
       setNotification({
         type: 'error',

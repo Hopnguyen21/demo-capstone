@@ -4,6 +4,7 @@ import {
   RotateCw, Droplets, Wind, Sun, Sliders, Clock, Zap, Cpu, Sparkles, Check
 } from 'lucide-react';
 import { Button, StatusBadge, Modal } from '../ui/BaseUI';
+import { controlService } from "../../services";
 import { Actuator } from '../../types';
 
 interface ActuatorControlGridProps {
@@ -17,6 +18,26 @@ export const ActuatorControlGrid: React.FC<ActuatorControlGridProps> = ({
   onToggleActuator,
   isProcessing = false,
 }) => {
+  const [resumingActuatorId, setResumingActuatorId] = useState<string | null>(null);
+  const [resumeFeedback, setResumeFeedback] = useState<{ actuatorId: string; text: string } | null>(null);
+
+  const resumeAutomation = async (actuator: Actuator) => {
+    if (!actuator.zoneId) return;
+    setResumingActuatorId(actuator.actuatorId);
+    setResumeFeedback(null);
+    try {
+      await controlService.resumeAutomation(actuator.zoneId, actuator.actuatorId);
+      setResumeFeedback({ actuatorId: actuator.actuatorId, text: 'Đã bỏ tạm giữ tự động.' });
+    } catch (error: any) {
+      setResumeFeedback({
+        actuatorId: actuator.actuatorId,
+        text: error?.response?.data?.detail || 'Chưa thể quay lại tự động.',
+      });
+    } finally {
+      setResumingActuatorId(null);
+    }
+  };
+
   const [selectedActuator, setSelectedActuator] = useState<Actuator | null>(null);
   const [targetState, setTargetState] = useState<'ON' | 'OFF'>('ON');
   const [durationMinutes, setDurationMinutes] = useState<number>(15);
@@ -201,6 +222,8 @@ export const ActuatorControlGrid: React.FC<ActuatorControlGridProps> = ({
           )}
           {effectiveActuators.map(act => {
             const isOn = act.status === 'ON';
+            const isStarting = act.pendingAction === 'TurnOn';
+            const isStopping = act.pendingAction === 'TurnOff';
             const isError = act.status === 'ERROR';
 
             return (
@@ -242,7 +265,9 @@ export const ActuatorControlGrid: React.FC<ActuatorControlGridProps> = ({
                   </div>
 
                   <div className="shrink-0">
-                    {isOn ? (
+                    {isStarting || isStopping ? (
+                      <span className="text-xs font-semibold text-amber-800">{isStarting ? 'Chờ xác nhận bật' : 'Chờ xác nhận tắt'}</span>
+                    ) : isOn ? (
                       <span className="px-2.5 py-1 text-[11px] font-bold rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 flex items-center gap-1 shadow-xs">
                         <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse" /> ON
                       </span>
@@ -268,13 +293,13 @@ export const ActuatorControlGrid: React.FC<ActuatorControlGridProps> = ({
 
                 {/* Control Action Button */}
                 <div className="pt-2">
-                  {isOn ? (
+                  {isOn || isStarting || isStopping ? (
                     <Button
                       variant="danger"
                       size="sm"
                       className="w-full font-bold shadow-xs py-2 text-xs flex items-center justify-center gap-1.5"
                       onClick={() => handleRequestClick(act, 'OFF')}
-                      disabled={isProcessing}
+                      disabled={isProcessing || isStopping}
                     >
                       <Power size={15} />
                       TẮT RƠ-LE NGAY (OFF)
@@ -291,7 +316,7 @@ export const ActuatorControlGrid: React.FC<ActuatorControlGridProps> = ({
                       KÍCH HOẠT BẬT
                     </Button>
                   )}
-                  {isOn && act.activeSource && act.activeSource !== 'Manual' && !act.emergencyLocked && (
+                  {isOn && !isStarting && !isStopping && act.activeSource && act.activeSource !== 'Manual' && !act.emergencyLocked && (
                     <Button variant="success" size="sm" className="mt-2 w-full"
                       onClick={() => handleRequestClick(act, 'ON')} disabled={isProcessing}>
                       Dừng lượt hiện tại và tưới thủ công
@@ -315,8 +340,17 @@ export const ActuatorControlGrid: React.FC<ActuatorControlGridProps> = ({
                     </p>
                   )}
                   {act.automationHoldUntilUtc && Date.parse(act.automationHoldUntilUtc) > Date.now() && (
-                    <p className="mt-2 text-amber-800">Tạm giữ tự động đến {new Date(act.automationHoldUntilUtc).toLocaleTimeString('vi-VN')}</p>
+                    <div className="mt-2 space-y-2">
+                      <p className="text-amber-800">Tạm giữ tự động đến {new Date(act.automationHoldUntilUtc).toLocaleTimeString('vi-VN')}</p>
+                      {!act.emergencyLocked && act.zoneId && (
+                        <Button variant="outline" size="sm" onClick={() => void resumeAutomation(act)}
+                          disabled={resumingActuatorId !== null || isStopping}>
+                          {resumingActuatorId === act.actuatorId ? 'Đang bỏ tạm giữ…' : 'Quay lại tự động'}
+                        </Button>
+                      )}
+                    </div>
                   )}
+                  {resumeFeedback?.actuatorId === act.actuatorId && <p role="status" className="mt-2 text-slate-700">{resumeFeedback.text}</p>}
                 </div>
               </div>
             );

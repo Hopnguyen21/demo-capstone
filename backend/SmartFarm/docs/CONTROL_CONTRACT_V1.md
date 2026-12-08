@@ -42,3 +42,8 @@ Rules are evaluated after accepted telemetry. Rule CRUD never reports `syncedToG
 FarmOwner can control every Zone in the JWT Tenant. Farmer must belong to that Farm, be assigned to the Zone and have `can_control = true` for command/cancel operations; read-only status and history require Zone assignment. Cross-Tenant resources are returned as not found.
 
 `GET .../actuators/{actuatorId}/status` derives state only from acknowledged device feedback and its cutoff. `GET .../actuators/history` returns command source (`Manual`, `Schedule`, `AutoRule`, `AI_APPROVED`), actor, state transitions and failure details. AI-created commands require an Owner approval and retain the recommendation ID.
+
+
+## Return to automation
+
+`POST /api/v1/zones/{zoneId}/actuators/{actuatorId}/resume-automation` clears the actuator's manual OFF hold and returns HTTP 204. The caller must have control access to the zone. An emergency lock or an outstanding manual OFF request returns HTTP 409. Clearing the hold preserves active manual commands, sends no actuator command, and leaves schedule and rule evaluation to their normal triggers.

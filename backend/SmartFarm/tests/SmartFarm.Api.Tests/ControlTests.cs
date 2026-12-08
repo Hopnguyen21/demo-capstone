@@ -157,6 +157,9 @@ public sealed class ControlTests
         Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(commandUrl, Manual("locked"))).StatusCode);
 
         (await client.PostAsJsonAsync("/api/v1/control/resume", new { zoneId = f.ZoneId })).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(commandUrl, Manual("stop-still-pending"))).StatusCode);
+        foreach (var stop in factory.ControlTransport.EmergencyStops)
+            await FeedbackAsync(factory, f, stop.CommandId, ActuatorCommandStatus.Cancelled, "OFF");
         (await client.PostAsJsonAsync(commandUrl, Manual("unlocked"))).EnsureSuccessStatusCode();
     }
 
@@ -177,6 +180,8 @@ public sealed class ControlTests
             $"/api/v1/zones/{f.ZoneId}/actuators/{f.PumpAId}/command",
             new { action = "TurnOff", durationSeconds = 900, idempotencyKey = "manual-stop" }));
         Assert.Equal(ActuatorCommandStatus.Sent, stop.Status);
+        var resumeUrl = $"/api/v1/zones/{f.ZoneId}/actuators/{f.PumpAId}/resume-automation";
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsync(resumeUrl, null)).StatusCode);
         await FeedbackAsync(factory, f, stop.CommandId, ActuatorCommandStatus.Cancelled, "OFF");
         await db.Entry(relay).ReloadAsync();
         Assert.InRange(relay.AutomationHoldUntilUtc!.Value, DateTime.UtcNow.AddMinutes(14), DateTime.UtcNow.AddMinutes(16));
@@ -185,7 +190,54 @@ public sealed class ControlTests
             new { name = "Held schedule", actuatorId = f.PumpAId, cronExpression = "0 6 * * *", durationSeconds = 60 }));
         (await db.ControlSchedules.SingleAsync(x => x.Id == schedule.ScheduleId)).NextRunAtUtc = DateTime.UtcNow.AddSeconds(-1);
         await db.SaveChangesAsync();
-        Assert.Equal(0, await scope.ServiceProvider.GetRequiredService<IControlService>().ProcessDueSchedulesAsync(DateTime.UtcNow, default));
+        var control = scope.ServiceProvider.GetRequiredService<IControlService>();
+        Assert.Equal(0, await control.ProcessDueSchedulesAsync(DateTime.UtcNow, default));
+
+        var otherZone = await SecondZoneInSameFarmAsync(factory, f.ZoneId);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.PostAsync(resumeUrl.Replace(f.ZoneId.ToString(), otherZone.ToString()), null)).StatusCode);
+        using var farmer = factory.CreateClient();
+        await Login(farmer, "farmer@example.com");
+        Assert.Equal(HttpStatusCode.Forbidden, (await farmer.PostAsync(resumeUrl, null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsync(resumeUrl, null)).StatusCode);
+        await db.Entry(relay).ReloadAsync();
+        Assert.Null(relay.AutomationHoldUntilUtc);
+        Assert.Empty(factory.ControlTransport.Published);
+
+        (await db.ControlSchedules.SingleAsync(x => x.Id == schedule.ScheduleId)).NextRunAtUtc = DateTime.UtcNow.AddSeconds(-1);
+        await db.SaveChangesAsync();
+        Assert.Equal(1, await control.ProcessDueSchedulesAsync(DateTime.UtcNow, default));
+    }
+
+    [Theory]
+    [InlineData(ActuatorCommandStatus.Acknowledged)]
+    [InlineData(ActuatorCommandStatus.Cancelled)]
+    public async Task Manual_on_off_on_uses_one_stop_and_releases_previous_run(ActuatorCommandStatus stopFeedback)
+    {
+        using var factory = new TestApplicationFactory();
+        var f = await PrepareAsync(factory);
+        using var client = factory.CreateClient();
+        await Login(client, "owner-a@example.com");
+        var url = $"/api/v1/zones/{f.ZoneId}/actuators/{f.PumpAId}/command";
+
+        var first = await Read<ActuatorCommandView>(await client.PostAsJsonAsync(url, Manual("first-on")));
+        await FeedbackAsync(factory, f, first.CommandId, ActuatorCommandStatus.Acknowledged, "ON");
+        var stop = await Read<ActuatorCommandView>(await client.PostAsJsonAsync(url,
+            new { action = "TurnOff", durationSeconds = 1, idempotencyKey = "off" }));
+        Assert.Single(factory.ControlTransport.EmergencyStops);
+        Assert.Equal(stop.CommandId, factory.ControlTransport.EmergencyStops[0].CommandId);
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(url, Manual("before-stop-confirmation"))).StatusCode);
+
+        var waiting = await Read<ZoneActuatorItemView[]>(await client.GetAsync($"/api/v1/zones/{f.ZoneId}/actuators"));
+        Assert.Equal("ON", waiting.Single(x => x.ActuatorId == f.PumpAId).Status);
+        Assert.Equal("TurnOff", waiting.Single(x => x.ActuatorId == f.PumpAId).PendingAction);
+
+        await FeedbackAsync(factory, f, stop.CommandId, stopFeedback, "OFF");
+        var second = await Read<ActuatorCommandView>(await client.PostAsJsonAsync(url, Manual("second-on")));
+        Assert.Equal(ActuatorCommandStatus.Sent, second.Status);
+        Assert.NotEqual(first.CommandId, second.CommandId);
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+        Assert.Equal(ActuatorCommandStatus.Cancelled, (await db.ActuatorCommands.SingleAsync(x => x.Id == first.CommandId)).Status);
     }
 
     private static object Manual(string key, bool overrideActive = false) => new { action = "TurnOn", durationSeconds = 600, overrideActiveSchedules = overrideActive, idempotencyKey = key, notes = "integration test" };

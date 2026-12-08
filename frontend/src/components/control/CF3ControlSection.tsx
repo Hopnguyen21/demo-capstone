@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   Sliders, Power, ShieldAlert, CheckCircle2, RefreshCw, 
   Activity, Radio, FileText, Cpu, AlertOctagon, Sparkles, Calendar, Clock, Sprout, Sunrise, Sun, Sunset,
@@ -43,6 +43,8 @@ export const CF3ControlSection: React.FC<CF3ControlSectionProps> = ({
   const { zones: authZones, role } = useAuth();
   const [activeSubTab, setActiveSubTab] = useState<'ALERTS' | 'ACTUATORS' | 'SCHEDULES' | 'ENV_PARAMS'>(defaultTab || 'ACTUATORS');
   const [showWeatherModal, setShowWeatherModal] = useState<boolean>(false);
+
+  const commandRevision = useRef(0);
 
   useEffect(() => {
     if (defaultTab) {
@@ -155,15 +157,21 @@ export const CF3ControlSection: React.FC<CF3ControlSectionProps> = ({
     const scopedZoneIds = getScopedZoneIds();
     if (!scopedZoneIds.length) return;
     let cancelled = false;
+    let refreshing = false;
     const syncActuatorStatuses = async () => {
+      if (refreshing) return;
+      refreshing = true;
+      const revision = commandRevision.current;
       try {
         const results = await Promise.all(scopedZoneIds.map(id => controlService.getActuators(id)));
-        if (!cancelled) setActuators(results.flat());
+        if (!cancelled && revision === commandRevision.current) setActuators(results.flat());
       } catch {
         // Keep the last known state until the next refresh.
+      } finally {
+        refreshing = false;
       }
     };
-    const timer = window.setInterval(() => { void syncActuatorStatuses(); }, 2000);
+    const timer = window.setInterval(() => { void syncActuatorStatuses(); }, 750);
     return () => { cancelled = true; window.clearInterval(timer); };
   }, [farmId, fieldId, zoneId, scopeLevel, authZones]);
 
@@ -173,26 +181,14 @@ export const CF3ControlSection: React.FC<CF3ControlSectionProps> = ({
       if (!targetZoneId) throw new Error('Chưa xác định được khu vực của thiết bị.');
       const updated = await controlService.toggleActuator(targetZoneId, actuatorId, targetState, durationMinutes, overrideActiveSchedules);
       if (updated?.status === 'Failed') throw new Error(updated.errorMessage || 'Không thể phát lệnh.');
-
-      // Reflect the accepted/acknowledged command immediately.  A background
-      // reload can otherwise briefly re-read the device projection (which is
-      // intentionally OFF by default) and overwrite the live command state.
-      const acknowledged = String(updated?.status || '').toUpperCase() === 'ACKNOWLEDGED'
-        || String(updated?.observedState || '').toUpperCase() === 'RUNNING';
+      commandRevision.current++;
       setActuators(current => current.map(actuator => actuator.actuatorId === actuatorId
-        ? {
-            ...actuator,
-            status: acknowledged ? targetState : actuator.status,
-            lastStateChangeAt: new Date().toISOString(),
-          }
+        ? { ...actuator, pendingAction: targetState === 'ON' ? 'TurnOn' : 'TurnOff' }
         : actuator));
       setNotification({
         type: 'success',
         message: updated?.status === 'Pending' ? 'Đang chờ thiết bị xác nhận dừng lượt cũ.' : 'Đã gửi lệnh. Đang chờ thiết bị xác nhận.'
       });
-      // Do not immediately reload the device projection here.  That projection
-      // can lag behind the acknowledged LoRa command and would overwrite the
-      // live ON state after a short delay while the ESP32 is still running it.
     } catch (err: any) {
       console.error('Actuator command failed:', err);
       setNotification({

@@ -1480,6 +1480,10 @@ export const controlService = {
     return res.data;
   },
 
+  resumeAutomation: async (zoneId: string, actuatorId: string) => {
+    await apiClient.post(`/api/v1/zones/${zoneId}/actuators/${actuatorId}/resume-automation`);
+  },
+
   resumeOperations: async (zoneId?: string) => {
     const res = await apiClient.post("/api/v1/control/resume", { zoneId });
     return res.data;
