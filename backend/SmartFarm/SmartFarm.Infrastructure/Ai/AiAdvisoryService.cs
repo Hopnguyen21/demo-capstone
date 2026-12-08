@@ -81,7 +81,9 @@ public sealed class AiAdvisoryService(
             throw new ResourceNotFoundException("AI conversation was not found.");
         var rows = await db.AiRecommendations.AsNoTracking().Include(x => x.ConsultationRequest)
             .Where(x => x.TenantId == tenantId && x.ZoneId == zoneId && x.ConsultationRequest.ConversationId == conversationId && x.ConsultationRequest.HiddenAtUtc == null)
-            .OrderBy(x => x.CreatedAtUtc).ToListAsync(ct);
+            .OrderBy(x => x.ConsultationRequest.CreatedAtUtc)
+            .ThenBy(x => x.ConsultationRequestId)
+            .ToListAsync(ct);
         return new AiHistoryView(zoneId, rows.Select(ToView).ToList());
     }
 

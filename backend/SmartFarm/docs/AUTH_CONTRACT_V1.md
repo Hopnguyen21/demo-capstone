@@ -61,7 +61,15 @@ Requires FarmOwner. Input is an `access` array of `{ zoneId, canControl }`. The 
 - #14 `GET /api/v1/tenants/me`: FarmOwner-only; Tenant comes from claims.
 - #15 `PUT /api/v1/tenants/me`: FarmOwner-only; subdomain is immutable.
 
-Endpoints #8, #9 and #12 are deferred to the next User lifecycle increment. PlatformTechnician lifecycle uses the platform routes in `API_CATALOG.md` rather than overloading Tenant-scoped endpoints.
+Endpoints #8 and #12 remain deferred as tenant-scoped operations. PlatformTechnician lifecycle also has dedicated platform routes in `API_CATALOG.md`.
+
+### USER-V1-02 PATCH `/api/v1/users/{userId}/enabled`
+
+An active PlatformAdmin can send `{ "enabled": false, "reason": "…" }` to disable another account or set `enabled` to `true` to reactivate a disabled account. The reason is required and limited to 500 characters. Success returns 204. Repeating the same state change returns 204 without adding another audit entry. Self-service changes and reactivation of a locked account through this route are rejected.
+
+Disabling retains the account ID, tenant, farm, zone permissions, assignments and historical references. It revokes existing sessions and records the actor, reason and UTC timestamp in the audit log. Reactivation requires a new login. The general user update and lock toggle cannot move accounts into or out of the disabled state.
+
+The source catalog's hard-delete operation (#9) is superseded by this lifecycle route for platform account administration. `DELETE /api/v1/users/{userId}` has no handler.
 
 ## Session security and errors
 

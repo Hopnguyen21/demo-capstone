@@ -557,6 +557,7 @@ export const AIAssistantPage: React.FC = () => {
   const [showNodeDetails, setShowNodeDetails] = useState(false);
   const [showSensorDetails, setShowSensorDetails] = useState(false);
   const messagesEndRef = React.useRef<HTMLDivElement>(null);
+  const historyLoadSequenceRef = useRef(0);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -570,6 +571,7 @@ export const AIAssistantPage: React.FC = () => {
     let active = true;
     let contextTimer: any = null;
     if (currentZoneId) {
+      historyLoadSequenceRef.current += 1;
       setActiveConversationId(null);
       setLoadingContext(true);
       setAiContext(null);
@@ -623,6 +625,7 @@ export const AIAssistantPage: React.FC = () => {
 
   const handleNewChat = () => {
     if (!currentZoneId) return;
+    historyLoadSequenceRef.current += 1;
     setActiveConversationId(null);
     setMessages([{ messageId: `new-${Date.now()}`, sender: 'AI', text: 'Cuộc trò chuyện mới đã sẵn sàng. Bạn muốn kiểm tra vấn đề nào trên phân khu này?', timestamp: new Date().toLocaleTimeString() }]);
     setRecommendations([]);
@@ -631,9 +634,16 @@ export const AIAssistantPage: React.FC = () => {
 
   const openConversation = async (conversationId: string) => {
     if (!currentZoneId) return;
-    const hist = await aiService.getConversationMessages(currentZoneId, conversationId);
+    const loadSequence = ++historyLoadSequenceRef.current;
+    const zoneId = currentZoneId;
+    const hist = await aiService.getConversationMessages(zoneId, conversationId);
+    // Ignore an older history response if the user has opened another chat,
+    // started a new one, or switched Zone while this request was in flight.
+    if (loadSequence !== historyLoadSequenceRef.current) return;
     const items: any[] = [];
-    hist.sort((a: any, b: any) => new Date(a.createdAtUtc || 0).getTime() - new Date(b.createdAtUtc || 0).getTime()).forEach((h: any, idx: number) => {
+    // The API orders turns by the time the user submitted each question.
+    // Recommendation timestamps can be later and may reorder the opening turn.
+    (Array.isArray(hist) ? hist : []).forEach((h: any, idx: number) => {
       const ts = h.createdAtUtc ? new Date(h.createdAtUtc).toLocaleTimeString() : '';
       items.push({ messageId: `q-${idx}`, sender: 'USER', text: h.question, timestamp: ts });
       items.push({ messageId: `a-${idx}`, sender: 'AI', text: h.details || h.summary, timestamp: ts, recommendation: h.isActionable ? toRecommendationCard(h) : undefined });
