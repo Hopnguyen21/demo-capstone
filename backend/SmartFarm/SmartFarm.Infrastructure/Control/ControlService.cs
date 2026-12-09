@@ -439,7 +439,73 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
             }
             fired++;
         }
+        fired += await EvaluateAlertActionsAsync(zoneId, now, ct);
         await db.SaveChangesAsync(ct); return fired;
+    }
+
+    private async Task<int> EvaluateAlertActionsAsync(Guid zoneId, DateTime now, CancellationToken ct)
+    {
+        var alerts = await db.Alerts.AsNoTracking().Include(x => x.AlertRule)
+            .Where(x => x.ZoneId == zoneId && x.Status == AlertStatus.Open && x.AlertRule.IsActive &&
+                x.AlertRule.ArchivedAtUtc == null && x.AlertRule.ActionActuatorId != null &&
+                db.PlantingSeasons.Any(season => season.Id == x.PlantingSeasonId &&
+                    season.Status == PlantingSeasonStatus.InProgress && season.CurrentGrowthStageId == x.GrowthStageId))
+            .OrderByDescending(x => x.Severity).ThenBy(x => x.CreatedAtUtc).ToListAsync(ct);
+        var fired = 0;
+        foreach (var alert in alerts)
+        {
+            var rule = alert.AlertRule;
+            if (rule.ActionAboveMaximum ? alert.ObservedValue <= alert.MaxThreshold : alert.ObservedValue >= alert.MinThreshold)
+                continue;
+            var reading = await db.TelemetryReadings.AsNoTracking()
+                .Where(x => x.DeviceId == alert.DeviceId && x.ZoneId == zoneId && x.ParameterCode == alert.ParameterCode)
+                .OrderByDescending(x => x.CapturedAtUtc).FirstOrDefaultAsync(ct);
+            if (reading is null || reading.CapturedAtUtc < now - ConnectivityWindow ||
+                (rule.ActionAboveMaximum ? reading.Value <= rule.MaxThreshold : reading.Value >= rule.MinThreshold))
+                continue;
+
+            if (await db.TelemetryReadings.AsNoTracking().AnyAsync(x => x.DeviceId == alert.DeviceId &&
+                x.ZoneId == zoneId && x.ParameterCode == alert.ParameterCode && x.ReceivedAtUtc >= alert.CreatedAtUtc &&
+                (rule.ActionAboveMaximum ? x.Value <= rule.MaxThreshold : x.Value >= rule.MinThreshold), ct))
+                continue;
+
+            var prefix = $"alert-action:{alert.Id:N}:";
+            var attempts = db.ActuatorCommands.Where(x => x.AlertId == alert.Id && x.IdempotencyKey.StartsWith(prefix));
+            var count = await attempts.CountAsync(ct);
+            if (count >= rule.MaxActionAttempts) continue;
+            var last = await attempts.OrderByDescending(x => x.QueuedAtUtc).FirstOrDefaultAsync(ct);
+            if (last is not null && (last.QueuedAtUtc.AddMinutes(rule.ActionIntervalMinutes) > now ||
+                last.Status is ActuatorCommandStatus.Pending or ActuatorCommandStatus.Sent ||
+                last.ExecutionEndsAtUtc > now)) continue;
+            if (await HasActiveManualAsync(zoneId, now, ct)) continue;
+
+            var actuator = await db.DeviceActuators.Include(x => x.Device)
+                .SingleOrDefaultAsync(x => x.Id == rule.ActionActuatorId && x.Device.ZoneId == zoneId, ct);
+            if (actuator is null) continue;
+            var duration = rule.ActuatorAction == ActuatorCommandAction.TurnOff ? 1 : rule.ActionDurationSeconds;
+            if (rule.ActuatorAction == ActuatorCommandAction.TurnOn &&
+                (actuator.EmergencyLocked || actuator.AutomationHoldUntilUtc > now ||
+                 duration > Math.Min(1800, actuator.MaxDurationMinutes * 60) ||
+                 await db.ControlSchedules.AnyAsync(x => x.ZoneId == zoneId && x.ActuatorId == actuator.Id &&
+                    x.IsActive && x.ArchivedAtUtc == null && x.NextRunAtUtc <= now, ct))) continue;
+            if (!await AutomatedGuardsPassAsync(actuator, true, 70, rule.ActuatorAction, ct)) continue;
+
+            var command = BuildCommand(actuator, alert.TenantId, null, CommandTriggerSource.AutoRule,
+                rule.ActuatorAction, duration, $"{prefix}{count + 1}", null, now);
+            command.AlertId = alert.Id;
+            db.ActuatorCommands.Add(command);
+            db.Set<AlertHistoryEvent>().Add(new()
+            {
+                AlertId = alert.Id,
+                EventType = AlertEventType.ActionQueued,
+                ActionTaken = rule.ActuatorAction.ToString(),
+                Notes = $"{count + 1}/{rule.MaxActionAttempts}"
+            });
+            await db.SaveChangesAsync(ct);
+            await DispatchAsync(command, ct);
+            fired++;
+        }
+        return fired;
     }
 
     private async Task DispatchAsync(ActuatorCommand command, CancellationToken ct)

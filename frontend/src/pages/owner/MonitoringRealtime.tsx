@@ -249,7 +249,7 @@ export const MonitoringRealtime: React.FC = () => {
 
           <Button
             variant="outline"
-            onClick={() => navigate('/owner/monitoring/history')}
+            onClick={() => navigate(location.pathname.startsWith('/farmer/') ? '/farmer/monitoring/history' : '/owner/monitoring/history')}
             className="text-xs flex items-center gap-1.5"
           >
             <History size={14} />

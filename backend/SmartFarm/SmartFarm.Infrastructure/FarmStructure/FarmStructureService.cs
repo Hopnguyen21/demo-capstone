@@ -304,6 +304,9 @@ internal sealed class FarmStructureService(SmartFarmDbContext dbContext, TimePro
             .Include(x => x.PlantingSeasons).ThenInclude(ps => ps.Variety)
             .Include(x => x.PlantingSeasons).ThenInclude(ps => ps.CurrentGrowthStage)
             .Where(x => x.FieldId == fieldId);
+        var caller = await dbContext.AppUsers.AsNoTracking().SingleAsync(x => x.Id == ownerUserId, cancellationToken);
+        if (caller.Role == UserRole.Farmer)
+            query = query.Where(x => x.UserAccesses.Any(a => a.AppUserId == ownerUserId));
         query = status.HasValue ? query.Where(x => x.Status == status) : query.Where(x => x.Status != ZoneStatus.Archived);
         var zones = await query.OrderBy(x => x.Name).ToListAsync(cancellationToken);
         return zones.Select(x => ToZoneView(x, x.Field.FarmId)).ToList();
@@ -325,6 +328,8 @@ internal sealed class FarmStructureService(SmartFarmDbContext dbContext, TimePro
         {
             query = query.Where(x => x.Field.Farm.TenantId == tenantId);
         }
+        if (caller?.Role == UserRole.Farmer)
+            query = query.Where(x => x.UserAccesses.Any(a => a.AppUserId == ownerUserId));
         if (technicianFarmScope is { } scopedFarmIds)
         {
             query = query.Where(x => scopedFarmIds.Contains(x.Field.FarmId));

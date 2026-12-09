@@ -152,15 +152,26 @@ public sealed class TelemetryAlertService(
                 continue;
             var rules = await db.AlertRules
                 .Where(x => x.ZoneId == envelope.ZoneId && x.GrowthStageId == activeSeason.CurrentGrowthStageId &&
-                            x.ParameterCode == input.ParameterCode && x.ArchivedAtUtc == null && x.IsActive)
+                            x.ParameterCode == input.ParameterCode)
                 .ToListAsync(ct);
-            // Không tự sinh luật hệ thống khi Owner đã xóa luật. Telemetry vẫn
-            // được lưu bình thường, nhưng chỉ quy tắc còn tồn tại trong DB mới
-            // được dùng để đánh giá và tạo cảnh báo.
             if (rules.Count == 0)
-                continue;
+            {
+                var defaultRule = new AlertRule
+                {
+                    ZoneId = envelope.ZoneId,
+                    GrowthStageId = activeSeason.CurrentGrowthStageId,
+                    ParameterCode = input.ParameterCode,
+                    MinThreshold = requirement.MinValue,
+                    MaxThreshold = requirement.MaxValue,
+                    Severity = AlertSeverity.Warning,
+                    IsSystemGenerated = true,
+                };
+                db.AlertRules.Add(defaultRule);
+                rules.Add(defaultRule);
+            }
 
-            foreach (var rule in rules)
+            // A disabled or archived rule records the operator's choice for this stage.
+            foreach (var rule in rules.Where(x => x.IsActive && x.ArchivedAtUtc == null))
             {
                 var state = rule.Id == Guid.Empty ? null : await db.AlertRuleEvaluationStates
                     .SingleOrDefaultAsync(x => x.AlertRuleId == rule.Id && x.DeviceId == device.Id, ct);
@@ -183,29 +194,7 @@ public sealed class TelemetryAlertService(
                 state.ConsecutiveViolationCount++;
                 state.LastViolationAtUtc = envelope.CapturedAtUtc;
                 if (state.ConsecutiveViolationCount < rule.TriggerAfterViolations)
-                {
-                    var earlyTargets = await db.AppUsers.AsNoTracking()
-                        .Where(u => u.TenantId == device.Farm.TenantId && (u.Role == UserRole.FarmOwner ||
-                            (u.Role == UserRole.Farmer && u.ZoneAccesses.Any(za => za.ZoneId == envelope.ZoneId))))
-                        .Select(u => new { u.Id, u.Role }).ToListAsync(ct);
-                    var earlyLabel = input.ParameterCode switch
-                    {
-                        EnvironmentalParameterCode.SoilMoisture => "Độ ẩm đất",
-                        EnvironmentalParameterCode.Temperature => "Nhiệt độ không khí",
-                        EnvironmentalParameterCode.AirHumidity => "Độ ẩm không khí",
-                        EnvironmentalParameterCode.LightIntensity => "Ánh sáng quang hợp",
-                        _ => input.ParameterCode.ToString()
-                    };
-                    foreach (var target in earlyTargets)
-                        await notifications.CreateNotificationAsync(new(
-                            target.Id, device.Farm.TenantId,
-                            $"Cảnh báo lần {state.ConsecutiveViolationCount}/{rule.TriggerAfterViolations}: {earlyLabel}",
-                            $"Giá trị {input.Value}{input.Unit} đã vượt ngưỡng [{rule.MinThreshold} - {rule.MaxThreshold}{input.Unit}]. Chưa kích hoạt hành động.",
-                            NotificationType.Alert, rule.Severity,
-                            target.Role == UserRole.Farmer ? "/farmer/alerts" : "/owner/alerts",
-                            $"violation:{Guid.NewGuid():N}", SuppressIfUnread: false), ct);
                     continue;
-                }
 
                 var hasOpenAlert = await db.Alerts.AnyAsync(x => x.ZoneId == envelope.ZoneId &&
                     x.AlertRuleId == rule.Id &&
@@ -222,7 +211,7 @@ public sealed class TelemetryAlertService(
                     Unit = input.Unit.Trim(), Severity = rule.Severity, Status = AlertStatus.Open,
                     Title = $"{input.ParameterCode} outside permitted range"
                 };
-                alert.History.Add(new AlertHistoryEvent { EventType = AlertEventType.Created, Notes = "Created after two consecutive violating samples." });
+                alert.History.Add(new AlertHistoryEvent { EventType = AlertEventType.Created, Notes = $"Created after {rule.TriggerAfterViolations} consecutive violating samples." });
                 db.Alerts.Add(alert);
                 state.LastAlertAtUtc = now;
                 state.ConsecutiveViolationCount = 0;
@@ -424,24 +413,33 @@ public sealed class TelemetryAlertService(
     public async Task<AlertRuleView> CreateRuleAsync(Guid ownerId, Guid tenantId, Guid zoneId, CreateAlertRuleCommand command, CancellationToken ct)
     {
         await EnsureOwnerZoneAsync(ownerId, tenantId, zoneId, ct); ValidateRule(command.MinThreshold, command.MaxThreshold, command.CooldownMinutes); ValidateActionSettings(command.TriggerAfterViolations, command.MaxActionAttempts);
+        await ValidateRelayAsync(zoneId, command.ActionActuatorId, command.ActuatorAction, command.ActionDurationSeconds, command.ActionIntervalMinutes, ct);
         var season = await CurrentSeasonAsync(zoneId, ct);
         if (!season.AppliedRequirements.Any(x => x.ParameterCode == command.ParameterCode)) throw new RequestValidationException("parameterCode", "Parameter is not present in the current Growth Stage.");
         if (await db.AlertRules.AnyAsync(x => x.ZoneId == zoneId && x.GrowthStageId == season.CurrentGrowthStageId && x.ParameterCode == command.ParameterCode && x.Severity == command.Severity && x.ArchivedAtUtc == null, ct)) throw new ResourceConflictException("A rule for this metric and severity already exists in the current Growth Stage.");
-        var rule = new AlertRule { ZoneId = zoneId, GrowthStageId = season.CurrentGrowthStageId, ParameterCode = command.ParameterCode, MinThreshold = command.MinThreshold, MaxThreshold = command.MaxThreshold, Severity = command.Severity, CooldownMinutes = command.CooldownMinutes, TriggerAfterViolations = command.TriggerAfterViolations, MaxActionAttempts = command.MaxActionAttempts };
+        var rule = new AlertRule { ZoneId = zoneId, GrowthStageId = season.CurrentGrowthStageId, ParameterCode = command.ParameterCode, MinThreshold = command.MinThreshold, MaxThreshold = command.MaxThreshold, Severity = command.Severity, CooldownMinutes = command.CooldownMinutes, TriggerAfterViolations = command.TriggerAfterViolations, MaxActionAttempts = command.MaxActionAttempts, ActionActuatorId = command.ActionActuatorId, ActuatorAction = command.ActuatorAction, ActionDurationSeconds = command.ActionDurationSeconds, ActionAboveMaximum = command.ActionAboveMaximum, ActionIntervalMinutes = command.ActionIntervalMinutes };
         db.AlertRules.Add(rule); await db.SaveChangesAsync(ct); return ToView(rule);
     }
 
     public async Task<AlertRuleView> UpdateRuleAsync(Guid ownerId, Guid tenantId, Guid zoneId, Guid ruleId, UpdateAlertRuleCommand command, CancellationToken ct)
     {
+        using var operation = await SmartFarm.Infrastructure.Control.ControlExecutionGate.EnterAsync(ct);
         await EnsureOwnerZoneAsync(ownerId, tenantId, zoneId, ct); ValidateRule(command.MinThreshold, command.MaxThreshold, command.CooldownMinutes); ValidateActionSettings(command.TriggerAfterViolations, command.MaxActionAttempts);
+        await ValidateRelayAsync(zoneId, command.ActionActuatorId, command.ActuatorAction, command.ActionDurationSeconds, command.ActionIntervalMinutes, ct);
         var rule = await RuleAsync(zoneId, ruleId, ct); if (rule.IsSystemGenerated) throw new ResourceConflictException("System rules follow Growth Stage thresholds and cannot be edited directly.");
         if (rule.Severity != command.Severity && await db.AlertRules.AnyAsync(x => x.ZoneId == zoneId && x.GrowthStageId == rule.GrowthStageId && x.ParameterCode == rule.ParameterCode && x.Severity == command.Severity && x.ArchivedAtUtc == null && x.Id != ruleId, ct)) throw new ResourceConflictException("A rule for this metric and severity already exists.");
         rule.MinThreshold = command.MinThreshold; rule.MaxThreshold = command.MaxThreshold; rule.Severity = command.Severity; rule.CooldownMinutes = command.CooldownMinutes; rule.TriggerAfterViolations = command.TriggerAfterViolations; rule.MaxActionAttempts = command.MaxActionAttempts; rule.IsActive = command.IsActive;
+        rule.ActionActuatorId = command.ActionActuatorId;
+        rule.ActuatorAction = command.ActuatorAction;
+        rule.ActionDurationSeconds = command.ActionDurationSeconds;
+        rule.ActionAboveMaximum = command.ActionAboveMaximum;
+        rule.ActionIntervalMinutes = command.ActionIntervalMinutes;
         await db.SaveChangesAsync(ct); return ToView(rule);
     }
 
     public async Task ArchiveRuleAsync(Guid ownerId, Guid tenantId, Guid zoneId, Guid ruleId, CancellationToken ct)
     {
+        using var operation = await SmartFarm.Infrastructure.Control.ControlExecutionGate.EnterAsync(ct);
         await EnsureOwnerZoneAsync(ownerId, tenantId, zoneId, ct); var rule = await RuleAsync(zoneId, ruleId, ct);
         rule.ArchivedAtUtc = clock.GetUtcNow().UtcDateTime; rule.IsActive = false; await db.SaveChangesAsync(ct);
     }
@@ -467,6 +465,7 @@ public sealed class TelemetryAlertService(
 
     public async Task<AlertView> AcknowledgeAsync(Guid userId, Guid tenantId, Guid alertId, string? notes, CancellationToken ct)
     {
+        using var operation = await SmartFarm.Infrastructure.Control.ControlExecutionGate.EnterAsync(ct);
         var alert = await AlertAsync(alertId, ct); await EnsureZoneAccessAsync(userId, tenantId, alert.ZoneId, ct);
         if (alert.Status != AlertStatus.Open) throw new ResourceConflictException("Only an open alert can be acknowledged.");
         alert.Status = AlertStatus.Acknowledged; alert.AcknowledgedAtUtc = clock.GetUtcNow().UtcDateTime;
@@ -477,6 +476,7 @@ public sealed class TelemetryAlertService(
 
     public async Task<AlertView> ResolveAsync(Guid userId, Guid tenantId, Guid alertId, ResolveAlertCommand command, CancellationToken ct)
     {
+        using var operation = await SmartFarm.Infrastructure.Control.ControlExecutionGate.EnterAsync(ct);
         var alert = await AlertAsync(alertId, ct); await EnsureZoneAccessAsync(userId, tenantId, alert.ZoneId, ct);
         if (alert.Status == AlertStatus.Resolved) throw new ResourceConflictException("Alert is already resolved.");
         var action = command.ActionTaken?.Trim(); if (string.IsNullOrWhiteSpace(action) || action.Length > 500) throw new RequestValidationException("actionTaken", "Action taken is required and may contain at most 500 characters.");
@@ -527,7 +527,16 @@ public sealed class TelemetryAlertService(
 
     private Task<bool> ZoneInTenantAsync(Guid zoneId, Guid tenantId, CancellationToken ct) => db.Zones.AsNoTracking().AnyAsync(x => x.Id == zoneId && x.Field.Farm.TenantId == tenantId, ct);
     private static void ValidateRule(decimal min, decimal max, int cooldown) { if (min >= max) throw new RequestValidationException("thresholds", "Minimum threshold must be less than maximum threshold."); if (cooldown is < 1 or > 1440) throw new RequestValidationException("cooldownMinutes", "Cooldown must be between 1 and 1440 minutes."); }
-    private static void ValidateActionSettings(int triggerAfter, int maxAttempts) { if (triggerAfter is < 1 or > 100) throw new RequestValidationException("triggerAfterViolations", "Trigger count must be between 1 and 100."); if (maxAttempts is < 1 or > 20) throw new RequestValidationException("maxActionAttempts", "Maximum action attempts must be between 1 and 20."); }
+    private async Task ValidateRelayAsync(Guid zoneId, Guid? actuatorId, ActuatorCommandAction action, int duration, int interval, CancellationToken ct)
+    {
+        if (actuatorId is null) return;
+        if (!Enum.IsDefined(action) || duration is < 1 or > 1800 || interval is < 1 or > 1440)
+            throw new RequestValidationException("actuatorAction", "Invalid alert action settings.");
+        if (!await db.DeviceActuators.AnyAsync(x => x.Id == actuatorId && x.Device.ZoneId == zoneId, ct))
+            throw new RequestValidationException("actionActuatorId", "Select an actuator belonging to this Zone.");
+    }
+
+    private static void ValidateActionSettings(int triggerAfter, int maxAttempts) { if (triggerAfter is < 2 or > 100) throw new RequestValidationException("triggerAfterViolations", "Trigger count must be between 2 and 100."); if (maxAttempts is < 1 or > 20) throw new RequestValidationException("maxActionAttempts", "Maximum action attempts must be between 1 and 20."); }
     private static void ValidateEnvelope(TelemetryEnvelope value)
     {
         if (string.IsNullOrWhiteSpace(value.MessageId) || value.MessageId.Trim().Length > 100) throw new RequestValidationException("messageId", "Message ID is required and may contain at most 100 characters.");
@@ -550,6 +559,6 @@ public sealed class TelemetryAlertService(
         if (!valid) throw new RequestValidationException("readings", $"Value for {value.ParameterCode} is outside the accepted physical range.");
     }
     private static string? Optional(string? value, int max) { var result = value?.Trim(); if (string.IsNullOrEmpty(result)) return null; if (result.Length > max) throw new RequestValidationException("notes", $"Value may contain at most {max} characters."); return result; }
-    private static AlertRuleView ToView(AlertRule x) => new(x.Id, x.ZoneId, x.GrowthStageId, x.ParameterCode, x.MinThreshold, x.MaxThreshold, x.Severity, x.CooldownMinutes, x.IsActive, x.IsSystemGenerated, x.TriggerAfterViolations, x.MaxActionAttempts);
+    private static AlertRuleView ToView(AlertRule x) => new(x.Id, x.ZoneId, x.GrowthStageId, x.ParameterCode, x.MinThreshold, x.MaxThreshold, x.Severity, x.CooldownMinutes, x.IsActive, x.IsSystemGenerated, x.TriggerAfterViolations, x.MaxActionAttempts, x.ActionActuatorId, x.ActuatorAction, x.ActionDurationSeconds, x.ActionAboveMaximum, x.ActionIntervalMinutes);
     private static AlertView ToView(Alert x) => new(x.Id, x.FarmId, x.ZoneId, x.DeviceId, x.GrowthStageId, x.ParameterCode, x.ObservedValue, x.MinThreshold, x.MaxThreshold, x.Unit, x.Severity, x.Status, x.Title, x.CreatedAtUtc, x.AcknowledgedAtUtc, x.ResolvedAtUtc, x.History.OrderBy(y => y.CreatedAtUtc).Select(y => new AlertHistoryView(y.Id, y.ActorUserId, y.EventType, y.ActionTaken, y.Notes, y.CreatedAtUtc)).ToList());
 }

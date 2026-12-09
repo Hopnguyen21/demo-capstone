@@ -969,6 +969,21 @@ namespace SmartFarm.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("SmartFarm.Domain.Entities.AlertRule", b =>
                 {
+                    b.Property<bool>("ActionAboveMaximum")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid?>("ActionActuatorId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("ActionDurationSeconds")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("ActionIntervalMinutes")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("ActuatorAction")
+                        .HasColumnType("integer");
+
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid")

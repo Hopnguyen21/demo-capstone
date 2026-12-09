@@ -79,11 +79,16 @@ public sealed class AlertRuleRequest
     public decimal MaxThreshold { get; init; }
     public AlertSeverity Severity { get; init; } = AlertSeverity.Warning;
     [Range(1, 1440)] public int CooldownMinutes { get; init; } = 30;
-    [Range(1, 100)] public int TriggerAfterViolations { get; init; } = 2;
+    [Range(2, 100)] public int TriggerAfterViolations { get; init; } = 2;
     [Range(1, 20)] public int MaxActionAttempts { get; init; } = 3;
     public bool IsActive { get; init; } = true;
-    internal CreateAlertRuleCommand ToCreateCommand() => new(ParameterCode, MinThreshold, MaxThreshold, Severity, CooldownMinutes, TriggerAfterViolations, MaxActionAttempts);
-    internal UpdateAlertRuleCommand ToUpdateCommand() => new(MinThreshold, MaxThreshold, Severity, CooldownMinutes, IsActive, TriggerAfterViolations, MaxActionAttempts);
+    public Guid? ActionActuatorId { get; init; }
+    public ActuatorCommandAction ActuatorAction { get; init; } = ActuatorCommandAction.TurnOn;
+    [Range(1, 1800)] public int ActionDurationSeconds { get; init; } = 60;
+    public bool ActionAboveMaximum { get; init; }
+    [Range(1, 1440)] public int ActionIntervalMinutes { get; init; } = 1;
+    internal CreateAlertRuleCommand ToCreateCommand() => new(ParameterCode, MinThreshold, MaxThreshold, Severity, CooldownMinutes, TriggerAfterViolations, MaxActionAttempts, ActionActuatorId, ActuatorAction, ActionDurationSeconds, ActionAboveMaximum, ActionIntervalMinutes);
+    internal UpdateAlertRuleCommand ToUpdateCommand() => new(MinThreshold, MaxThreshold, Severity, CooldownMinutes, IsActive, TriggerAfterViolations, MaxActionAttempts, ActionActuatorId, ActuatorAction, ActionDurationSeconds, ActionAboveMaximum, ActionIntervalMinutes);
 }
 public sealed class AcknowledgeAlertRequest { [StringLength(1000)] public string? Notes { get; init; } }
 public sealed class ResolveAlertRequest { [Required, StringLength(500)] public string ActionTaken { get; init; } = ""; [StringLength(1000)] public string? Notes { get; init; } }

@@ -34,6 +34,10 @@ interface AlertRule {
   actuatorId?: string;
   actionMode?: 'TurnOn' | 'TurnOff';
   durationSeconds?: number;
+  actionAboveMaximum?: boolean;
+  actionIntervalMinutes?: number;
+  cooldownMinutes?: number;
+  isSystemGenerated?: boolean;
   triggerAfterViolations?: number;
   maxActionAttempts?: number;
 }
@@ -83,7 +87,34 @@ function fmtVal(val: number, key: string) {
   return key === 'co2' ? val.toFixed(0) : val.toFixed(1);
 }
 
-export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
+export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = (props) => {
+  const { zones } = useAuth();
+  const [selectedZoneId, setSelectedZoneId] = useState('');
+  const availableZones = zones.filter(zone =>
+    (!props.farmId || zone.farmId === props.farmId) &&
+    (!props.fieldId || zone.fieldId === props.fieldId));
+  const zoneId = props.zoneId ?? (
+    availableZones.some(zone => zone.zoneId === selectedZoneId) ? selectedZoneId : availableZones[0]?.zoneId);
+
+  if (!zoneId) return <p role="status" className="p-4 text-sm text-slate-600">Chưa có Zone để tải cảnh báo.</p>;
+
+  return (
+    <div className="space-y-4">
+      {!props.zoneId && (
+        <label className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-700">
+          Zone
+          <select value={zoneId} onChange={event => setSelectedZoneId(event.target.value)}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2">
+            {availableZones.map(zone => <option key={zone.zoneId} value={zone.zoneId}>{zone.name}</option>)}
+          </select>
+        </label>
+      )}
+      <ZoneAlertDetails key={zoneId} {...props} zoneId={zoneId} />
+    </div>
+  );
+};
+
+const ZoneAlertDetails: React.FC<ZoneAlertCenterProps> = ({
   zoneId,
   farmId,
   fieldId,
@@ -128,6 +159,33 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
 
   const activeMetricKeys = React.useMemo(() => new Set(activeMetrics.map(m => m.key)), [activeMetrics]);
 
+  const mapRule = (item: any): AlertRule => {
+    const metric = parameterToMetric[item.parameterCode] || item.parameterCode;
+    const definition = METRICS.find(x => x.key === metric);
+    return {
+      id: item.ruleId,
+      name: definition?.label || metric,
+      metric,
+      unit: definition?.unit || '',
+      minThreshold: Number(item.minThreshold),
+      maxThreshold: Number(item.maxThreshold),
+      zone: targetZone?.name || 'Zone hiện tại',
+      zoneId: zoneId || '',
+      severity: item.severity === 'Critical' ? 'CRITICAL' : 'WARNING',
+      action: item.actionActuatorId ? 'Cảnh báo và điều khiển relay' : 'Chỉ cảnh báo',
+      enabled: item.isActive !== false,
+      isSystemGenerated: item.isSystemGenerated,
+      cooldownMinutes: item.cooldownMinutes,
+      triggerAfterViolations: item.triggerAfterViolations,
+      maxActionAttempts: item.maxActionAttempts,
+      actuatorId: item.actionActuatorId ?? '',
+      actionMode: item.actuatorAction ?? 'TurnOn',
+      durationSeconds: item.actionDurationSeconds ?? 60,
+      actionAboveMaximum: item.actionAboveMaximum,
+      actionIntervalMinutes: item.actionIntervalMinutes,
+    };
+  };
+
   const [rules, setRules] = useState<AlertRule[]>([]);
 
   const metricToParameter: Record<string, string> = {
@@ -150,23 +208,7 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
     if (!zoneId) return;
     alertService.getAlertRules(zoneId).then((items: any[]) => {
       if (!Array.isArray(items)) return;
-      setRules(items.map(item => {
-        const metric = parameterToMetric[item.parameterCode] || item.parameterCode;
-        const md = METRICS.find(x => x.key === metric);
-        return {
-          id: item.ruleId,
-          name: `${md?.label || metric} - Cảnh báo ngưỡng`,
-          metric,
-          unit: md?.unit || '',
-          minThreshold: Number(item.minThreshold),
-          maxThreshold: Number(item.maxThreshold),
-          zone: targetZone?.name || 'Zone hiện tại',
-          zoneId,
-          severity: item.severity === 'Critical' ? 'CRITICAL' : 'WARNING',
-          action: 'Gửi cảnh báo an toàn Zone',
-          enabled: item.isActive !== false,
-        };
-      }));
+      setRules(items.map(mapRule));
     }).catch(err => {
       console.error('Không tải được luật cảnh báo Zone:', err);
       setRules([]);
@@ -181,13 +223,8 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
   }, [rules]);
 
   const [historicAlerts, setHistoricAlerts] = useState<Alert[]>([]);
-
-  useEffect(() => {
-    if (!zoneId) { setHistoricAlerts([]); return; }
-    alertService.getZoneAlerts(zoneId)
-      .then(data => setHistoricAlerts(Array.isArray(data) ? data : []))
-      .catch(err => { console.error('Không tải được cảnh báo của Zone:', err); setHistoricAlerts([]); });
-  }, [zoneId]);
+  const [resolveError, setResolveError] = useState<string | null>(null);
+  const [alertLoadState, setAlertLoadState] = useState<"loading" | "loaded" | "error">("loading");
 
   const [liveAlerts, setLiveAlerts] = useState<LiveAlert[]>([]);
   const [activeActions, setActiveActions] = useState<Record<string, { action: string; since: string }>>({});
@@ -202,7 +239,7 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
   const previousHistoryCountRef = useRef(0);
 
   useEffect(() => {
-    const count = liveAlerts.filter(a => !a.acked).length;
+    const count = liveAlerts.length;
     if (count > previousLiveCountRef.current) setLiveExpanded(true);
     previousLiveCountRef.current = count;
   }, [liveAlerts]);
@@ -285,32 +322,64 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
         });
         setTelemetryMetricKeys(new Set(Object.keys(next)));
         setSensorValues(next);
-        const alerts = await alertService.getZoneAlerts(zoneId);
-        // Đồng bộ cả nhật ký lịch sử với cùng nguồn dữ liệu thật; trước đây
-        // lịch sử chỉ tải một lần khi mở popup nên cảnh báo mới không xuất hiện.
-        setHistoricAlerts(Array.isArray(alerts) ? alerts : []);
-        const openAlerts = (Array.isArray(alerts) ? alerts : []).filter((a: any) => String(a.status).toUpperCase() === 'OPEN');
-        setLiveAlerts(openAlerts.map((a: any) => ({
-          id: String(a.alertId),
-          ruleId: String(a.alertId),
-          metric: metricToParameter[a.parameterCode] ? a.parameterCode : (parameterToMetric[a.parameterCode] || String(a.parameterCode).toLowerCase()),
-          value: Number(a.triggeredValue),
-          threshold: `Ngoài ngưỡng an toàn [${a.minThreshold} - ${a.maxThreshold}${a.unit || ''}]`,
-          zone: a.zoneName || targetZone?.name || 'Zone hiện tại',
-          zoneId,
-          severity: a.severity === 'CRITICAL' ? 'CRITICAL' : 'WARNING',
-          action: 'Đã ghi nhận trong hệ thống cảnh báo',
-          time: new Date(a.triggeredAt).toLocaleTimeString('vi-VN'),
-          acked: false,
-        })));
       } catch (err) {
-        if (!cancelled) console.error('Không tải được telemetry thật cho cảnh báo:', err);
+        if (!cancelled) {
+          setSensorValues({});
+          setTelemetryMetricKeys(new Set());
+          console.error('Không tải được telemetry cho cảnh báo:', err);
+        }
       }
     };
     void loadTelemetry();
     const timer = window.setInterval(loadTelemetry, 5000);
     return () => { cancelled = true; window.clearInterval(timer); };
   }, [zoneId, simRunning]);
+
+  useEffect(() => {
+    if (!zoneId) return;
+    let cancelled = false;
+    let loading = false;
+    const loadAlerts = async () => {
+      if (loading) return;
+      loading = true;
+      try {
+        const alerts = await alertService.getZoneAlerts(zoneId);
+        if (cancelled) return;
+        setAlertLoadState("loaded");
+        setHistoricAlerts(Array.isArray(alerts) ? alerts : []);
+        const openAlerts = (Array.isArray(alerts) ? alerts : []).filter((a: Alert) => a.status === 'OPEN' || a.status === 'ACKNOWLEDGED');
+        setLiveAlerts(openAlerts.map((a: any) => {
+          const latestAction = a.history?.filter((event: any) => event.eventType === 'ActionQueued').at(-1);
+          const actionText = latestAction
+            ? `Đã tạo lệnh relay ${latestAction.notes}${a.status === 'ACKNOWLEDGED' ? ' · Đã dừng tạo lượt mới' : ''}`
+            : 'Đã ghi nhận trong hệ thống cảnh báo';
+          return {
+            id: String(a.alertId),
+            ruleId: String(a.alertId),
+            metric: metricToParameter[a.parameterCode] ? a.parameterCode : (parameterToMetric[a.parameterCode] || String(a.parameterCode).toLowerCase()),
+            value: Number(a.triggeredValue),
+            threshold: `Ngoài ngưỡng an toàn [${a.minThreshold} - ${a.maxThreshold}${a.unit || ''}]`,
+            zone: a.zoneName || targetZone?.name || 'Zone hiện tại',
+            zoneId,
+            severity: a.severity === 'CRITICAL' ? 'CRITICAL' : 'WARNING',
+            action: actionText,
+            time: new Date(a.triggeredAt).toLocaleTimeString('vi-VN'),
+            acked: a.status === 'ACKNOWLEDGED',
+          };
+        }));
+      } catch (err) {
+        if (!cancelled) {
+          setAlertLoadState("error");
+          console.error('Không tải được cảnh báo của Zone:', err);
+        }
+      } finally {
+        loading = false;
+      }
+    };
+    void loadAlerts();
+    const timer = window.setInterval(loadAlerts, 5000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [zoneId, targetZone?.name]);
 
   const openNewRule = () => {
     const firstMetric = activeMetrics[0] || METRICS[0];
@@ -326,7 +395,7 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
       zoneId: zoneId || 'zone-01',
       severity: 'WARNING',
       action: firstMetric.key === 'temperature' ? 'Bật quạt đối lưu & Phun sương' : firstMetric.key === 'humidity' ? 'Bật phun sương vi khí hậu' : 'Bật máy bơm tưới',
-      actuatorId: zoneActuators[0]?.actuatorId,
+      actuatorId: '',
       actionMode: 'TurnOn',
       durationSeconds: 60,
       triggerAfterViolations: 2,
@@ -344,14 +413,10 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
   };
 
   const saveRule = async () => {
-    if (!ruleForm.name?.trim()) {
-      setRuleSaveError('Vui lòng nhập Tên Quy tắc Cảnh báo.');
-      return;
-    }
     const m = activeMetrics.find(x => x.key === ruleForm.metric) || METRICS.find(x => x.key === ruleForm.metric);
     const rule: AlertRule = {
       id: editingRule?.id || `r-${Date.now()}`,
-      name: ruleForm.name!,
+      name: m?.label || ruleForm.metric || 'Cảnh báo ngưỡng',
       metric: ruleForm.metric!,
       unit: m?.unit || ruleForm.unit || '',
       minThreshold: Number(ruleForm.minThreshold ?? 0),
@@ -379,9 +444,14 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
         minThreshold: rule.minThreshold,
         maxThreshold: rule.maxThreshold,
         severity: rule.severity === 'CRITICAL' ? 'Critical' : 'Warning',
-        cooldownMinutes: 30,
+        cooldownMinutes: Number(ruleForm.cooldownMinutes ?? 30),
         triggerAfterViolations: Number(ruleForm.triggerAfterViolations ?? 2),
         maxActionAttempts: Number(ruleForm.maxActionAttempts ?? 3),
+        actionActuatorId: ruleForm.actuatorId || null,
+        actuatorAction: ruleForm.actionMode ?? 'TurnOn',
+        actionDurationSeconds: Number(ruleForm.durationSeconds ?? 60),
+        actionAboveMaximum: ruleForm.actionAboveMaximum ?? false,
+        actionIntervalMinutes: Number(ruleForm.actionIntervalMinutes ?? 1),
         isActive: rule.enabled,
       };
       if (editingRule && /^[0-9a-f-]{36}$/i.test(editingRule.id)) {
@@ -389,53 +459,8 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
       } else {
         await alertService.createAlertRule(zoneId, payload);
       }
-      // The alert rule stores the threshold; the existing control-rule engine
-      // performs the real relay/LoRa action. Link both threshold directions to
-      // the first actuator in this Zone so the action field is operational.
-      // An alert threshold is valid even when the Zone has no relay. If a
-      // relay exists, additionally create the optional automation rule; a
-      // failure here must not roll back the persisted alert rule.
-      try {
-        const actuators = await controlService.getActuators(zoneId);
-        const actuator = (actuators || []).find((item: any) => item.actuatorId === rule.actuatorId) || (actuators || []).find((item: any) => Number(item.relayChannel ?? 1) === 1) || actuators?.[0];
-        if (actuator && !editingRule) {
-        const parameterCode = metricToParameter[rule.metric] || 'Temperature';
-        const base = {
-          parameterCode,
-          conditionDurationMinutes: 1,
-          actuatorId: actuator.actuatorId,
-          action: rule.actionMode || 'TurnOn',
-          durationSeconds: Math.max(1, Math.min(1800, Number(rule.durationSeconds || 60))),
-          priority: rule.severity === 'CRITICAL' ? 1 : 2,
-          // Cho phép đánh giá lại sau khi một chu kỳ hành động kết thúc;
-          // ưu tiên phản hồi thực tế của relay thay vì khóa 30 phút.
-          cooldownMinutes: 1,
-          enableRainDelay: true,
-          rainThresholdPercent: 70,
-          isActive: rule.enabled,
-        };
-          await controlService.createAutoRule(zoneId, {
-          ...base,
-          name: `${rule.name} (vượt MAX)`,
-          operator: 'GreaterThan',
-          threshold: rule.maxThreshold,
-        });
-          await controlService.createAutoRule(zoneId, {
-          ...base,
-          name: `${rule.name} (dưới MIN)`,
-          operator: 'LessThan',
-          threshold: rule.minThreshold,
-          });
-        }
-      } catch (automationError) {
-        console.warn('Không tạo được tự động hóa relay; vẫn giữ quy tắc cảnh báo:', automationError);
-      }
       const refreshed = await alertService.getAlertRules(zoneId);
-      setRules((refreshed || []).map((item: any) => {
-        const metric = parameterToMetric[item.parameterCode] || item.parameterCode;
-        const md = METRICS.find(x => x.key === metric);
-        return { id: item.ruleId, name: `${md?.label || metric} - Cảnh báo ngưỡng`, metric, unit: md?.unit || '', minThreshold: Number(item.minThreshold), maxThreshold: Number(item.maxThreshold), zone: targetZone?.name || 'Zone hiện tại', zoneId, severity: item.severity === 'Critical' ? 'CRITICAL' : 'WARNING', action: 'Gửi cảnh báo an toàn Zone', enabled: item.isActive !== false };
-      }));
+      setRules((refreshed || []).map(mapRule));
       setShowRuleModal(false);
     } catch (err: any) {
       console.error('Không lưu được luật cảnh báo Zone:', err);
@@ -450,9 +475,7 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
     }
   };
 
-  const activeLiveCount = liveAlerts.filter(a => !a.acked).length;
-  const activeHistoricCount = historicAlerts.filter(a => a.status === 'OPEN').length;
-  const totalOpenAlerts = activeLiveCount + activeHistoricCount;
+  const unresolvedAlerts = historicAlerts.filter(a => a.status === 'OPEN' || a.status === 'ACKNOWLEDGED').length;
 
   return (
     <div className="flex flex-col gap-6">
@@ -480,9 +503,11 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
 
         {/* Counter & Action */}
         <div className="flex items-center gap-3">
-          <div className={`p-3 rounded-xl border text-center font-mono ${totalOpenAlerts > 0 ? 'bg-rose-500/10 border-rose-500/40 text-rose-300' : 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300'}`}>
-            <span className="text-xl font-extrabold block leading-none">{totalOpenAlerts}</span>
-            <span className="text-[10px] text-slate-300 font-sans">{totalOpenAlerts > 0 ? 'Cảnh báo Đang mở' : 'An toàn 100%'}</span>
+          <div className={`p-3 rounded-xl border text-center font-mono ${unresolvedAlerts > 0 ? 'bg-rose-500/10 border-rose-500/40 text-rose-300' : 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300'}`}>
+            <span className="text-xl font-extrabold block leading-none">{unresolvedAlerts}</span>
+            <span className="text-[10px] text-slate-300 font-sans">{alertLoadState === 'loading' ? 'Đang tải cảnh báo'
+              : alertLoadState === 'error' ? 'Không tải được cảnh báo'
+                : unresolvedAlerts > 0 ? 'Cảnh báo chưa xử lý xong' : 'Không có cảnh báo chưa xử lý'}</span>
           </div>
 
           <Button onClick={openNewRule} size="sm" className="bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">
@@ -491,12 +516,18 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
         </div>
       </div>
 
+      {activeMetrics.length === 0 && (
+        <p role="status" className="text-sm text-slate-600">Chưa có số đo cảm biến mới để hiển thị cho Zone này.</p>
+      )}
       {/* Sensor Live Gauge Chips matching active node sensors */}
       <div className={`grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-${Math.min(6, Math.max(2, activeMetrics.length))} gap-3`}>
         {activeMetrics.map(m => {
           const val = sensorValues[m.key];
           const Icon = m.icon;
-          const violatingRule = rules.find(r => r.enabled && r.metric === m.key && (val < r.minThreshold || val > r.maxThreshold));
+          const metricRules = rules.filter(rule => rule.metric === m.key);
+          const enabledRules = metricRules.filter(rule => rule.enabled);
+          const isOutside = (rule: AlertRule) => val !== undefined && (val < rule.minThreshold || val > rule.maxThreshold);
+          const violatingRule = enabledRules.find(isOutside) ?? metricRules.find(isOutside);
 
           return (
                   <div
@@ -520,11 +551,13 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
 
               {violatingRule ? (
                 <span className="mt-1 block text-[10px] text-rose-700 font-bold truncate">
-                  ⚠️ Vượt ngưỡng {violatingRule.minThreshold}-{violatingRule.maxThreshold}{m.unit}
+                  Vượt ngưỡng {violatingRule.minThreshold}–{violatingRule.maxThreshold}{m.unit}
+                  {!violatingRule.enabled && " · Quy tắc đang tắt"}
                 </span>
               ) : (
-                <span className="mt-1 block text-[10px] text-emerald-600 font-medium">
-                  ✓ Chuẩn an toàn
+                <span className={`mt-1 block text-[10px] font-medium ${enabledRules.length ? 'text-emerald-600' : 'text-slate-500'}`}>
+                  {enabledRules.length ? 'Trong ngưỡng cảnh báo'
+                    : metricRules.length ? 'Quy tắc đang tắt' : 'Chưa có quy tắc cảnh báo'}
                 </span>
               )}
             </div>
@@ -533,19 +566,20 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
       </div>
 
       {/* Real-time Alerts Section */}
-      {liveAlerts.filter(a => !a.acked).length > 0 && (
+      {liveAlerts.length > 0 && (
         <div className="space-y-3 order-3">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-rose-700 flex items-center gap-2">
-              <Activity size={16} className="animate-pulse" /> Cảnh báo Vi phạm Real-time ({liveAlerts.filter(a => !a.acked).length})
+              <Activity size={16} className="animate-pulse" /> Cảnh báo chưa xử lý xong ({liveAlerts.length})
             </h3>
             <button type="button" onClick={() => setLiveExpanded(v => !v)} className="text-[11px] text-slate-500 hover:text-slate-800 flex items-center gap-1">
               {liveExpanded ? 'Thu gọn' : 'Mở rộng'} {liveExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
             </button>
           </div>
 
+          {resolveError && <p role="alert" className="text-sm text-rose-700">{resolveError}</p>}
           {liveExpanded && <div className="grid grid-cols-1 gap-3">
-            {liveAlerts.filter(a => !a.acked).map(a => {
+            {liveAlerts.map(a => {
               const md = METRICS.find(m => m.key === a.metric);
               const Icon = md?.icon || Activity;
 
@@ -591,7 +625,20 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
                       <Bot size={14} className="mr-1 text-emerald-600" /> AI Tư vấn
                     </Button>
 
-                    <Button
+                    <Button size="sm" variant="outline" onClick={async () => {
+                          setResolveError(null);
+                          try {
+                            const action = window.prompt('Nhập biện pháp đã thực hiện')?.trim();
+                            if (!action) return;
+                            const notes = window.prompt('Ghi chú bổ sung (không bắt buộc)')?.trim();
+                            await alertService.resolveAlert(a.id, action, notes);
+                            setLiveAlerts(previous => previous.filter(alert => alert.id !== a.id));
+                            setHistoricAlerts(previous => previous.map(alert => alert.alertId === a.id ? { ...alert, status: 'RESOLVED' } : alert));
+                          } catch {
+                            setResolveError('Chưa thể đánh dấu cảnh báo là đã xử lý.');
+                          }
+                        }}>Đánh dấu đã xử lý</Button>
+                    {a.acked ? <span className="text-xs text-amber-800">Đã xác nhận</span> : <Button
                       size="sm"
                       onClick={async () => {
                         try {
@@ -608,7 +655,7 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
                       className="bg-slate-800 hover:bg-slate-900 text-white text-xs"
                     >
                       <CheckCircle2 size={14} className="mr-1" /> Xác nhận
-                    </Button>
+                    </Button>}
                   </div>
                 </div>
               );
@@ -650,22 +697,31 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
                   <button
                     onClick={async () => {
                       const enabled = !rule.enabled;
-                      setRules(prev => prev.map(r => r.id === rule.id ? { ...r, enabled } : r));
+                      setResolveError(null);
                       if (zoneId && /^[0-9a-f-]{36}$/i.test(rule.id)) {
                         try {
                           await alertService.updateAlertRule(zoneId, rule.id, {
                             minThreshold: rule.minThreshold,
                             maxThreshold: rule.maxThreshold,
                             severity: rule.severity === 'CRITICAL' ? 'Critical' : 'Warning',
-                            cooldownMinutes: 30,
+                            cooldownMinutes: rule.cooldownMinutes,
+                            triggerAfterViolations: rule.triggerAfterViolations,
+                            maxActionAttempts: rule.maxActionAttempts,
+                            actionActuatorId: rule.actuatorId || null,
+                            actuatorAction: rule.actionMode,
+                            actionDurationSeconds: rule.durationSeconds,
+                            actionAboveMaximum: rule.actionAboveMaximum,
+                            actionIntervalMinutes: rule.actionIntervalMinutes,
                             isActive: enabled,
                           });
+                          setRules(prev => prev.map(r => r.id === rule.id ? { ...r, enabled } : r));
                         } catch (err) {
-                          console.error('Không cập nhật được trạng thái luật cảnh báo:', err);
+                          setResolveError('Không cập nhật được trạng thái quy tắc cảnh báo.');
                         }
                       }
                     }}
                     className={`w-9 h-5 rounded-full transition-all shrink-0 relative ${rule.enabled ? 'bg-emerald-600' : 'bg-slate-300'}`}
+                    disabled={rule.isSystemGenerated}
                     title={rule.enabled ? 'Đang bật' : 'Đang tắt'}
                   >
                     <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all ${rule.enabled ? 'left-4' : 'left-0.5'}`} />
@@ -708,6 +764,7 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
 
                   <div className="flex items-center gap-1 shrink-0">
                     <button
+                      disabled={rule.isSystemGenerated}
                       onClick={() => openEditRule(rule)}
                       className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-700"
                       title="Sửa luật"
@@ -720,11 +777,7 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
                           try { await alertService.deleteAlertRule(zoneId, rule.id); } catch (err) { console.error('Không xóa được luật cảnh báo:', err); return; }
                         }
                         const refreshed = await alertService.getAlertRules(zoneId || '');
-                        setRules((refreshed || []).map((item: any) => {
-                          const metric = parameterToMetric[item.parameterCode] || item.parameterCode;
-                          const md = METRICS.find(x => x.key === metric);
-                          return { id: item.ruleId, name: `${md?.label || metric} - Cảnh báo ngưỡng`, metric, unit: md?.unit || '', minThreshold: Number(item.minThreshold), maxThreshold: Number(item.maxThreshold), zone: targetZone?.name || 'Zone hiện tại', zoneId: zoneId || '', severity: item.severity === 'Critical' ? 'CRITICAL' : 'WARNING', action: 'Gửi cảnh báo an toàn Zone', enabled: item.isActive !== false };
-                        }));
+                        setRules((refreshed || []).map(mapRule));
                       }}
                       className="p-1.5 rounded-lg hover:bg-rose-50 text-slate-400 hover:text-rose-600"
                       title="Xóa luật"
@@ -783,7 +836,7 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
                       try {
                         await alertService.acknowledgeAlert(a.alertId, 'Đã xác nhận từ Nhật ký Cảnh báo Zone');
                         setHistoricAlerts(prev => prev.map(x => x.alertId === a.alertId ? { ...x, status: 'ACKNOWLEDGED' } : x));
-                        setLiveAlerts(prev => prev.filter(x => x.id !== a.alertId));
+                        setLiveAlerts(prev => prev.map(x => x.id === a.alertId ? { ...x, acked: true } : x));
                       } catch (err) {
                         console.error('Không thể xác nhận cảnh báo:', err);
                       }
@@ -829,17 +882,6 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
         title={editingRule ? 'Chỉnh sửa Quy tắc Cảnh báo Zone' : 'Thêm Quy tắc Cảnh báo Vi khí hậu Mới'}
       >
         <div className="space-y-4 text-xs">
-          <div>
-            <label className="block font-bold text-slate-800 mb-1">Tên Quy tắc Cảnh báo *</label>
-            <input
-              type="text"
-              value={ruleForm.name || ''}
-              onChange={e => setRuleForm({ ...ruleForm, name: e.target.value })}
-              placeholder="Ví dụ: Đất quá khô – Bật máy bơm nhỏ giọt"
-              className="w-full p-2.5 border border-slate-300 rounded-xl bg-white font-medium text-xs text-slate-900 focus:border-[#119653] focus:outline-none"
-            />
-          </div>
-
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block font-bold text-slate-800 mb-1">Tham số Cảm biến *</label>
@@ -872,15 +914,16 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block font-bold text-slate-800 mb-1">Số lần vượt ngưỡng để chạy hành động</label>
-              <input type="number" min={1} max={100} value={ruleForm.triggerAfterViolations ?? 2} onChange={e => setRuleForm({ ...ruleForm, triggerAfterViolations: Number(e.target.value) })} className="w-full p-2.5 border border-slate-300 rounded-xl bg-white font-medium text-xs text-slate-900" />
+              <label className="block font-bold text-slate-800 mb-1">Số mẫu vi phạm liên tiếp để mở cảnh báo</label>
+              <input type="number" min={2} max={100} value={ruleForm.triggerAfterViolations ?? 2} onChange={e => setRuleForm({ ...ruleForm, triggerAfterViolations: Number(e.target.value) })} className="w-full p-2.5 border border-slate-300 rounded-xl bg-white font-medium text-xs text-slate-900" />
               <p className="text-[10px] text-slate-500 mt-1">Ví dụ: 2 mẫu liên tiếp.</p>
             </div>
-            <div>
-              <label className="block font-bold text-slate-800 mb-1">Số lần hành động tối đa</label>
-              <input type="number" min={1} max={20} value={ruleForm.maxActionAttempts ?? 3} onChange={e => setRuleForm({ ...ruleForm, maxActionAttempts: Number(e.target.value) })} className="w-full p-2.5 border border-slate-300 rounded-xl bg-white font-medium text-xs text-slate-900" />
-              <p className="text-[10px] text-slate-500 mt-1">Quá giới hạn sẽ đánh dấu có vấn đề.</p>
-            </div>
+            <label className="block font-bold text-slate-800">
+              Thời gian chờ giữa cảnh báo (phút)
+              <input type="number" min={1} max={1440} value={ruleForm.cooldownMinutes ?? 30}
+                onChange={e => setRuleForm({ ...ruleForm, cooldownMinutes: Number(e.target.value) })}
+                className="mt-1 w-full rounded-xl border border-slate-300 p-2.5" />
+            </label>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -904,46 +947,55 @@ export const ZoneAlertCenter: React.FC<ZoneAlertCenterProps> = ({
             </div>
           </div>
 
-          <div>
-            <label className="block font-bold text-slate-800 mb-1">Thiết bị chấp hành khi vi phạm *</label>
-            <select
-              value={ruleForm.actuatorId || ''}
-              onChange={e => setRuleForm({ ...ruleForm, actuatorId: e.target.value })}
-              className="w-full p-2.5 border border-slate-300 rounded-xl bg-white font-medium text-xs text-slate-900"
-            >
-              <option value="">-- Chọn relay/actuator của Zone --</option>
-              {zoneActuators.map((a: any) => <option key={a.actuatorId} value={a.actuatorId}>{a.name || a.actuatorCode || 'Actuator'} - Kênh {a.relayChannel ?? 1}</option>)}
+          <label className="block font-bold text-slate-800">
+            Hành động khi mở cảnh báo
+            <select className="mt-1 w-full rounded-xl border border-slate-300 p-2.5"
+              value={ruleForm.actuatorId || ''} onChange={e => setRuleForm({ ...ruleForm, actuatorId: e.target.value })}>
+              <option value="">Chỉ cảnh báo</option>
+              {zoneActuators.map((actuator: any) => (
+                <option key={actuator.actuatorId} value={actuator.actuatorId}>
+                  {actuator.name || actuator.actuatorCode || 'Relay'} · Kênh {actuator.relayChannel ?? 1}
+                </option>
+              ))}
             </select>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block font-bold text-slate-800 mb-1">Lệnh</label>
-              <select
-                value={ruleForm.actionMode || 'TurnOn'}
-                onChange={e => setRuleForm({ ...ruleForm, actionMode: e.target.value as 'TurnOn' | 'TurnOff' })}
-                className="w-full p-2.5 border border-slate-300 rounded-xl bg-white font-medium text-xs text-slate-900"
-              >
-                <option value="TurnOn">Bật relay</option>
-                <option value="TurnOff">Tắt relay</option>
-              </select>
+          </label>
+          {ruleForm.actuatorId && (
+            <div className="grid grid-cols-2 gap-3 [&_input]:block [&_input]:w-full [&_select]:block [&_select]:w-full">
+              <label>
+                Chiều vi phạm
+                <select value={ruleForm.actionAboveMaximum ? 'above' : 'below'}
+                  onChange={e => setRuleForm({ ...ruleForm, actionAboveMaximum: e.target.value === 'above' })}>
+                  <option value="below">Dưới MIN</option>
+                  <option value="above">Trên MAX</option>
+                </select>
+              </label>
+              <label>
+                Lệnh
+                <select value={ruleForm.actionMode ?? 'TurnOn'}
+                  onChange={e => setRuleForm({ ...ruleForm, actionMode: e.target.value as AlertRule['actionMode'] })}>
+                  <option value="TurnOn">Bật relay</option>
+                  <option value="TurnOff">Tắt relay</option>
+                </select>
+              </label>
+              {ruleForm.actionMode !== 'TurnOff' && (
+                <label>
+                  Thời gian chạy (giây)
+                  <input type="number" min={1} max={1800} value={ruleForm.durationSeconds ?? 60}
+                    onChange={e => setRuleForm({ ...ruleForm, durationSeconds: Number(e.target.value) })} />
+                </label>
+              )}
+              <label>
+                Tổng số lượt tối đa
+                <input type="number" min={1} max={20} value={ruleForm.maxActionAttempts ?? 3}
+                  onChange={e => setRuleForm({ ...ruleForm, maxActionAttempts: Number(e.target.value) })} />
+              </label>
+              <label>
+                Khoảng cách giữa các lượt (phút)
+                <input type="number" min={1} max={1440} value={ruleForm.actionIntervalMinutes ?? 1}
+                  onChange={e => setRuleForm({ ...ruleForm, actionIntervalMinutes: Number(e.target.value) })} />
+              </label>
             </div>
-            <div>
-              <label className="block font-bold text-slate-800 mb-1">Thời gian chạy (giây)</label>
-              <input type="number" min={1} max={1800} value={ruleForm.durationSeconds ?? 60} onChange={e => setRuleForm({ ...ruleForm, durationSeconds: Number(e.target.value) })} className="w-full p-2.5 border border-slate-300 rounded-xl bg-white font-medium text-xs text-slate-900" />
-            </div>
-          </div>
-
-          <div>
-            <label className="block font-bold text-slate-800 mb-1">Mô tả hành động</label>
-            <input
-              type="text"
-              value={ruleForm.action || ''}
-              onChange={e => setRuleForm({ ...ruleForm, action: e.target.value })}
-              placeholder="Ví dụ: Bơm tưới luống phía Tây"
-              className="w-full p-2.5 border border-slate-300 rounded-xl bg-white font-medium text-xs text-slate-900"
-            />
-          </div>
+          )}
 
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
             {ruleSaveError && <div className="mr-auto max-w-[55%] text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-2">{ruleSaveError}</div>}

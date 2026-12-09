@@ -270,6 +270,10 @@ export const AlertsPage: React.FC = () => {
                         await alertService.acknowledgeAlert(a.alertId, 'Đã tiếp nhận xử lý từ giao diện');
                       } catch (err) {
                         console.error('Failed to acknowledge alert on backend:', err);
+                        alertService.getAlerts().then(data => {
+                          if (Array.isArray(data)) setHistoricAlerts(data);
+                        }).catch(console.error);
+                        return;
                       }
                       setHistoricAlerts(p => p.map((x: any) => x.alertId === a.alertId ? { ...x, status: 'ACKNOWLEDGED' } : x));
                     }}

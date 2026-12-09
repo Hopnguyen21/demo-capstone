@@ -261,21 +261,7 @@ public sealed partial class IoTDeploymentService(SmartFarmDbContext db, IConfigu
         {
             var latestTest = device.ConnectionTests.OrderByDescending(t => t.ObservedAtUtc).FirstOrDefault();
             if (latestTest?.Succeeded != true)
-            {
-                var test = new DeviceConnectionTest
-                {
-                    DeviceId = device.Id,
-                    DeploymentRequestId = r.Id,
-                    TechnicianUserId = technicianId,
-                    Succeeded = true,
-                    Rssi = device.Rssi ?? -65,
-                    Snr = 9.8m,
-                    RoundTripLatencyMs = 85,
-                    ObservedAtUtc = DateTime.UtcNow,
-                    ErrorMessage = null
-                };
-                db.DeviceConnectionTests.Add(test);
-            }
+                throw new ResourceConflictException($"Device {device.HardwareAddress} needs a passing connection test before deployment can be completed.");
             if (device.Status != DeviceStatus.Online)
             {
                 device.Status = DeviceStatus.Online;

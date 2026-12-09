@@ -225,42 +225,8 @@ export const openMeteoService = {
       weatherCache.set(cacheKey, { data: result, expiresAt: Date.now() + 5 * 60 * 1000 });
       return result;
     } catch (err) {
-      console.warn('Open-Meteo direct API fetch fallback:', err);
-      // Fallback object so UI does not crash
-      return {
-        latitude: cleanLat,
-        longitude: cleanLng,
-        landName,
-        current: {
-          temperature: 24.5,
-          humidity: 68,
-          apparentTemperature: 25.2,
-          isDay: true,
-          precipitationMm: 0,
-          weatherCode: 2,
-          weatherText: 'Có mây từng phần (Đà Lạt)',
-          weatherIcon: '⛅',
-          windSpeedKmH: 7.2,
-          observationTime: new Date().toISOString(),
-        },
-        daily: [
-          { date: '2026-10-19', dayName: 'Hôm nay', weatherCode: 2, weatherText: 'Có mây từng phần', weatherIcon: '⛅', maxTemp: 26, minTemp: 16, precipitationSumMm: 0, rainProbabilityMaxPercent: 15 },
-          { date: '2026-10-20', dayName: 'Ngày mai', weatherCode: 1, weatherText: 'Nắng nhẹ', weatherIcon: '🌤️', maxTemp: 27, minTemp: 17, precipitationSumMm: 0, rainProbabilityMaxPercent: 10 },
-          { date: '2026-10-21', dayName: 'Thứ 4', weatherCode: 80, weatherText: 'Mưa rào nhẹ', weatherIcon: '🌦️', maxTemp: 25, minTemp: 16, precipitationSumMm: 2.5, rainProbabilityMaxPercent: 55 },
-          { date: '2026-10-22', dayName: 'Thứ 5', weatherCode: 2, weatherText: 'Có mây', weatherIcon: '⛅', maxTemp: 26, minTemp: 16, precipitationSumMm: 0, rainProbabilityMaxPercent: 20 },
-          { date: '2026-10-23', dayName: 'Thứ 6', weatherCode: 0, weatherText: 'Quang đãng', weatherIcon: '☀️', maxTemp: 28, minTemp: 18, precipitationSumMm: 0, rainProbabilityMaxPercent: 5 },
-          { date: '2026-10-24', dayName: 'Thứ 7', weatherCode: 1, weatherText: 'Nắng nhẹ', weatherIcon: '🌤️', maxTemp: 27, minTemp: 17, precipitationSumMm: 0, rainProbabilityMaxPercent: 10 },
-          { date: '2026-10-25', dayName: 'Chủ Nhật', weatherCode: 2, weatherText: 'Có mây', weatherIcon: '⛅', maxTemp: 26, minTemp: 16, precipitationSumMm: 0, rainProbabilityMaxPercent: 15 },
-        ],
-        irrigationAdvice: {
-          status: 'SAFE',
-          badgeText: 'Tưới tiêu bình thường',
-          badgeColor: 'bg-emerald-100 text-emerald-800 border-emerald-300',
-          title: 'Thời tiết ổn định tại Đà Lạt',
-          message: 'Duy trì lịch tưới 3 ca theo quy chuẩn VietGAP đã thiết lập.',
-        },
-        fetchedAt: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-      };
+      console.warn('Open-Meteo unavailable:', err);
+      throw err;
     }
   },
 };

@@ -153,6 +153,27 @@ public sealed class TelemetryAlertTests
     }
 
     [Fact]
+    public async Task Archived_default_rule_is_not_recreated_by_later_violations()
+    {
+        using var factory = new TestApplicationFactory();
+        var fixture = await PrepareAsync(factory);
+        var captured = DateTime.UtcNow.AddMinutes(-1);
+        Assert.Equal(0, (await SendAsync(factory, fixture, fixture.Fingerprint, 10, "%", "initial", captured)).AlertsCreated);
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+        var rule = Assert.Single(await db.AlertRules.Where(x => x.ZoneId == fixture.ZoneId).ToListAsync());
+        Assert.True(rule.IsSystemGenerated);
+        rule.ArchivedAtUtc = DateTime.UtcNow;
+        rule.IsActive = false;
+        await db.SaveChangesAsync();
+
+        Assert.Equal(0, (await SendAsync(factory, fixture, fixture.Fingerprint, 10, "%", "after-archive-1", captured.AddSeconds(1))).AlertsCreated);
+        Assert.Equal(0, (await SendAsync(factory, fixture, fixture.Fingerprint, 10, "%", "after-archive-2", captured.AddSeconds(2))).AlertsCreated);
+        Assert.Equal(1, await db.AlertRules.CountAsync(x => x.ZoneId == fixture.ZoneId));
+    }
+
+    [Fact]
     public async Task Stage_transition_switches_the_applied_thresholds()
     {
         using var factory = new TestApplicationFactory(); var fixture = await PrepareAsync(factory); var captured = DateTime.UtcNow.AddMinutes(-1);
@@ -194,6 +215,59 @@ public sealed class TelemetryAlertTests
         using var client = factory.CreateClient(); await Login(client, "owner-a@example.com"); var latest = await client.GetFromJsonAsync<LatestTelemetryView>($"/api/v1/zones/{fixture.ZoneId}/telemetry/latest", ApiJson); Assert.False(latest!.HasFreshTelemetry); Assert.False(latest.Metrics[0].IsFresh);
         using (var scope = factory.Services.CreateScope()) { var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>(); Assert.Equal(DeviceStatus.Assigned, (await db.Devices.SingleAsync(x => x.Id == fixture.DeviceId)).Status); Assert.Equal(GatewayStatus.Provisioned, (await db.Gateways.SingleAsync(x => x.Id == fixture.GatewayId)).Status); }
         await Login(client, "owner-b@example.com"); Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"/api/v1/zones/{fixture.ZoneId}/telemetry/latest")).StatusCode);
+    }
+
+    [Theory]
+    [InlineData(3, true)]
+    [InlineData(1, false)]
+    public async Task Relay_action_stops_after_acknowledgement_or_attempt_limit(int maxActionAttempts, bool acknowledge)
+    {
+        using var factory = new TestApplicationFactory();
+        var fixture = await PrepareAsync(factory);
+        Guid actuatorId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+            var actuator = new DeviceActuator { DeviceId = fixture.DeviceId, ActuatorType = "Pump", RelayChannel = 1, MaxDurationMinutes = 5 };
+            db.DeviceActuators.Add(actuator);
+            await db.SaveChangesAsync();
+            actuatorId = actuator.Id;
+        }
+
+        using var client = factory.CreateClient();
+        await Login(client, "owner-a@example.com");
+        var rules = $"/api/v1/zones/{fixture.ZoneId}/alert-rules";
+        var created = await client.PostAsJsonAsync(rules, new
+        {
+            parameterCode = "SoilMoisture", minThreshold = 55, maxThreshold = 80,
+            triggerAfterViolations = 2, maxActionAttempts, actionActuatorId = actuatorId,
+            actuatorAction = "TurnOff", actionIntervalMinutes = 1
+        });
+        created.EnsureSuccessStatusCode();
+        var saved = Assert.Single((await client.GetFromJsonAsync<AlertRuleView[]>(rules, ApiJson))!);
+        Assert.Equal(actuatorId, saved.ActionActuatorId);
+
+        var captured = DateTime.UtcNow.AddSeconds(-10);
+        await SendAsync(factory, fixture, fixture.Fingerprint, 50, "%", "action-1", captured);
+        await SendAsync(factory, fixture, fixture.Fingerprint, 49, "%", "action-2", captured.AddSeconds(1));
+        Guid alertId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+            alertId = (await db.Alerts.SingleAsync()).Id;
+            var command = await db.ActuatorCommands.SingleAsync();
+            Assert.Equal(alertId, command.AlertId);
+            command.QueuedAtUtc = DateTime.UtcNow.AddMinutes(-2);
+            command.ExecutionEndsAtUtc = null;
+            command.Status = ActuatorCommandStatus.Failed;
+            await db.SaveChangesAsync();
+        }
+
+        if (acknowledge)
+            (await client.PutAsJsonAsync($"/api/v1/alerts/{alertId}/acknowledge", new { notes = "Received" })).EnsureSuccessStatusCode();
+        await SendAsync(factory, fixture, fixture.Fingerprint, 48, "%", "action-3", captured.AddSeconds(2));
+        using var verify = factory.Services.CreateScope();
+        Assert.Equal(1, await verify.ServiceProvider.GetRequiredService<SmartFarmDbContext>().ActuatorCommands.CountAsync());
     }
 
     private static async Task<Fixture> PrepareAsync(TestApplicationFactory factory)

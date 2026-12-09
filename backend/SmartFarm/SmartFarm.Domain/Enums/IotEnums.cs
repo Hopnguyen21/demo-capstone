@@ -14,4 +14,4 @@ public enum DiagnosticJobStatus { Pending, Sent, Acknowledged, Failed, TimedOut,
 public enum ServiceRequestStatus { Open, Assigned, InProgress, Diagnosed, WorkCompleted, Verified, Resolved, Closed, Cancelled }
 public enum AlertSeverity { Info, Warning, Critical }
 public enum AlertStatus { Open, Acknowledged, Resolved }
-public enum AlertEventType { Created, Acknowledged, Resolved }
+public enum AlertEventType { Created, Acknowledged, Resolved, ActionQueued }

@@ -177,6 +177,7 @@ export const router = createBrowserRouter([
       { path: '/farmer/home', element: <RequireRole allowedRoles={['FARMER', 'FARM_OWNER', 'PLATFORM_ADMIN']}><FarmerHome /></RequireRole> },
       { path: '/farmer/zones', element: <RequireRole allowedRoles={['FARMER', 'FARM_OWNER', 'PLATFORM_ADMIN']}><FarmerZonesPage /></RequireRole> },
       { path: '/farmer/monitoring', element: <RequireRole allowedRoles={['FARMER', 'FARM_OWNER', 'PLATFORM_ADMIN']}><MonitoringRealtime /></RequireRole> },
+      { path: '/farmer/monitoring/history', element: <RequireRole allowedRoles={['FARMER']}><MonitoringHistory /></RequireRole> },
       { path: '/farmer/alerts', element: <RequireRole allowedRoles={['FARMER', 'FARM_OWNER', 'PLATFORM_ADMIN']}><AlertsPage /></RequireRole> },
       { path: '/farmer/tasks', element: <RequireRole allowedRoles={['FARMER', 'FARM_OWNER', 'PLATFORM_ADMIN']}><FarmerTasksPage /></RequireRole> },
       { path: '/farmer/invitations', element: <RequireRole allowedRoles={['FARMER']}><FarmerInvitationsPage /></RequireRole> },

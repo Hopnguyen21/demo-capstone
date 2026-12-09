@@ -33,6 +33,11 @@ public sealed class AlertRule : AuditableEntity
     public AlertSeverity Severity { get; set; }
     public int CooldownMinutes { get; set; } = 30;
     public int TriggerAfterViolations { get; set; } = 2;
+    public Guid? ActionActuatorId { get; set; }
+    public ActuatorCommandAction ActuatorAction { get; set; }
+    public int ActionDurationSeconds { get; set; } = 60;
+    public bool ActionAboveMaximum { get; set; }
+    public int ActionIntervalMinutes { get; set; } = 1;
     public int MaxActionAttempts { get; set; } = 3;
     public bool IsActive { get; set; } = true;
     public bool IsSystemGenerated { get; set; }

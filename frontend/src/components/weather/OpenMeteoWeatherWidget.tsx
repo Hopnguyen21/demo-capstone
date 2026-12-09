@@ -31,6 +31,7 @@ export const OpenMeteoWeatherWidget: React.FC<OpenMeteoWeatherWidgetProps> = ({
       setWeather(data);
     } catch (err) {
       console.warn('Failed to fetch Open-Meteo weather:', err);
+      setWeather(null);
     } finally {
       setIsLoading(false);
     }
@@ -49,7 +50,7 @@ export const OpenMeteoWeatherWidget: React.FC<OpenMeteoWeatherWidgetProps> = ({
     );
   }
 
-  if (!weather) return null;
+  if (!weather) return <div className={`p-4 bg-white border border-slate-200 rounded-2xl text-xs text-slate-600 ${className}`}>Không lấy được dữ liệu thời tiết từ Open-Meteo.</div>;
 
   const current = weather.current;
   const advice = weather.irrigationAdvice;

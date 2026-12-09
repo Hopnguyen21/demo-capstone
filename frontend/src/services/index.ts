@@ -1306,6 +1306,13 @@ export const alertService = {
     severity?: string;
     cooldownMinutes?: number;
     isActive?: boolean;
+    triggerAfterViolations?: number;
+    maxActionAttempts?: number;
+    actionActuatorId?: string | null;
+    actuatorAction?: string;
+    actionDurationSeconds?: number;
+    actionAboveMaximum?: boolean;
+    actionIntervalMinutes?: number;
   }) => (await apiClient.put(`/api/v1/zones/${zoneId}/alert-rules/${ruleId}`, data)).data,
   deleteAlertRule: async (zoneId: string, ruleId: string) => {
     await apiClient.delete(`/api/v1/zones/${zoneId}/alert-rules/${ruleId}`);

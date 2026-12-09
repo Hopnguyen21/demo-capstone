@@ -910,7 +910,7 @@ public sealed class QuotationService(SmartFarmDbContext db) : IQuotationService
     {
         var sr = await OwnedRequestAsync(ownerId, serviceRequestId, ct);
         var quotation = sr.Quotations.OrderByDescending(x => x.CreatedAtUtc).FirstOrDefault() ?? throw new ResourceConflictException("No quotation exists.");
-        if (!sr.IsDepositPaid && quotation.Status != "SignedByOwner" && quotation.Status != "DepositPaid")
+        if (!sr.IsDepositPaid)
             throw new ResourceConflictException("Deposit must be paid before final acceptance.");
         if (sr.IsAcceptanceSigned || sr.IsFullyPaid || (quotation.Status != "SignedByOwner" && quotation.Status != "DepositPaid"))
             throw new ResourceConflictException("Acceptance was already signed, or the contract is not in the signed-deposit state.");
