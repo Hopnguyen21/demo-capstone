@@ -1,3 +1,4 @@
+import { restoreNodeConfiguration, sensorPayload, actuatorPayload, sameSelections, sameActuators, sameQuantities } from "./nodeConfiguration";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   MapContainer,
@@ -918,13 +919,13 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
               .trim()
               .toUpperCase();
             if (!code) return;
-            const previous = componentStockByCode.get(code);
+            const previous = componentStockByCode.get(String(part.hardwareItemId || part.id));
             if (previous)
               previous.quantityInStock =
                 Number(previous.quantityInStock || 0) +
                 Number(part.quantityInStock ?? part.quantity ?? 0);
             else
-              componentStockByCode.set(code, {
+              componentStockByCode.set(String(part.hardwareItemId || part.id), {
                 ...part,
                 code,
                 quantityInStock: Number(
@@ -1214,14 +1215,8 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
                   String(device.hardwareAddress || "").toUpperCase() ===
                   String(loc.hardwareAddress || matchedDevice?.nodeCode || "").toUpperCase(),
               );
-              // `latest-by-device` already selects the latest persisted value
-              // and computes freshness on the server. Do not recalculate age
-              // with the browser clock here: timezone/clock skew could make a
-              // valid reading look offline and hide the values.
-              const hasTelemetry = effectiveMetrics.length > 0;
               const liveStatus =
-                hasTelemetry ||
-                (liveDevice && normalizeNodeStatus(liveDevice.status) === "ONLINE")
+                liveDevice && normalizeNodeStatus(liveDevice.status) === "ONLINE"
                   ? "ONLINE"
                   : "OFFLINE";
               const nodeCode =
@@ -2110,69 +2105,50 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
     setManualLongitude("");
   };
 
+  const [loadingNodeConfig, setLoadingNodeConfig] = useState(false);
+  const [nodeConfigError, setNodeConfigError] = useState("");
+  const [savingNodeConfig, setSavingNodeConfig] = useState(false);
+  const [configSensorOptions, setConfigSensorOptions] = useState<any[]>([]);
+  const [configActuatorOptions, setConfigActuatorOptions] = useState<any[]>([]);
+  const [configComponentOptions, setConfigComponentOptions] = useState<any[]>([]);
+  const configRequestVersion = useRef(0);
+  const savedNodeConfig = useRef({ sensors: [] as string[], actuators: [] as any[], components: {} as Record<string, number> });
+
   const openSensorConfiguration = async (node: SensorNode) => {
+    const version = ++configRequestVersion.current;
     setSensorConfigNode(node);
     setComponentConfigTab("SENSORS");
-    // Display/contract sensor requirements are not an existing Node
-    // configuration. Start empty and only restore sensors returned by the
-    // persisted Device record from the backend.
-    let persistedSensors: any[] = [];
-    try {
-      const farmDevices = await deviceService.getFarmDevices(request.farmId);
-      const persistedDevice = (Array.isArray(farmDevices) ? farmDevices : []).find(
-        (device: any) =>
-          String(device.deviceId || device.id) === String(node.nodeId) ||
-          String(device.hardwareAddress || "").toUpperCase() === String(node.serialNumber || node.nodeCode).toUpperCase(),
-      );
-      if (Array.isArray(persistedDevice?.sensors) && persistedDevice.sensors.length > 0) {
-        persistedSensors = persistedDevice.sensors.map((sensor: any) =>
-          typeof sensor === "string" ? { sensorType: sensor, code: sensor } : sensor,
-        );
-      }
-    } catch {
-      // Keep the already loaded GIS data as a fallback.
-    }
-    const persistedKeys = persistedSensors
-      .map((sensor: any) => sensor.code || sensor.sensorType || sensor.parameterCode)
-      .filter(Boolean)
-      .map((value: any) => normalizeSensorKey(value));
-    const selectedCodes = technicianSensorStock
-      .map((sensor: any) => ({ sensor, code: sensor.code || sensor.serialNumber || sensor.name }))
-      .filter(({ sensor, code }: any) => {
-        const key = normalizeSensorKey(code);
-        if (persistedKeys.includes(key)) return true;
-        const stockText = normalizeSensorKey(`${code} ${sensor.name || ""} ${sensor.model || ""}`);
-        if (stockText.includes("DHT11")) return persistedKeys.some((x: string) => ["TEMPERATURE", "AIRHUMIDITY"].includes(x));
-        if (stockText.includes("SOIL")) return persistedKeys.includes("SOILMOISTURE");
-        return false;
-      })
-      .map(({ code }: any) => code);
-    setSelectedSensorCodes(
-      selectedCodes.length > 0 ? selectedCodes : persistedSensors
-        .map((sensor: any) => sensor.code || sensor.sensorType || sensor.parameterCode)
-        .filter(Boolean),
-    );
+    setLoadingNodeConfig(true);
+    setNodeConfigError("");
+    setSelectedSensorCodes([]);
+    setSelectedActuators([]);
     setSelectedComponentQuantities({});
-    setSelectedActuators((node as any).actuators?.length ? (node as any).actuators.map((a: any) => ({
-      actuatorType: a.actuatorType || "RELAY",
-      relayChannel: Number(a.relayChannel || 1),
-      ratedPowerWatt: Number(a.ratedPowerWatt || 1),
-      flowRateLitersPerMinute: Number(a.flowRateLitersPerMinute || 1),
-      maxDurationMinutes: Number(a.maxDurationMinutes || 30),
-    })) : []);
-    deviceService
-      .getComponents(node.nodeId)
-      .then((rows: any[]) => {
-        const quantities: Record<string, number> = {};
-        (rows || []).forEach((row) => {
-          quantities[row.hardwareItemId] = Number(row.quantity) || 1;
-        });
-        setSelectedComponentQuantities(quantities);
-      })
-      .catch(() => undefined);
+    try {
+      const [device, components] = await Promise.all([
+        deviceService.getNodeConfiguration(node.nodeId),
+        deviceService.getComponents(node.nodeId),
+      ]);
+      if (version !== configRequestVersion.current) return;
+      const config = restoreNodeConfiguration(node.nodeId, device, components, {
+        sensors: technicianSensorStock, actuators: technicianRelayStock, components: technicianComponentStock,
+      });
+      savedNodeConfig.current = { sensors: config.selectedSensors, actuators: config.selectedActuators, components: config.quantities };
+      setConfigSensorOptions(config.sensorOptions);
+      setConfigActuatorOptions(config.actuatorOptions);
+      setConfigComponentOptions(config.componentOptions);
+      setSelectedSensorCodes(config.selectedSensors);
+      setSelectedActuators(config.selectedActuators);
+      setSelectedComponentQuantities(config.quantities);
+    } catch (error: any) {
+      if (version === configRequestVersion.current) setNodeConfigError(error?.response?.data?.detail || error.message || "Không tải được cấu hình Node.");
+    } finally {
+      if (version === configRequestVersion.current) setLoadingNodeConfig(false);
+    }
   };
 
   const closeSensorConfiguration = () => {
+    if (savingNodeConfig) return;
+    ++configRequestVersion.current;
     // Discard the draft completely. Unchecking a sensor is not persisted until
     // the user presses Save, so reopening must reload the last saved config.
     setSelectedSensorCodes([]);
@@ -2200,36 +2176,47 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
   };
 
   const saveAllNodeConfiguration = async () => {
-    if (!sensorConfigNode?.nodeId) return;
-    if (selectedSensorCodes.length === 0) {
+    if (!sensorConfigNode?.nodeId || loadingNodeConfig || nodeConfigError || savingNodeConfig) return;
+    const sensorsChanged = !sameSelections(selectedSensorCodes, savedNodeConfig.current.sensors);
+    if (sensorsChanged && selectedSensorCodes.length === 0) {
       alert("Vui lòng chọn ít nhất một cảm biến đã gán cho Node.");
+      return;
+    }
+    const actuatorsChanged = !sameActuators(selectedActuators, savedNodeConfig.current.actuators);
+    if (actuatorsChanged && (selectedActuators.length === 0 || selectedActuators.some(item => !Number.isInteger(item.relayChannel) || item.relayChannel < 1 || item.relayChannel > 8) || new Set(selectedActuators.map(item => item.relayChannel)).size !== selectedActuators.length)) {
+      alert("Cấu hình actuator cần ít nhất một mục và kênh relay không trùng nhau (1–8).");
       return;
     }
     const node = sensorConfigNode;
     const parameters = selectedSensorCodes.map((code) => {
       const requirement = contractSensorRequirements.find((sensor) => sensor.code === code);
-      const stockItem = technicianSensorStock.find((sensor: any) => String(sensor.code || sensor.serialNumber || sensor.name).toUpperCase() === String(code).toUpperCase());
-      return { code, name: stockItem?.name || requirement?.name || code, value: "Chưa có dữ liệu" };
+      const stockItem = configSensorOptions.find((sensor: any) => String(sensor.code || sensor.serialNumber || sensor.name).toUpperCase() === String(code).toUpperCase());
+      return { code: stockItem.sensorType, name: stockItem.name || stockItem.sensorType, value: "Chưa có dữ liệu" };
     });
     const components = Object.entries(selectedComponentQuantities).filter(([, quantity]) => quantity > 0).map(([hardwareItemId, quantity]) => {
-      const item = technicianComponentStock.find((stock) => String(stock.id || stock.hardwareItemId) === hardwareItemId);
-      return { hardwareItemId, componentType: String(item?.category || item?.type || "SUPPORT_COMPONENT").toUpperCase(), quantity, unit: item?.unit || "Cái" };
+      const item = configComponentOptions.find((stock) => String(stock.id || stock.hardwareItemId) === hardwareItemId);
+      return { hardwareItemId, componentType: String(item?.category || item?.type || "SUPPORT_COMPONENT").toUpperCase(), quantity, unit: item?.unit || "Cái", notes: item?.notes };
     });
+    setSavingNodeConfig(true);
     try {
-      await deviceService.configureSensors(node.nodeId, parameters.map((sensor: any) => {
-        const stock = technicianSensorStock.find((item: any) => String(item.code || item.serialNumber || item.name) === String(sensor.code));
-        const requirement = contractSensorRequirements.find((item) => item.code === sensor.code);
-        return { sensorType: sensor.code, unit: stock?.unit || requirement?.unit || "Giá trị", model: stock?.model, interface: stock?.interface, samplingIntervalSec: 60 };
-      }));
-      await deviceService.configureActuators(node.nodeId, selectedActuators.map((a: any) => ({ actuatorType: String(a.actuatorType || "RELAY"), relayChannel: Number(a.relayChannel), ratedPowerWatt: Number(a.ratedPowerWatt), flowRateLitersPerMinute: Number(a.flowRateLitersPerMinute), maxDurationMinutes: Number(a.maxDurationMinutes) })));
-      await deviceService.configureComponents(node.nodeId, components);
-      setNodes((previous) => previous.map((item) => item.nodeId === node.nodeId ? { ...item, sensorParameters: parameters, sensorsCount: parameters.length, actuators: selectedActuators } : item));
+      if (!sameSelections(selectedSensorCodes, savedNodeConfig.current.sensors)) {
+        await deviceService.configureSensors(node.nodeId, selectedSensorCodes.map(key => sensorPayload(configSensorOptions.find(item => item.code === key))));
+        savedNodeConfig.current.sensors = [...selectedSensorCodes];
+      }
+      if (!sameActuators(selectedActuators, savedNodeConfig.current.actuators)) {
+        await deviceService.configureActuators(node.nodeId, selectedActuators.map(actuatorPayload));
+        savedNodeConfig.current.actuators = selectedActuators.map(item => ({ ...item }));
+      }
+      if (!sameQuantities(selectedComponentQuantities, savedNodeConfig.current.components)) await deviceService.configureComponents(node.nodeId, components);
+      setNodes((previous) => previous.map((item) => item.nodeId === node.nodeId ? { ...item, sensorParameters: sensorsChanged ? parameters : item.sensorParameters, sensorsCount: parameters.length, actuators: selectedActuators } : item));
       setSensorConfigNode(null);
       setSuccessToast(`Đã lưu toàn bộ cấu hình cho Node [${node.nodeCode}].`);
       setTimeout(() => setSuccessToast(null), 3000);
     } catch (error: any) {
       const detail = error?.response?.data?.detail || error?.response?.data?.title || error?.message;
       alert(detail ? `Không thể lưu toàn bộ cấu hình Node: ${detail}` : "Không thể lưu toàn bộ cấu hình Node.");
+    } finally {
+      setSavingNodeConfig(false);
     }
   };
 
@@ -3163,21 +3150,23 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
         onClose={closeSensorConfiguration}
         title={`Cấu hình thiết bị cho Node ${sensorConfigNode?.nodeCode || ""}`}
       >
-        <div className="space-y-4 text-xs">
-          <div className="flex gap-2 border-b">
+        <div className="space-y-4 text-sm">
+          <p className="text-xs text-slate-500">Các mục đã gán được tích sẵn. Thay đổi chỉ áp dụng khi bạn bấm Lưu cấu hình.</p>
+          {loadingNodeConfig ? <div className="flex items-center justify-center gap-2 py-10 text-slate-500"><RefreshCw size={18} className="animate-spin" />Đang tải cấu hình đã gán…</div> : nodeConfigError ? <div role="alert" className="rounded-xl bg-rose-50 p-4 text-rose-700">{nodeConfigError}<Button variant="outline" className="mt-3" onClick={() => sensorConfigNode && void openSensorConfiguration(sensorConfigNode)}>Thử lại</Button></div> : <fieldset disabled={savingNodeConfig} className="space-y-4 min-w-0">
+          <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-100 p-1.5">
             <Button
               type="button"
               variant={componentConfigTab === "SENSORS" ? "primary" : "outline"}
               onClick={() => setComponentConfigTab("SENSORS")}
             >
-              Cảm biến
+              Cảm biến ({selectedSensorCodes.length})
             </Button>
             <Button
               type="button"
               variant={componentConfigTab === "ACTUATORS" ? "primary" : "outline"}
               onClick={() => setComponentConfigTab("ACTUATORS")}
             >
-              Rơ-le / Actuator
+              Actuator ({selectedActuators.length})
             </Button>
             <Button
               type="button"
@@ -3186,7 +3175,7 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
               }
               onClick={() => setComponentConfigTab("COMPONENTS")}
             >
-              Vật tư phụ
+              Vật tư phụ ({Object.values(selectedComponentQuantities).filter(quantity => quantity > 0).length})
             </Button>
           </div>
           {componentConfigTab === "SENSORS" ? (
@@ -3195,26 +3184,27 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
                 Chọn cảm biến từ kho Technician để gán vào đúng Node.
               </p>
               <div className="border rounded-lg divide-y">
-                {technicianSensorStock.length === 0 ? (
+                {configSensorOptions.length === 0 ? (
                   <div className="p-3 text-slate-500">
                     Kho Technician chưa có cảm biến.
                   </div>
                 ) : (
-                  technicianSensorStock.map((sensor: any) => {
+                  configSensorOptions.map((sensor: any) => {
                     const code =
                       sensor.code || sensor.serialNumber || sensor.name;
                     const quantity = Number(
                       sensor.quantityInStock ?? sensor.quantity ?? 0,
                     );
                     const exhausted =
-                      quantity < 1 && !selectedSensorCodes.includes(code);
+                      quantity < 1 && !savedNodeConfig.current.sensors.includes(code) && !selectedSensorCodes.includes(code);
                     return (
                       <label
                         key={code}
-                        className={`flex items-center gap-2 p-3 ${exhausted ? "bg-slate-50 opacity-60" : "hover:bg-emerald-50"}`}
+                        className={`flex items-center gap-3 p-4 ${selectedSensorCodes.includes(code) ? "bg-emerald-50" : exhausted ? "bg-slate-50 opacity-60" : "hover:bg-slate-50"}`}
                       >
                         <input
                           type="checkbox"
+                          className="h-4 w-4 shrink-0 accent-emerald-600"
                           checked={selectedSensorCodes.includes(code)}
                           disabled={exhausted}
                           onChange={(event) =>
@@ -3228,8 +3218,8 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
                         <span>
                           <strong>{sensor.name || code}</strong>
                           <small className="block text-slate-500">
-                            Mã: {code} · Tồn kho: {quantity}
-                            {exhausted ? " · Hết tồn" : ""}
+                            Mã: {sensor.sensorType} · Tồn kho: {quantity}
+                            {sensor.pin ? ` · Chân: ${sensor.pin}` : ""}{sensor.persisted ? " · Đã gán" : ""}{exhausted ? " · Hết tồn" : ""}
                           </small>
                         </span>
                       </label>
@@ -3237,62 +3227,47 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
                   })
                 )}
               </div>
-              <div className="flex justify-end gap-2 border-t pt-3">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={closeSensorConfiguration}
-                >
-                  Hủy
-                </Button>
-                <Button
-                  type="button"
-                  className="bg-emerald-600 text-white"
-                  onClick={saveAllNodeConfiguration}
-                >
-                  Lưu toàn bộ cấu hình Node
-                </Button>
-              </div>
+
             </>
           ) : componentConfigTab === "ACTUATORS" ? (
             <>
               <p className="text-slate-600">Chọn relay trong kho và khai báo kênh điều khiển trên Node.</p>
               <div className="border rounded-lg divide-y">
-                {technicianRelayStock.length === 0 ? (
+                {configActuatorOptions.length === 0 ? (
                   <div className="p-3 text-slate-500">Kho Technician chưa có relay.</div>
-                ) : technicianRelayStock.map((relay: any) => {
+                ) : configActuatorOptions.map((relay: any) => {
                   const code = relay.code || relay.serialNumber || relay.name;
-                  const selectedIndex = selectedActuators.findIndex((item: any) => item.actuatorType === code);
+                  const selectedIndex = selectedActuators.findIndex((item: any) => item.selectionKey === code);
                   const selected = selectedIndex >= 0;
                   const actuator = selected ? selectedActuators[selectedIndex] : null;
                   return (
-                    <div key={code} className="flex items-center gap-3 p-3">
+                    <div key={code} className={`flex flex-wrap items-center gap-3 p-4 ${selected ? "bg-emerald-50" : "hover:bg-slate-50"}`}>
                       <input
                         type="checkbox"
+                          className="h-4 w-4 shrink-0 accent-emerald-600"
                         checked={selected}
+                        aria-label={`Chọn ${relay.name || code}`}
                         onChange={(event) => setSelectedActuators((rows) => {
-                          if (event.target.checked) return [...rows, { actuatorType: code, relayChannel: 1, ratedPowerWatt: 1, flowRateLitersPerMinute: 1, maxDurationMinutes: 30 }];
-                          return rows.filter((item: any) => item.actuatorType !== code);
+                          if (event.target.checked && relay.persisted) return [...rows, { ...savedNodeConfig.current.actuators.find(item => item.selectionKey === code) }];
+                          if (event.target.checked) return [...rows, { selectionKey: code, actuatorType: relay.actuatorType, relayChannel: [1, 2, 3, 4, 5, 6, 7, 8].find(channel => !rows.some(item => item.relayChannel === channel)) || 1, ratedPowerWatt: undefined, flowRateLitersPerMinute: undefined, maxDurationMinutes: 30 }];
+                          return rows.filter((item: any) => item.selectionKey !== code);
                         })}
                       />
                       <span className="flex-1">
                         <strong>{relay.name || code}</strong>
-                        <small className="block text-slate-500">Mã: {code} · Tồn: {Number(relay.quantityInStock ?? 0)}</small>
+                        <small className="block text-slate-500">Mã: {relay.actuatorType} · Tồn: {Number(relay.quantityInStock ?? 0)}</small>
                       </span>
                       {actuator && (
                         <label className="flex items-center gap-1.5 text-[11px] text-slate-600 whitespace-nowrap">
                           <span>Kênh điều khiển</span>
-                          <input className="w-16 border rounded p-2 text-slate-900" type="number" min={1} max={8} aria-label="Kênh điều khiển" value={actuator.relayChannel} onChange={e => setSelectedActuators(rows => rows.map((item: any) => item.actuatorType === code ? { ...item, relayChannel: Number(e.target.value) } : item))} />
+                          <input className="w-16 border rounded p-2 text-slate-900" type="number" min={1} max={8} aria-label="Kênh điều khiển" value={actuator.relayChannel} onChange={e => setSelectedActuators(rows => rows.map((item: any) => item.selectionKey === code ? { ...item, relayChannel: Number(e.target.value) } : item))} />
                         </label>
                       )}
                     </div>
                   );
                 })}
               </div>
-              <div className="flex justify-end gap-2 border-t pt-3">
-                <Button type="button" variant="outline" onClick={closeSensorConfiguration}>Hủy</Button>
-                <Button type="button" className="bg-emerald-600 text-white" onClick={saveAllNodeConfiguration}>Lưu toàn bộ cấu hình Node</Button>
-              </div>
+
             </>
           ) : (
             <>
@@ -3301,12 +3276,12 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
                 Relay/van/bơm cấu hình ở nhóm actuator.
               </p>
               <div className="border rounded-lg divide-y">
-                {technicianComponentStock.length === 0 ? (
+                {configComponentOptions.length === 0 ? (
                   <div className="p-3 text-slate-500">
                     Kho Technician chưa có vật tư phụ phù hợp.
                   </div>
                 ) : (
-                  technicianComponentStock.map((item: any) => {
+                  configComponentOptions.map((item: any) => {
                     const id = String(item.id || item.hardwareItemId);
                     const quantity = Number(
                       item.quantityInStock ?? item.quantity ?? 0,
@@ -3315,15 +3290,17 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
                       selectedComponentQuantities[id] || 0,
                     );
                     return (
-                      <div key={id} className="flex items-center gap-3 p-3">
+                      <div key={id} className={`flex flex-wrap items-center gap-3 p-4 ${selected ? "bg-emerald-50" : "hover:bg-slate-50"}`}>
                         <input
                           type="checkbox"
+                          className="h-4 w-4 shrink-0 accent-emerald-600"
+                          aria-label={`Chọn ${item.name || item.code}`}
                           checked={selected > 0}
-                          disabled={quantity < 1 && selected === 0}
+                          disabled={quantity < 1 && !savedNodeConfig.current.components[id] && selected === 0}
                           onChange={(event) =>
                             setSelectedComponentQuantities((previous) => ({
                               ...previous,
-                              [id]: event.target.checked ? 1 : 0,
+                              [id]: event.target.checked ? savedNodeConfig.current.components[id] || 1 : 0,
                             }))
                           }
                         />
@@ -3338,14 +3315,15 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
                             className="w-20 border rounded p-1"
                             type="number"
                             min={1}
-                            max={quantity + selected}
+                            aria-label={`Số lượng ${item.name || item.code}`}
+                            max={quantity + (savedNodeConfig.current.components[id] || 0)}
                             value={selected}
                             onChange={(event) =>
                               setSelectedComponentQuantities((previous) => ({
                                 ...previous,
                                 [id]: Math.max(
                                   1,
-                                  Number(event.target.value) || 1,
+                                  Math.min(quantity + (savedNodeConfig.current.components[id] || 0), Number(event.target.value) || 1),
                                 ),
                               }))
                             }
@@ -3356,24 +3334,14 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
                   })
                 )}
               </div>
-              <div className="flex justify-end gap-2 border-t pt-3">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={closeSensorConfiguration}
-                >
-                  Hủy
-                </Button>
-                <Button
-                  type="button"
-                  className="bg-emerald-600 text-white"
-                  onClick={saveAllNodeConfiguration}
-                >
-                  Lưu toàn bộ cấu hình Node
-                </Button>
-              </div>
+
             </>
           )}
+          <div className="flex items-center justify-between gap-3 border-t pt-4">
+            <span className="text-xs text-slate-500">Đã chọn {selectedSensorCodes.length + selectedActuators.length + Object.values(selectedComponentQuantities).filter(q => q > 0).length} mục</span>
+            <div className="flex gap-2"><Button variant="outline" onClick={closeSensorConfiguration}>Hủy</Button><Button onClick={saveAllNodeConfiguration}>{savingNodeConfig ? "Đang lưu…" : "Lưu cấu hình"}</Button></div>
+          </div>
+          </fieldset>}
         </div>
       </Modal>
 

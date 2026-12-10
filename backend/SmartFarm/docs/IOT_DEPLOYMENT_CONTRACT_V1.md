@@ -53,6 +53,23 @@ Diagnostic endpoint #67 creates a durable asynchronous job in `Pending` state an
 
 A Device cannot be assigned twice, assigned across Farms, or assigned outside the accepted request Zone. Unassignment and decommission preserve assignment and test history.
 
+### Persisted peripheral details (#58–#60, #62–#63)
+
+Device responses retain the legacy `sensors` and `actuators` string arrays and
+add `sensorConfigurations` and `actuatorConfigurations`. These arrays contain
+the actual DeviceSensor/DeviceActuator IDs and saved settings, including sensor
+pin, model, interface, unit, range and sampling interval, and actuator relay
+channel, nullable power/flow ratings and maximum duration. No schema migration
+is required; these values already exist in the database.
+
+Configuration UI selects only records returned for the requested Device ID.
+Inventory and contract requirements are not proof of assignment. Multiple
+records of the same type remain separate; a telemetry parameter such as
+Temperature must not be interpreted as an assigned DHT11. Support components
+are matched by `hardwareItemId`, never only by product code, and retain their
+saved quantity even when stock is zero. Existing Farm/Device authorization is
+unchanged. Nullable actuator ratings remain null rather than assumed values.
+
 ## Failure and maintenance handoff
 
 Failure sets the deployment to `MaintenanceRequired` and affected installed Devices to `MaintenanceRequired`. It creates one open `ServiceRequest` with source `DeploymentFailure`, preserving the failure code, description, request, Farm, Zone and Device links. This is an explicit handoff state for Flow 8; repair/replacement execution remains in the maintenance slice.

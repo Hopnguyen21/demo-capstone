@@ -1,0 +1,58 @@
+name: smartfarm
+
+services:
+  backend:
+    image: vps-backend:latest
+    build:
+      context: ../..
+      dockerfile: deploy/vps/api.Dockerfile
+    container_name: smartfarm_backend
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:5144
+      HttpsRedirection__Enabled: "false"
+      ConnectionStrings__SmartFarmDb: "Host=smartfarm_db;Port=5432;Database=SmartFarmDB01;Username=postgres;Password=${DB_PASSWORD:?Set DB_PASSWORD}"
+      Jwt__Issuer: ${JWT_ISSUER:?Set JWT_ISSUER}
+      Jwt__Audience: ${JWT_AUDIENCE:?Set JWT_AUDIENCE}
+      Jwt__SigningKey: ${JWT_SIGNING_KEY:?Set JWT_SIGNING_KEY}
+      Jwt__AccessTokenMinutes: ${JWT_ACCESS_TOKEN_MINUTES:-60}
+      Jwt__RefreshTokenDays: ${JWT_REFRESH_TOKEN_DAYS:-7}
+      Gemini__ApiKey: ${GEMINI_API_KEY:-}
+      Gemini__Model: ${GEMINI_MODEL:-gemini-1.5-flash}
+      Cors__AllowedOrigins__0: ${SITE_ORIGIN:-http://160.191.50.86}
+      FirmwareGitHub__Repository: ${FIRMWARE_GITHUB_REPOSITORY:-Hopnguyen21/smartfarm-firmware}
+      FirmwareGitHub__Token: ${FIRMWARE_GITHUB_TOKEN:-}
+      FirmwareGitHub__WebhookSecret: ${FIRMWARE_GITHUB_WEBHOOK_SECRET:?Set FIRMWARE_GITHUB_WEBHOOK_SECRET}
+      Mqtt__Enabled: "true"
+      Mqtt__Host: ${MQTT_HOST:-160.191.50.86}
+      Mqtt__ListenAddress: 0.0.0.0
+      Mqtt__Port: "1883"
+      SimulatedIot__Enabled: "false"
+      BackupStorage__Directory: /app/backups
+    ports:
+      - "127.0.0.1:5144:5144"
+      - "${MQTT_BIND_IP:-0.0.0.0}:1883:1883"
+    volumes:
+      - backups:/app/backups
+    networks: [smartfarm_net]
+
+  frontend:
+    image: vps-frontend:latest
+    build:
+      context: ../..
+      dockerfile: deploy/vps/web.Dockerfile
+    container_name: smartfarm_frontend
+    restart: unless-stopped
+    ports:
+      - "${WEB_BIND_IP:-0.0.0.0}:80:8080"
+    networks: [smartfarm_net]
+
+networks:
+  smartfarm_net:
+    external: true
+    name: smartfarm_smartfarm_net
+
+volumes:
+  backups:
+    name: smartfarm_backups

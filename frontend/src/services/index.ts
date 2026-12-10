@@ -984,6 +984,11 @@ export const deviceService = {
     return Array.isArray(rawList) ? rawList : [];
   },
 
+  getNodeConfiguration: async (nodeId: string) => {
+    const res = await apiClient.get(`/api/v1/devices/${nodeId}`);
+    return res.data?.value ?? res.data;
+  },
+
   /** GET /api/v1/devices/{nodeId} or /nodes/{nodeId} */
   getNodeById: async (nodeId: string) => {
     try {
@@ -1008,10 +1013,13 @@ export const deviceService = {
     }
   },
 
-  configureSensors: async (deviceId: string, sensors: Array<{ sensorType: string; unit?: string; model?: string; interface?: string; samplingIntervalSec?: number }>) => {
+  configureSensors: async (deviceId: string, sensors: Array<{ sensorType: string; pin?: string | null; unit?: string; model?: string; interface?: string; minValue?: number | null; maxValue?: number | null; samplingIntervalSec?: number }>) => {
     const res = await apiClient.put(`/api/v1/devices/${deviceId}/sensors`, {
       sensors: sensors.map(sensor => ({
         sensorType: sensor.sensorType,
+        pin: sensor.pin,
+        minValue: sensor.minValue,
+        maxValue: sensor.maxValue,
         unit: sensor.unit || '',
         model: sensor.model,
         interface: sensor.interface,

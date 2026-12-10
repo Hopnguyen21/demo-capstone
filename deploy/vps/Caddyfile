@@ -1,0 +1,12 @@
+:8080 {
+	encode gzip
+	@backend path /api /api/* /health /swagger /swagger/*
+	handle @backend {
+		reverse_proxy backend:5144
+	}
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

@@ -1,0 +1,9 @@
+.git
+**/bin
+**/obj
+**/node_modules
+**/.run-logs
+**/.runlogs
+**/*.log
+**/appsettings.Development.json
+**/appsettings.Testing.json
