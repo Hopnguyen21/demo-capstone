@@ -307,9 +307,6 @@ export const FarmerZonesPage: React.FC = () => {
                             {n.hardwareAddress || 'NODE-LORA'}
                           </div>
                         </div>
-                        <span className="text-[10px] font-mono font-bold text-emerald-700 bg-white px-1.5 py-0.5 rounded border border-slate-200">
-                          🔋 {typeof n.batteryLevel === 'number' ? `${n.batteryLevel}%` : '—'}
-                        </span>
                       </div>
 
                       <div className="p-2 bg-white rounded-lg border border-slate-200 text-[10px] font-mono space-y-1">

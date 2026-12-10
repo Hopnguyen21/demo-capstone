@@ -1,8 +1,8 @@
 import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useEffect, useMemo, useState } from 'react';
-import { FileText, Download, Droplets, Zap, CheckCircle2, AlertTriangle, Info, FileSpreadsheet, ChevronDown } from 'lucide-react';
+import { FileText, Download, Zap, CheckCircle2, AlertTriangle, Info, FileSpreadsheet, ChevronDown } from 'lucide-react';
 import { Button } from '../../components/ui/BaseUI';
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, AreaChart, Area } from 'recharts';
+import { XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, AreaChart, Area } from 'recharts';
 import { useAuth } from '../../app/providers/AuthContext';
 import { reportService, extractApiError } from '../../services';
 import type { FarmOverviewReport, ResourceUsageReport, TaskReport } from '../../services';
@@ -53,7 +53,6 @@ export const ReportsPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [overview, setOverview] = useState<FarmOverviewReport | null>(null);
-  const [water, setWater] = useState<ResourceUsageReport | null>(null);
   const [power, setPower] = useState<ResourceUsageReport | null>(null);
   const [tasks, setTasks] = useState<TaskReport | null>(null);
 
@@ -67,14 +66,12 @@ export const ReportsPage: React.FC = () => {
     setError(null);
     Promise.all([
       reportService.getOverview(selectedFarmId),
-      reportService.getWater(selectedFarmId, range),
       reportService.getElectricity(selectedFarmId, range),
       reportService.getTasks(selectedFarmId, range)
     ])
-      .then(([o, w, p, t]) => {
+      .then(([o, p, t]) => {
         if (cancelled) return;
         setOverview(o);
-        setWater(w);
         setPower(p);
         setTasks(t);
       })
@@ -82,7 +79,6 @@ export const ReportsPage: React.FC = () => {
         if (cancelled) return;
         setError(extractApiError(err));
         setOverview(null);
-        setWater(null);
         setPower(null);
         setTasks(null);
       })
@@ -90,19 +86,10 @@ export const ReportsPage: React.FC = () => {
     return () => { cancelled = true; };
   }, [selectedFarmId, timeRange]);
 
-  const waterByMonth = useMemo(() => sumByMonth(water), [water]);
   const powerByMonth = useMemo(() => sumByMonth(power), [power]);
-  const zoneRows = useMemo(() => {
-    const w = sumByZone(water);
-    const p = sumByZone(power);
-    const names = [...new Set([...w.keys(), ...p.keys()])];
-    const waterTotal = [...w.values()].reduce((a, b) => a + b, 0);
-    return names
-      .map(name => ({ name, water: w.get(name) ?? 0, power: p.get(name) ?? 0, waterShare: waterTotal > 0 ? ((w.get(name) ?? 0) / waterTotal) * 100 : 0 }))
-      .sort((a, b) => b.water - a.water);
-  }, [water, power]);
+  const zoneRows = useMemo(() => [...sumByZone(power)].map(([name, power]) => ({ name, power })).sort((a, b) => b.power - a.power), [power]);
 
-  const unmeasured = (water?.unmeasuredCommandCount ?? 0) + (power?.unmeasuredCommandCount ?? 0);
+  const unmeasured = power?.unmeasuredCommandCount ?? 0;
 
   const handleExportPdf = () => {
     setIsExporting(true);
@@ -113,7 +100,7 @@ export const ReportsPage: React.FC = () => {
 
   };
 
-  type ExportType = 'full' | 'overview' | 'water' | 'electricity' | 'tasks' | 'inventory' | 'maintenance';
+  type ExportType = 'full' | 'overview' | 'electricity' | 'tasks' | 'inventory' | 'maintenance';
 
   const handleExportExcel = async (type: ExportType = 'full') => {
     if (!selectedFarmId || isExportingExcel) return;
@@ -129,9 +116,6 @@ export const ReportsPage: React.FC = () => {
       switch (type) {
         case 'overview':
           exportPromise = reportService.exportOverviewExcel(selectedFarmId);
-          break;
-        case 'water':
-          exportPromise = reportService.exportWaterExcel(selectedFarmId, range);
           break;
         case 'electricity':
           exportPromise = reportService.exportElectricityExcel(selectedFarmId, range);
@@ -172,7 +156,7 @@ export const ReportsPage: React.FC = () => {
           <div>
             <h1 className={pageTitleClassName}>Báo cáo trang trại</h1>
             <p className="text-xs text-slate-500 mt-0.5">
-              Lượng nước tưới và điện năng tính từ các lệnh điều khiển đã được thiết bị xác nhận, cùng tình hình công việc và cảnh báo của nông trại.
+              Điện năng tính từ các lệnh điều khiển đã được thiết bị xác nhận, cùng tình hình công việc và cảnh báo của nông trại.
             </p>
           </div>
         </div>
@@ -227,14 +211,6 @@ export const ReportsPage: React.FC = () => {
                 >
                   <FileSpreadsheet size={13} className="text-[#107c41]" />
                   <span>Báo cáo Tổng hợp (Full 6 Sheets)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleExportExcel('water')}
-                  className="w-full text-left px-3 py-2 hover:bg-blue-50 text-slate-700 hover:text-blue-800 flex items-center gap-2"
-                >
-                  <Droplets size={13} className="text-blue-600" />
-                  <span>Báo cáo Tiêu thụ Nước</span>
                 </button>
                 <button
                   type="button"
@@ -302,19 +278,7 @@ export const ReportsPage: React.FC = () => {
 
       {selectedFarmId && !error && (
         <>
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-            <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-500">Tổng Nước Tưới</span>
-                <div className="p-2 bg-sky-50 text-sky-600 rounded-lg"><Droplets size={18} /></div>
-              </div>
-              <div className="mt-3">
-                <div className="text-2xl font-black text-slate-900">
-                  {fmt(water?.total ?? 0)} <span className="text-sm font-normal text-slate-500">Lít</span>
-                </div>
-                <div className="text-[11px] text-slate-400 mt-1">{RANGE_LABEL[timeRange]} · {water?.countedCommandCount ?? 0} lệnh được tính</div>
-              </div>
-            </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
 
             <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs">
               <div className="flex items-center justify-between">
@@ -364,39 +328,13 @@ export const ReportsPage: React.FC = () => {
             <div className="flex items-start gap-2 p-3 rounded-xl border border-amber-200 bg-amber-50 text-xs text-amber-800">
               <Info size={14} className="mt-0.5 shrink-0" />
               <span>
-                {unmeasured} lệnh chưa được tính vì thiết bị chưa khai báo lưu lượng (L/phút) hoặc công suất định mức (W).
+                {unmeasured} lệnh chưa được tính vì thiết bị chưa khai báo công suất định mức (W).
                 Bổ sung thông số này ở thiết bị chấp hành để báo cáo đầy đủ hơn.
               </span>
             </div>
           )}
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-sm font-bold text-slate-900">Tiêu Thụ Nước Tưới Theo Tháng</h2>
-                  <p className="text-xs text-slate-500">Tính từ thời lượng lệnh tưới × lưu lượng định mức của van</p>
-                </div>
-                <span className="text-xs font-bold text-sky-700 bg-sky-50 px-2.5 py-1 rounded-lg border border-sky-100">
-                  Tổng: {fmt(water?.total ?? 0)} L
-                </span>
-              </div>
-              <div className="h-64 pt-2">
-                {waterByMonth.length === 0 ? (
-                  <div className="h-full flex items-center justify-center text-xs text-slate-400">Chưa có lệnh tưới nào được tính trong kỳ này.</div>
-                ) : (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={waterByMonth} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                      <XAxis dataKey="label" stroke="#94a3b8" fontSize={11} tickLine={false} />
-                      <YAxis stroke="#94a3b8" fontSize={11} tickLine={false} axisLine={false} />
-                      <Tooltip contentStyle={tooltipStyle} formatter={(val: number) => [`${fmt(val)} Lít`, 'Lượng nước']} />
-                      <Bar dataKey="value" fill="#0284c7" radius={[6, 6, 0, 0]} name="Lượng nước (Lít)" />
-                    </BarChart>
-                  </ResponsiveContainer>
-                )}
-              </div>
-            </div>
+          <div className="grid grid-cols-1 gap-6">
 
             <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
               <div className="flex items-center justify-between">
@@ -442,8 +380,6 @@ export const ReportsPage: React.FC = () => {
                   <thead>
                     <tr className="border-b border-slate-100 text-slate-400 font-semibold uppercase">
                       <th className="pb-3">Khu vực</th>
-                      <th className="pb-3">Tỷ trọng nước tưới</th>
-                      <th className="pb-3 text-right">Nước (Lít)</th>
                       <th className="pb-3 text-right">Điện (kWh)</th>
                     </tr>
                   </thead>
@@ -451,15 +387,6 @@ export const ReportsPage: React.FC = () => {
                     {zoneRows.map(row => (
                       <tr key={row.name} className="hover:bg-slate-50/50">
                         <td className="py-3 font-semibold text-slate-800">{row.name}</td>
-                        <td className="py-3">
-                          <div className="flex items-center gap-3">
-                            <div className="w-32 bg-slate-100 h-2 rounded-full overflow-hidden">
-                              <div className="bg-[#119653] h-full rounded-full" style={{ width: `${Math.min(100, row.waterShare)}%` }} />
-                            </div>
-                            <span className="font-medium text-slate-600">{fmt(row.waterShare, 1)}%</span>
-                          </div>
-                        </td>
-                        <td className="py-3 text-right font-medium text-slate-700">{fmt(row.water)}</td>
                         <td className="py-3 text-right font-medium text-slate-700">{fmt(row.power, 2)}</td>
                       </tr>
                     ))}

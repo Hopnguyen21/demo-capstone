@@ -1,4 +1,5 @@
 using SmartFarm.Application.Common.Interfaces;
+using Microsoft.EntityFrameworkCore;
 
 namespace SmartFarm.Api.HostedServices;
 
@@ -19,6 +20,10 @@ public sealed class ControlAutomationWorker(IServiceScopeFactory scopes, TimePro
                 var now = clock.GetUtcNow().UtcDateTime;
                 // A stale command cleanup failure must not prevent schedules from running.
                 try { await control.ExpireTimedOutAsync(now, stoppingToken); }
+                catch (DbUpdateConcurrencyException exception)
+                {
+                    logger.LogError(exception, "Control command cleanup concurrency conflict on {Entries}.", DescribeEntries(exception));
+                }
                 catch (Exception exception) { logger.LogError(exception, "Control command cleanup failed; continuing scheduled automation."); }
                 try { await control.DispatchPendingEmergencyStopsAsync(stoppingToken); }
                 catch (Exception exception) { logger.LogError(exception, "Pending emergency stop dispatch failed."); }
@@ -26,8 +31,20 @@ public sealed class ControlAutomationWorker(IServiceScopeFactory scopes, TimePro
                 catch (Exception exception) { logger.LogError(exception, "Pending command dispatch failed; continuing scheduled automation."); }
                 await control.ProcessDueSchedulesAsync(now, stoppingToken);
             }
+            catch (DbUpdateConcurrencyException exception)
+            {
+                logger.LogError(exception, "Control automation concurrency conflict on {Entries}.", DescribeEntries(exception));
+            }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
             catch (Exception exception) { logger.LogError(exception, "Control automation cycle failed."); }
         }
     }
+
+    private static string DescribeEntries(DbUpdateConcurrencyException exception) => string.Join(
+        ", ",
+        exception.Entries.Select(entry =>
+        {
+            var id = entry.Properties.FirstOrDefault(property => property.Metadata.Name == "Id")?.CurrentValue;
+            return $"{entry.Metadata.ClrType.Name}#{id ?? "unknown"}:{entry.State}";
+        }));
 }

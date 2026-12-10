@@ -380,7 +380,7 @@ export const MaintenancePage: React.FC = () => {
               className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 focus:outline-none focus:border-[#119653]"
             >
               {nodes.length > 0 ? nodes.map((n: any) => (
-                <option key={n.nodeId || n.id} value={n.nodeId || n.id}>{n.name || n.nodeCode || n.hardwareAddress || 'Node'} - Pin {n.batteryLevel ?? '—'}{n.batteryLevel !== undefined ? '%' : ''}</option>
+                <option key={n.nodeId || n.id} value={n.nodeId || n.id}>{n.name || n.nodeCode || n.hardwareAddress || 'Node'}</option>
               )) : (
                 <option value="" disabled>Chưa có Node thật trong hệ thống</option>
               )}

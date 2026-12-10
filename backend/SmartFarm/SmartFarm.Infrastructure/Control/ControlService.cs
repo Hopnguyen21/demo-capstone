@@ -347,7 +347,17 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
         var completedAutoCommands = await db.ActuatorCommands.Include(x => x.Alert)
             .Where(x => x.AlertId != null && x.Status == ActuatorCommandStatus.Acknowledged && x.ExecutionEndsAtUtc <= nowUtc && x.Alert != null && x.Alert.Status != AlertStatus.Resolved)
             .ToListAsync(ct);
-        foreach (var command in completedAutoCommands) { command.Alert!.Status = AlertStatus.Resolved; command.Alert.ResolvedAtUtc = nowUtc; command.Alert.History.Add(new AlertHistoryEvent { EventType = AlertEventType.Resolved, Notes = "Tự động hoàn tất sau khi hành động điều khiển kết thúc." }); }
+        foreach (var alert in completedAutoCommands.Select(x => x.Alert).Where(x => x is not null).DistinctBy(x => x!.Id))
+        {
+            alert!.Status = AlertStatus.Resolved;
+            alert.ResolvedAtUtc = nowUtc;
+            db.AlertHistoryEvents.Add(new AlertHistoryEvent
+            {
+                AlertId = alert.Id,
+                EventType = AlertEventType.Resolved,
+                Notes = "Tự động hoàn tất sau khi hành động điều khiển kết thúc."
+            });
+        }
         await db.SaveChangesAsync(ct); return commands.Count;
     }
 

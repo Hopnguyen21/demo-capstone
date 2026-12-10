@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { MetricCard, StatusBadge, Button } from '../../components/ui/BaseUI';
 import { supportService, deviceService } from '../../services';
 import { ServiceRequest, Gateway, SensorNode } from '../../types';
-import { Wrench, Radio, Cpu, Battery, Wifi, ShieldAlert, CpuIcon, ArrowUpRight, CheckCircle2, Layers, CheckSquare } from 'lucide-react';
+import { Wrench, Radio, Cpu, Wifi, ShieldAlert, CpuIcon, ArrowUpRight, CheckCircle2, Layers, CheckSquare } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 
 export const TechnicianDashboard: React.FC = () => {
@@ -27,7 +27,6 @@ export const TechnicianDashboard: React.FC = () => {
     }).catch(err => console.error(err));
   }, []);
 
-  const lowBatteryNodes = nodes.filter(n => typeof n.batteryLevel === 'number' && n.batteryLevel < 30);
   const weakSignalNodes = nodes.filter(n => typeof n.rssi === 'number' && n.rssi < -90);
 
   const installationRequests = requests.filter(r => r.requestType === 'INSTALLATION' || r.requestType === 'INITIAL_SETUP');

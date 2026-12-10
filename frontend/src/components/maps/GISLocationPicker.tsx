@@ -1248,11 +1248,6 @@ export const GISLocationPicker: React.FC<GISLocationPickerProps> = ({
                       <div className="text-[11px] text-slate-600 font-mono">
                         GPS: [{dev.coords[0].toFixed(5)}, {dev.coords[1].toFixed(5)}]
                       </div>
-                      {typeof dev.batteryLevel === 'number' && (
-                        <div className="text-[11px] text-slate-700 flex items-center gap-1 pt-1 border-t border-slate-100">
-                          <span>🔋 Pin:</span> <strong>{dev.batteryLevel}%</strong>
-                        </div>
-                      )}
                     </div>
                   </Popup>
                 </Marker>

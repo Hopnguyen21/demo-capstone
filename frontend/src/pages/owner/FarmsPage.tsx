@@ -2104,25 +2104,16 @@ export const FarmsPage: React.FC = () => {
                                 </div>
                               </div>
                               <div className="flex items-center gap-1.5">
-                                <span className="text-[11px] font-mono font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded border border-emerald-200">
-                                  {typeof node.batteryLevel === 'number' ? `🔋 ${node.batteryLevel}%` : 'Pin: không báo'}
-                                </span>
                                 <StatusBadge status={node.status || 'ONLINE'} />
                               </div>
                             </div>
 
                             {/* Thông tin của chính node (không có số đo riêng từng node trong API) */}
-                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-[11px]">
+                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1 text-[11px]">
                               <div className="p-2 bg-white border border-slate-200 rounded-lg">
                                 <div className="text-slate-500 text-[10px]">Vị trí GPS</div>
                                 <strong className="text-slate-800 font-mono text-[11px]">
                                   {node.gpsKnown ? `${Number(node.latitude).toFixed(5)}, ${Number(node.longitude).toFixed(5)}` : 'Chưa có'}
-                                </strong>
-                              </div>
-                              <div className="p-2 bg-white border border-slate-200 rounded-lg">
-                                <div className="text-slate-500 text-[10px]">Pin</div>
-                                <strong className="text-slate-800 font-mono text-[11px]">
-                                  {typeof node.batteryLevel === 'number' ? `${node.batteryLevel}%` : 'Không báo'}
                                 </strong>
                               </div>
                               <div className="p-2 bg-white border border-slate-200 rounded-lg">

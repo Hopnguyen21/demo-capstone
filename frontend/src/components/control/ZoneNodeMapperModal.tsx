@@ -29,7 +29,6 @@ import {
   Sparkles,
   Check,
   Droplets,
-  BatteryCharging,
   Wifi,
 } from "lucide-react";
 import { Button, Modal } from "../ui/BaseUI";
@@ -3094,11 +3093,6 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
                         </div>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
-                        {typeof n.batteryLevel === "number" && n.batteryLevel > 0 && (
-                          <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-bold font-mono">
-                            {n.batteryLevel}%
-                          </span>
-                        )}
                         <span
                           className={`text-[10px] font-bold flex items-center gap-0.5 ${n.status === "ONLINE" ? "text-emerald-700" : "text-red-700"}`}
                         >

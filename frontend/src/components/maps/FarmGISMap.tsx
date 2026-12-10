@@ -4,7 +4,7 @@ import L from 'leaflet';
 import { useAuth } from '@/app/providers/AuthContext';
 import { deviceService } from '../../services';
 import { SensorNode, Gateway } from '../../types';
-import { Radio, Cpu, Battery, Wifi, Maximize2, Move } from 'lucide-react';
+import { Radio, Cpu, Wifi, Maximize2, Move } from 'lucide-react';
 
 // Custom Map Pins
 const createCustomIcon = (color: string) => {
@@ -241,11 +241,7 @@ export const FarmGISMap: React.FC<{
                     [{node.latitude.toFixed(6)}, {node.longitude.toFixed(6)}]
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2 mt-2 pt-2 border-t border-slate-200 text-xs">
-                    <div className="flex items-center gap-1 text-slate-700">
-                      <Battery size={12} className={typeof node.batteryLevel === 'number' && node.batteryLevel < 30 ? 'text-amber-600' : 'text-emerald-600'} />
-                      <span>{typeof node.batteryLevel === 'number' ? `${node.batteryLevel}% Pin` : 'Pin: không báo'}</span>
-                    </div>
+                  <div className="grid grid-cols-1 gap-2 mt-2 pt-2 border-t border-slate-200 text-xs">
                     <div className="flex items-center gap-1 text-slate-700">
                       <Wifi size={12} className="text-sky-600" />
                       <span>{typeof node.rssi === 'number' ? `${node.rssi} dBm` : 'Tín hiệu: không báo'}</span>

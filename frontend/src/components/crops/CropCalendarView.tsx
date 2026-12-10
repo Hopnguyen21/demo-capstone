@@ -652,20 +652,7 @@ export const CropCalendarView: React.FC<CropCalendarViewProps> = ({
                     <span>phút</span>
                   </div>
                 </div>
-                <div className="flex items-center justify-between">
-                  <span>Liều lượng nước:</span>
-                  <div className="flex items-center gap-1">
-                    <input
-                      type="number"
-                      step={50}
-                      value={morning.volumeMl || 500}
-                      disabled={readOnly || !morning.enabled}
-                      onChange={(e) => handleUpdateDaySession(selectedDay, 'MORNING', { volumeMl: Number(e.target.value) })}
-                      className="w-14 px-1.5 py-0.5 border border-slate-300 rounded text-center text-xs bg-white font-bold text-slate-800"
-                    />
-                    <span>ml/gốc</span>
-                  </div>
-                </div>
+
               </div>
             </div>
 
@@ -705,20 +692,7 @@ export const CropCalendarView: React.FC<CropCalendarViewProps> = ({
                     <span>phút</span>
                   </div>
                 </div>
-                <div className="flex items-center justify-between">
-                  <span>Liều lượng nước:</span>
-                  <div className="flex items-center gap-1">
-                    <input
-                      type="number"
-                      step={50}
-                      value={noon.volumeMl || 300}
-                      disabled={readOnly || !noon.enabled}
-                      onChange={(e) => handleUpdateDaySession(selectedDay, 'NOON', { volumeMl: Number(e.target.value) })}
-                      className="w-14 px-1.5 py-0.5 border border-slate-300 rounded text-center text-xs bg-white font-bold text-slate-800"
-                    />
-                    <span>ml/gốc</span>
-                  </div>
-                </div>
+
               </div>
             </div>
 
@@ -758,20 +732,7 @@ export const CropCalendarView: React.FC<CropCalendarViewProps> = ({
                     <span>phút</span>
                   </div>
                 </div>
-                <div className="flex items-center justify-between">
-                  <span>Liều lượng nước:</span>
-                  <div className="flex items-center gap-1">
-                    <input
-                      type="number"
-                      step={50}
-                      value={afternoon.volumeMl || 400}
-                      disabled={readOnly || !afternoon.enabled}
-                      onChange={(e) => handleUpdateDaySession(selectedDay, 'AFTERNOON', { volumeMl: Number(e.target.value) })}
-                      className="w-14 px-1.5 py-0.5 border border-slate-300 rounded text-center text-xs bg-white font-bold text-slate-800"
-                    />
-                    <span>ml/gốc</span>
-                  </div>
-                </div>
+
               </div>
             </div>
           </div>

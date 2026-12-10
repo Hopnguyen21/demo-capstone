@@ -381,7 +381,6 @@ export const MonitoringRealtime: React.FC = () => {
                         : n.rows.length === 0
                           ? 'Chưa cấu hình cảm biến'
                           : `${freshCount}/${n.rows.length} số đo mới`}
-                      {typeof n.batteryLevel === 'number' ? ` · Pin ${n.batteryLevel}%` : ''}
                       {typeof n.rssi === 'number' ? ` · ${n.rssi} dBm` : ''}
                     </span>
                   </button>
