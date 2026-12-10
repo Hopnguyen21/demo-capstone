@@ -27,12 +27,12 @@ public sealed class TelemetryController(ITelemetryAlertService service) : Contro
     public async Task<ActionResult<TelemetryStatsView>> Stats(Guid zoneId, [FromQuery] int days = 7, CancellationToken ct = default) => Ok(await service.StatsAsync(User.GetUserId(), User.GetTenantId(), zoneId, days, ct));
 }
 
-[ApiController, Authorize(Roles = "FarmOwner,Farmer")]
+[ApiController, Authorize(Roles = "FarmOwner,Farmer,PlatformAdmin")]
 public sealed class AlertRulesController(ITelemetryAlertService service) : ControllerBase
 {
     // API catalog #46
     [HttpGet("api/v1/zones/{zoneId:guid}/alert-rules")]
-    public async Task<ActionResult<IReadOnlyList<AlertRuleView>>> List(Guid zoneId, CancellationToken ct) => Ok(await service.ListRulesAsync(User.GetUserId(), User.GetTenantId(), zoneId, ct));
+    public async Task<ActionResult<IReadOnlyList<AlertRuleView>>> List(Guid zoneId, CancellationToken ct) => Ok(await service.ListRulesAsync(User.GetUserId(), User.GetOptionalTenantId() ?? Guid.Empty, zoneId, ct));
 
     // API catalog #47
     [HttpPost("api/v1/zones/{zoneId:guid}/alert-rules"), Authorize(Roles = "FarmOwner")]

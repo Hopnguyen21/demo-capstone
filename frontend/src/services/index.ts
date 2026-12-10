@@ -1296,6 +1296,14 @@ export const alertService = {
     maxThreshold: number;
     severity?: string;
     cooldownMinutes?: number;
+    triggerAfterViolations?: number;
+    maxActionAttempts?: number;
+    actionActuatorId?: string | null;
+    actuatorAction?: string;
+    actionDurationSeconds?: number;
+    actionAboveMaximum?: boolean;
+    actionIntervalMinutes?: number;
+    isActive?: boolean;
   }) => {
     const res = await apiClient.post(`/api/v1/zones/${zoneId}/alert-rules`, data);
     return res.data;

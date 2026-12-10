@@ -1,15 +1,17 @@
 import React from 'react';
 import { useBusinessParameters } from '../../services/businessParameters';
-import { ShieldCheck, Zap, CloudRain, Clock, AlertTriangle, AlertOctagon } from 'lucide-react';
+import { ShieldCheck, Zap, CloudRain, Clock, AlertTriangle, AlertOctagon, RotateCw } from 'lucide-react';
 import { Button } from '../ui/BaseUI';
 
 interface SafetyInterlockRulesCardProps {
   onEmergencyStopAll?: () => void;
+  onResumeOperations?: () => void;
   isEmergencyStopActive?: boolean;
 }
 
 export const SafetyInterlockRulesCard: React.FC<SafetyInterlockRulesCardProps> = ({
   onEmergencyStopAll,
+  onResumeOperations,
   isEmergencyStopActive = false
 }) => {
   const rainPct = useBusinessParameters().rainGuardThresholdPercent;
@@ -24,21 +26,21 @@ export const SafetyInterlockRulesCard: React.FC<SafetyInterlockRulesCardProps> =
             </h3>
           </div>
           <p className="text-xs text-slate-600 mt-1">
-            Hệ thống tự động thực thi 5 quy tắc bảo vệ phần cứng và hoãn lịch tưới khi thời tiết bất lợi.
+            {isEmergencyStopActive ? 'Đang khóa vận hành khẩn cấp. Kiểm tra tình trạng thiết bị rồi cho phép hoạt động lại.' : 'Các liên động được kiểm tra ở máy chủ; lịch tưới tuân theo ngưỡng mưa cấu hình.'}
           </p>
         </div>
 
         {/* Emergency Stop All Button (BR-CANCEL-01) */}
         <div>
-          <Button
-            variant="danger"
-            size="md"
-            className="font-bold shadow-md animate-pulse"
-            onClick={onEmergencyStopAll}
-          >
-            <AlertOctagon size={16} className="mr-1.5" />
-            HỦY LỆNH KHẨN CẤP (STOP ALL)
-          </Button>
+          {isEmergencyStopActive ? (
+            <Button variant="outline" size="md" className="font-bold shadow-md" onClick={onResumeOperations}>
+              <RotateCw size={16} className="mr-1.5" /> CHO PHÉP VẬN HÀNH LẠI
+            </Button>
+          ) : (
+            <Button variant="danger" size="md" className="font-bold shadow-md" onClick={onEmergencyStopAll}>
+              <AlertOctagon size={16} className="mr-1.5" /> DỪNG KHẨN CẤP (STOP ALL)
+            </Button>
+          )}
         </div>
       </div>
 

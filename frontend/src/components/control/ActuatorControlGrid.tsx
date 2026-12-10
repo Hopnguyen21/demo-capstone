@@ -49,17 +49,20 @@ export const ActuatorControlGrid: React.FC<ActuatorControlGridProps> = ({
   // Helper to check interlock safety rule (BR-INTERLOCK-01: Disallow >= 2 pumps >= 500W simultaneously)
   const checkInterlockSafety = (actuator: Actuator, state: 'ON' | 'OFF'): boolean => {
     if (state === 'OFF') return true;
-    if (actuator.actuatorType !== 'PUMP') return true;
+    if (actuator.actuatorType !== 'PUMP' || (actuator.ratedPowerWatt ?? 0) < 500) return true;
 
-    // Check if another pump is currently running ON
+    // Match the server interlock: only two >=500W pumps in the same farm
+    // may not run together. Treat an accepted pending ON as already active.
     const otherPumpsRunning = effectiveActuators.filter(a => 
       a.actuatorId !== actuator.actuatorId && 
       a.actuatorType === 'PUMP' && 
-      a.status === 'ON'
+      (a.ratedPowerWatt ?? 0) >= 500 &&
+      (actuator.farmId ? a.farmId === actuator.farmId : !!actuator.zoneId && a.zoneId === actuator.zoneId) &&
+      (a.status === 'ON' || a.pendingAction === 'TurnOn')
     );
 
     if (otherPumpsRunning.length >= 1) {
-      setInterlockError(`Khóa an toàn công suất: Không kích hoạt đồng thời 2 bơm công suất lớn trong cùng hệ thống. Bơm [${otherPumpsRunning[0].name}] đang hoạt động!`);
+      setInterlockError(`Khóa an toàn công suất: bơm [${otherPumpsRunning[0].name}] công suất từ 500W đang chạy hoặc chờ chạy trong cùng farm.`);
       return false;
     }
 

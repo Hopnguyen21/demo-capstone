@@ -196,11 +196,33 @@ public sealed class TelemetryAlertService(
                 if (state.ConsecutiveViolationCount < rule.TriggerAfterViolations)
                     continue;
 
-                var hasOpenAlert = await db.Alerts.AnyAsync(x => x.ZoneId == envelope.ZoneId &&
+                var openAlert = await db.Alerts.FirstOrDefaultAsync(x => x.ZoneId == envelope.ZoneId &&
                     x.AlertRuleId == rule.Id &&
                     x.ParameterCode == input.ParameterCode && x.Severity == rule.Severity && x.Status != AlertStatus.Resolved, ct);
                 var cooldownActive = state.LastAlertAtUtc.HasValue && state.LastAlertAtUtc.Value.AddMinutes(rule.CooldownMinutes) > now;
-                if (hasOpenAlert || cooldownActive) continue;
+                if (openAlert is not null)
+                {
+                    if (openAlert.Status == AlertStatus.Open && !cooldownActive)
+                    {
+                        var recipients = await db.AppUsers.AsNoTracking()
+                            .Where(u => u.TenantId == device.Farm.TenantId &&
+                                (u.Role == UserRole.FarmOwner ||
+                                 (u.Role == UserRole.Farmer && u.ZoneAccesses.Any(za => za.ZoneId == envelope.ZoneId))))
+                            .Select(u => new { u.Id, u.Role }).ToListAsync(ct);
+                        foreach (var recipient in recipients)
+                            await notifications.CreateNotificationAsync(new(
+                                recipient.Id, device.Farm.TenantId,
+                                $"Cảnh báo vẫn chưa được xác nhận ({activeZone.Name})",
+                                $"{input.ParameterCode} tiếp tục vượt ngưỡng: {input.Value}{input.Unit}. Vui lòng kiểm tra và xác nhận cảnh báo.",
+                                NotificationType.Alert, rule.Severity,
+                                recipient.Role == UserRole.Farmer ? "/farmer/alerts" : "/owner/alerts",
+                                openAlert.Id.ToString()), ct);
+                        state.LastAlertAtUtc = now;
+                        state.ConsecutiveViolationCount = 0;
+                    }
+                    continue;
+                }
+                if (cooldownActive) continue;
 
                 var alert = new Alert
                 {

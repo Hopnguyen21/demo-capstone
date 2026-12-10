@@ -153,6 +153,50 @@ public sealed class TelemetryAlertTests
     }
 
     [Fact]
+    public async Task Open_alert_sends_another_notification_after_cooldown_until_acknowledged()
+    {
+        using var factory = new TestApplicationFactory();
+        var fixture = await PrepareAsync(factory);
+        var captured = DateTime.UtcNow.AddMinutes(-1);
+        await SendAsync(factory, fixture, fixture.Fingerprint, 10, "%", "reminder-1", captured);
+        await SendAsync(factory, fixture, fixture.Fingerprint, 10, "%", "reminder-2", captured.AddSeconds(1));
+
+        Guid alertId;
+        int initialNotifications;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+            alertId = (await db.Alerts.SingleAsync()).Id;
+            initialNotifications = await db.Notifications.CountAsync(x => x.ReferenceId == alertId.ToString());
+            var state = await db.AlertRuleEvaluationStates.SingleAsync();
+            state.LastAlertAtUtc = DateTime.UtcNow.AddMinutes(-31);
+            await db.SaveChangesAsync();
+        }
+
+        await SendAsync(factory, fixture, fixture.Fingerprint, 10, "%", "reminder-3", captured.AddSeconds(2));
+        await SendAsync(factory, fixture, fixture.Fingerprint, 10, "%", "reminder-4", captured.AddSeconds(3));
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+            Assert.Single(await db.Alerts.ToListAsync());
+            Assert.True(await db.Notifications.CountAsync(x => x.ReferenceId == alertId.ToString()) > initialNotifications);
+            var state = await db.AlertRuleEvaluationStates.SingleAsync();
+            state.LastAlertAtUtc = DateTime.UtcNow.AddMinutes(-31);
+            await db.SaveChangesAsync();
+        }
+
+        using var client = factory.CreateClient();
+        await Login(client, "owner-a@example.com");
+        (await client.PutAsJsonAsync($"/api/v1/alerts/{alertId}/acknowledge", new { notes = "Received" })).EnsureSuccessStatusCode();
+        using var beforeScope = factory.Services.CreateScope();
+        var before = await beforeScope.ServiceProvider.GetRequiredService<SmartFarmDbContext>().Notifications.CountAsync();
+        await SendAsync(factory, fixture, fixture.Fingerprint, 10, "%", "reminder-5", captured.AddSeconds(4));
+        await SendAsync(factory, fixture, fixture.Fingerprint, 10, "%", "reminder-6", captured.AddSeconds(5));
+        using var afterScope = factory.Services.CreateScope();
+        Assert.Equal(before, await afterScope.ServiceProvider.GetRequiredService<SmartFarmDbContext>().Notifications.CountAsync());
+    }
+
+    [Fact]
     public async Task Archived_default_rule_is_not_recreated_by_later_violations()
     {
         using var factory = new TestApplicationFactory();

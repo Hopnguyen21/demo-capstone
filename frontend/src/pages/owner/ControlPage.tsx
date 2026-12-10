@@ -106,6 +106,19 @@ export const ControlPage: React.FC = () => {
     }
   };
 
+  const handleResumeOperations = async () => {
+    try {
+      const result = await controlService.resumeOperations();
+      setNotification({ type: 'success', message: result.message });
+      await loadData();
+    } catch (error: any) {
+      setNotification({
+        type: 'error',
+        message: error?.response?.data?.detail || 'Chưa thể cho phép vận hành lại.',
+      });
+    }
+  };
+
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-10">
       <PageHeader>
@@ -131,15 +144,7 @@ export const ControlPage: React.FC = () => {
             DỪNG KHẨN CẤP TOÀN BỘ
           </Button>
               {actuators.some(actuator => actuator.emergencyLocked) && (
-                <button type="button" className="rounded-lg border px-3 py-2 text-xs font-semibold" onClick={async () => {
-                  try {
-                    const result = await controlService.resumeOperations();
-                    setNotification({ type: 'success', message: result.message });
-                    await loadData();
-                  } catch {
-                    setNotification({ type: 'error', message: 'Chưa thể cho phép vận hành lại.' });
-                  }
-                }}>Cho phép vận hành lại</button>
+                <button type="button" className="rounded-lg border px-3 py-2 text-xs font-semibold" onClick={handleResumeOperations}>Cho phép vận hành lại</button>
               )}
         </div>
       </PageHeader>
@@ -242,6 +247,8 @@ export const ControlPage: React.FC = () => {
       {activeTab === 'SAFETY' && (
         <SafetyInterlockRulesCard
           onEmergencyStopAll={handleEmergencyStop}
+          onResumeOperations={handleResumeOperations}
+          isEmergencyStopActive={actuators.some(actuator => actuator.emergencyLocked)}
         />
       )}
 

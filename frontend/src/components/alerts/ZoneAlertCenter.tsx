@@ -17,6 +17,7 @@ export interface ZoneAlertCenterProps {
   scopeLevel?: 'ZONE' | 'FIELD' | 'FARM' | 'GLOBAL' | 'FARMER';
   nodes?: any[];
   onNavigateToControl?: () => void;
+  canManageRules?: boolean;
 }
 
 interface AlertRule {
@@ -61,8 +62,8 @@ export const METRICS = [
   { key: 'humidity', label: 'Độ ẩm KK', unit: '%', icon: Wind, color: 'teal', baseVal: 72, min: 0, max: 100 },
   { key: 'soil_moisture', label: 'Độ ẩm đất', unit: '%', icon: Droplets, color: 'sky', baseVal: 65, min: 0, max: 100 },
   { key: 'light', label: 'Ánh sáng', unit: 'lux', icon: Sun, color: 'yellow', baseVal: 18000, min: 0, max: 100000 },
-  { key: 'co2', label: 'CO₂', unit: 'ppm', icon: Cpu, color: 'violet', baseVal: 420, min: 300, max: 5000 },
-  { key: 'battery', label: 'Pin Node', unit: '%', icon: Zap, color: 'emerald', baseVal: 78, min: 0, max: 100 },
+  { key: 'ph', label: 'Độ pH', unit: 'pH', icon: Activity, color: 'violet', baseVal: 6.5, min: 0, max: 14 },
+  { key: 'ec', label: 'Độ dẫn điện', unit: 'µS/cm', icon: Zap, color: 'emerald', baseVal: 1200, min: 0, max: 10000 },
 ];
 
 const ICON_COLOR: Record<string, string> = {
@@ -73,14 +74,6 @@ const ICON_COLOR: Record<string, string> = {
   emerald: 'text-emerald-600 bg-emerald-100 border-emerald-200',
   violet: 'text-violet-600 bg-violet-100 border-violet-200',
 };
-
-const DEFAULT_ZONE_RULES: AlertRule[] = [
-  { id: 'r1', name: 'Đất khô – Tự động bật máy bơm tưới', metric: 'soil_moisture', unit: '%', minThreshold: 45, maxThreshold: 90, zone: 'Nhà màng 01 - Cà chua A', zoneId: 'zone-01', severity: 'WARNING', action: 'Bật máy bơm tưới nhỏ giọt', enabled: true },
-  { id: 'r2', name: 'Nhiệt độ quá cao – Bật quạt thông gió', metric: 'temperature', unit: '°C', minThreshold: 15, maxThreshold: 34, zone: 'Nhà màng 01 - Cà chua A', zoneId: 'zone-01', severity: 'CRITICAL', action: 'Bật quạt đối lưu & Phun sương', enabled: true },
-  { id: 'r3', name: 'Độ ẩm không khí thấp – Phun sương', metric: 'humidity', unit: '%', minThreshold: 55, maxThreshold: 95, zone: 'Nhà màng 02 - Dưa lưới B', zoneId: 'zone-02', severity: 'WARNING', action: 'Bật phun sương vi khí hậu', enabled: true },
-  { id: 'r4', name: 'Nhiệt độ nhà màng Ớt quá cao', metric: 'temperature', unit: '°C', minThreshold: 18, maxThreshold: 33, zone: 'Nhà màng 03 - Ớt C', zoneId: 'zone-03', severity: 'CRITICAL', action: 'Bật quạt thông gió & cắt nắng', enabled: true },
-  { id: 'r5', name: 'Pin Node LoRa yếu', metric: 'battery', unit: '%', minThreshold: 20, maxThreshold: 100, zone: 'Tất cả các Zone', zoneId: 'all', severity: 'CRITICAL', action: 'Gửi thông báo Kỹ thuật viên thay Pin', enabled: true },
-];
 
 function fmtVal(val: number, key: string) {
   if (key === 'light') return val >= 1000 ? `${(val / 1000).toFixed(1)}k` : val.toFixed(0);
@@ -120,7 +113,8 @@ const ZoneAlertDetails: React.FC<ZoneAlertCenterProps> = ({
   fieldId,
   scopeLevel = 'ZONE',
   nodes: passedNodes,
-  onNavigateToControl
+  onNavigateToControl,
+  canManageRules = true,
 }) => {
   const { zones: authZones } = useAuth();
   const targetZone = authZones.find(z => z.zoneId === zoneId) || (zoneId ? { zoneId, name: `Zone ${zoneId}`, currentCrop: undefined } : null);
@@ -193,6 +187,8 @@ const ZoneAlertDetails: React.FC<ZoneAlertCenterProps> = ({
     soil_moisture: 'SoilMoisture',
     humidity: 'AirHumidity',
     light: 'LightIntensity',
+    ph: 'Ph',
+    ec: 'Ec',
   };
 
   const parameterToMetric: Record<string, string> = {
@@ -200,7 +196,31 @@ const ZoneAlertDetails: React.FC<ZoneAlertCenterProps> = ({
     SoilMoisture: 'soil_moisture',
     AirHumidity: 'humidity',
     LightIntensity: 'light',
+    Ph: 'ph',
+    Ec: 'ec',
   };
+
+  const [ruleMetrics, setRuleMetrics] = useState<typeof METRICS>([]);
+  const [ruleLoadError, setRuleLoadError] = useState<string | null>(null);
+  const [rulesLoadError, setRulesLoadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!zoneId || !canManageRules) {
+      setRuleMetrics([]);
+      return;
+    }
+    let cancelled = false;
+    deviceService.getIoTRequirements(zoneId).then((requirements: any) => {
+      if (cancelled) return;
+      const parameters = new Set((requirements?.parameters || []).map((value: unknown) => String(value)));
+      setRuleMetrics(METRICS.filter(metric => parameters.has(metricToParameter[metric.key])));
+    }).catch((err: any) => {
+      if (cancelled) return;
+      setRuleMetrics([]);
+      setRuleLoadError(err?.response?.data?.detail || 'Zone cần có vụ mùa đang canh tác trước khi cấu hình cảnh báo.');
+    });
+    return () => { cancelled = true; };
+  }, [zoneId, canManageRules]);
 
   // Rules in this panel must come from the backend; the old implementation
   // only changed React state, so nothing was persisted or evaluated by IoT.
@@ -209,9 +229,11 @@ const ZoneAlertDetails: React.FC<ZoneAlertCenterProps> = ({
     alertService.getAlertRules(zoneId).then((items: any[]) => {
       if (!Array.isArray(items)) return;
       setRules(items.map(mapRule));
+      setRulesLoadError(null);
     }).catch(err => {
       console.error('Không tải được luật cảnh báo Zone:', err);
       setRules([]);
+      setRulesLoadError(err?.response?.data?.detail || 'Không tải được quy tắc cảnh báo của Zone.');
     });
   }, [zoneId, targetZone?.name]);
 
@@ -317,7 +339,7 @@ const ZoneAlertDetails: React.FC<ZoneAlertCenterProps> = ({
         const next: Record<string, number> = {};
         (latest.metrics || []).forEach((metric: any) => {
           const code = String(metric.parameterCode || '').toLowerCase();
-          const key = code === 'temperature' ? 'temperature' : code === 'airhumidity' ? 'humidity' : code === 'soilmoisture' ? 'soil_moisture' : code === 'lightintensity' ? 'light' : null;
+          const key = code === 'temperature' ? 'temperature' : code === 'airhumidity' ? 'humidity' : code === 'soilmoisture' ? 'soil_moisture' : code === 'lightintensity' ? 'light' : code === 'ph' ? 'ph' : code === 'ec' ? 'ec' : null;
           if (key && Number.isFinite(Number(metric.value)) && metric.isFresh !== false) next[key] = Number(metric.value);
         });
         setTelemetryMetricKeys(new Set(Object.keys(next)));
@@ -382,7 +404,8 @@ const ZoneAlertDetails: React.FC<ZoneAlertCenterProps> = ({
   }, [zoneId, targetZone?.name]);
 
   const openNewRule = () => {
-    const firstMetric = activeMetrics[0] || METRICS[0];
+    if (!canManageRules || ruleMetrics.length === 0) return;
+    const firstMetric = ruleMetrics[0] || METRICS[0];
     setEditingRule(null);
     setRuleSaveError(null);
     setRuleForm({
@@ -413,7 +436,7 @@ const ZoneAlertDetails: React.FC<ZoneAlertCenterProps> = ({
   };
 
   const saveRule = async () => {
-    const m = activeMetrics.find(x => x.key === ruleForm.metric) || METRICS.find(x => x.key === ruleForm.metric);
+    const m = ruleMetrics.find(x => x.key === ruleForm.metric) || METRICS.find(x => x.key === ruleForm.metric);
     const rule: AlertRule = {
       id: editingRule?.id || `r-${Date.now()}`,
       name: m?.label || ruleForm.metric || 'Cảnh báo ngưỡng',
@@ -433,6 +456,9 @@ const ZoneAlertDetails: React.FC<ZoneAlertCenterProps> = ({
 
     try {
       if (!zoneId) throw new Error('Zone chưa được xác định.');
+      if (!canManageRules) throw new Error('Tài khoản này chỉ được xem cảnh báo.');
+      if (!metricToParameter[rule.metric] || !ruleMetrics.some(x => x.key === rule.metric))
+        throw new Error('Tham số chưa nằm trong yêu cầu cảm biến của vụ mùa hiện tại tại Zone này.');
       // The alert-rule API is intentionally tied to the active Growth Stage.
       // Check it here so the modal reports the real prerequisite instead of
       // showing ASP.NET's generic validation title.
@@ -510,12 +536,13 @@ const ZoneAlertDetails: React.FC<ZoneAlertCenterProps> = ({
                 : unresolvedAlerts > 0 ? 'Cảnh báo chưa xử lý xong' : 'Không có cảnh báo chưa xử lý'}</span>
           </div>
 
-          <Button onClick={openNewRule} size="sm" className="bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">
+          {canManageRules && <Button onClick={openNewRule} size="sm" disabled={ruleMetrics.length === 0} className="bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">
             <Plus size={14} className="mr-1" /> Thêm Luật Cảnh báo Zone
-          </Button>
+          </Button>}
         </div>
       </div>
 
+      {(ruleLoadError || rulesLoadError) && <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{ruleLoadError || rulesLoadError}</p>}
       {activeMetrics.length === 0 && (
         <p role="status" className="text-sm text-slate-600">Chưa có số đo cảm biến mới để hiển thị cho Zone này.</p>
       )}
@@ -670,15 +697,15 @@ const ZoneAlertDetails: React.FC<ZoneAlertCenterProps> = ({
           <div className="flex items-center gap-2 font-bold text-sm">
             <Settings size={16} className="text-white" /> Cấu hình Quy tắc Cảnh báo An toàn Zone ({displayRules.length} luật đã cấu hình)
           </div>
-          <Button onClick={openNewRule} size="sm" className="bg-white/20 hover:bg-white/30 border border-white/30 text-white text-xs font-semibold">
+          {canManageRules && <Button onClick={openNewRule} size="sm" disabled={ruleMetrics.length === 0} className="bg-white/20 hover:bg-white/30 border border-white/30 text-white text-xs font-semibold">
             <Plus size={13} className="mr-1" /> Thêm quy tắc mới
-          </Button>
+          </Button>}
         </div>
 
         <div className="divide-y divide-slate-100">
           {displayRules.length === 0 ? (
             <div className="p-6 text-center text-slate-500 text-xs italic">
-              Chưa có luật cảnh báo nào được cấu hình cho zone này. Bấm "Thêm quy tắc mới" để thiết lập ngưỡng an toàn!
+              {canManageRules ? 'Chưa có luật cảnh báo nào được cấu hình cho Zone này.' : 'Zone này chưa có quy tắc cảnh báo đã lưu.'}
             </div>
           ) : (
             displayRules.map(rule => {
@@ -694,7 +721,7 @@ const ZoneAlertDetails: React.FC<ZoneAlertCenterProps> = ({
                     }`}
                 >
                   {/* Toggle Switch */}
-                  <button
+                  {canManageRules && <button
                     onClick={async () => {
                       const enabled = !rule.enabled;
                       setResolveError(null);
@@ -725,7 +752,7 @@ const ZoneAlertDetails: React.FC<ZoneAlertCenterProps> = ({
                     title={rule.enabled ? 'Đang bật' : 'Đang tắt'}
                   >
                     <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all ${rule.enabled ? 'left-4' : 'left-0.5'}`} />
-                  </button>
+                  </button>}
 
                   <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border ${ICON_COLOR[md?.color || 'sky']}`}>
                     <Icon size={16} />
@@ -763,15 +790,15 @@ const ZoneAlertDetails: React.FC<ZoneAlertCenterProps> = ({
                   </div>
 
                   <div className="flex items-center gap-1 shrink-0">
-                    <button
+                    {canManageRules && <button
                       disabled={rule.isSystemGenerated}
                       onClick={() => openEditRule(rule)}
                       className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-700"
                       title="Sửa luật"
                     >
                       <Edit3 size={15} />
-                    </button>
-                    <button
+                    </button>}
+                    {canManageRules && <button
                       onClick={async () => {
                         if (zoneId && /^[0-9a-f-]{36}$/i.test(rule.id)) {
                           try { await alertService.deleteAlertRule(zoneId, rule.id); } catch (err) { console.error('Không xóa được luật cảnh báo:', err); return; }
@@ -783,7 +810,7 @@ const ZoneAlertDetails: React.FC<ZoneAlertCenterProps> = ({
                       title="Xóa luật"
                     >
                       <Trash2 size={15} />
-                    </button>
+                    </button>}
                   </div>
                 </div>
               );
@@ -886,14 +913,14 @@ const ZoneAlertDetails: React.FC<ZoneAlertCenterProps> = ({
             <div>
               <label className="block font-bold text-slate-800 mb-1">Tham số Cảm biến *</label>
               <select
-                value={ruleForm.metric || activeMetrics[0]?.key || 'temperature'}
+                value={ruleForm.metric || ruleMetrics[0]?.key || 'temperature'}
                 onChange={e => {
-                  const m = activeMetrics.find(x => x.key === e.target.value) || METRICS.find(x => x.key === e.target.value);
+                  const m = ruleMetrics.find(x => x.key === e.target.value) || METRICS.find(x => x.key === e.target.value);
                   setRuleForm({ ...ruleForm, metric: e.target.value, unit: m?.unit || '%' });
                 }}
                 className="w-full p-2.5 border border-slate-300 rounded-xl bg-white font-medium text-xs text-slate-900 focus:border-[#119653] focus:outline-none"
               >
-                {activeMetrics.map(m => (
+                {ruleMetrics.map(m => (
                   <option key={m.key} value={m.key}>{m.label} ({m.unit})</option>
                 ))}
               </select>
