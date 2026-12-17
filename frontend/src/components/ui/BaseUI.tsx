@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useId } from 'react';
 import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
+import { X } from 'lucide-react';
 
 export function cn(...inputs: any[]) {
   return twMerge(clsx(inputs));
@@ -200,10 +201,22 @@ export const Modal: React.FC<{
   onClose: () => void;
   title: string;
   size?: 'md' | 'lg' | 'xl' | 'full';
+  canClose?: boolean;
   children: React.ReactNode;
-}> = ({ isOpen, onClose, title, size = 'md', children }) => {
+}> = ({ isOpen, onClose, title, size = 'md', canClose = true, children }) => {
+  const titleId = useId();
+
+  useEffect(() => {
+    if (!isOpen || !canClose) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, canClose, onClose]);
+
   if (!isOpen) return null;
-  
+
   const sizeClasses = {
     md: 'max-w-xl',
     lg: 'max-w-4xl',
@@ -212,12 +225,28 @@ export const Modal: React.FC<{
   };
 
   return (
-    <div className="fixed inset-0 z-[999999] flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/50 backdrop-blur-xs">
-      <div className={cn("w-full bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200 text-slate-900 flex flex-col max-h-[90vh]", sizeClasses[size])}>
+    <div
+      className="fixed inset-0 z-[999999] flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/50 backdrop-blur-xs"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && canClose) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className={cn("w-full bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200 text-slate-900 flex flex-col max-h-[90vh]", sizeClasses[size])}
+      >
         <div className="flex items-center justify-between p-3.5 sm:p-4 border-b border-slate-100 bg-slate-50 shrink-0">
-          <h3 className="text-base sm:text-lg font-bold text-slate-900 truncate pr-2">{title}</h3>
-          <button onClick={onClose} className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-200 shrink-0 transition-colors">
-            ✕
+          <h3 id={titleId} className="text-base sm:text-lg font-bold text-slate-900 truncate pr-2">{title}</h3>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={!canClose}
+            aria-label="Đóng"
+            className="p-2 text-slate-500 hover:text-slate-800 rounded-lg hover:bg-slate-200/80 shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <X size={18} aria-hidden="true" />
           </button>
         </div>
         <div className={cn("p-4 sm:p-5 overflow-y-auto", size === 'full' ? 'flex-1' : 'max-h-[calc(90vh-4rem)]')}>{children}</div>

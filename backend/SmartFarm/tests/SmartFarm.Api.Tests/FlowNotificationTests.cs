@@ -50,6 +50,7 @@ public class FlowNotificationTests
         var adminNotes = await NotificationsAsync(factory, "admin@example.com", NotificationType.StockOut);
         Assert.Single(adminNotes);
         Assert.Equal(voucherId.ToString(), adminNotes[0].ReferenceId);
+        Assert.Equal("/admin/stock-outs", adminNotes[0].TargetUrl); // Admin mở trang duyệt phiếu
         Assert.Empty(await NotificationsAsync(factory, "technician@example.com", NotificationType.StockOut)); // tự gửi thì không tự báo
 
         await LoginAsync(client, "admin@example.com");
@@ -58,6 +59,7 @@ public class FlowNotificationTests
         Assert.Single(techNotes);
         Assert.Contains("duyệt", techNotes[0].Title);
         Assert.Equal(voucherId.ToString(), techNotes[0].ReferenceId);
+        Assert.Equal("/technician/stock-outs", techNotes[0].TargetUrl);
         Assert.False(techNotes[0].IsRead);
 
         (await client.PutAsJsonAsync($"/api/v1/farms/{seed.FarmAId}/stock-outs/{voucherId}/status", new { status = "Cancelled" })).EnsureSuccessStatusCode();
@@ -93,11 +95,15 @@ public class FlowNotificationTests
         {
             var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
             var farm = await db.Farms.SingleAsync(x => x.Id == seed.FarmAId);
+            // Yêu cầu dịch vụ luôn thuộc một yêu cầu triển khai (DeploymentRequestId bắt buộc).
+            var deployment = new DeploymentRequest { TenantId = farm.TenantId, FarmId = farm.Id, ZoneId = seed.ZoneAId, OwnerUserId = seed.OwnerAId, Status = DeploymentRequestStatus.Completed };
+            db.DeploymentRequests.Add(deployment);
             var sr = new ServiceRequest
             {
                 TenantId = farm.TenantId,
                 FarmId = farm.Id,
                 ZoneId = seed.ZoneAId,
+                DeploymentRequestId = deployment.Id,
                 CreatedByOwnerId = seed.OwnerAId,
                 Source = "Owner",
                 FailureCode = "INSTALLATION",

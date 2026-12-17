@@ -104,8 +104,8 @@ The code audit and status of every numbered endpoint is maintained in [`ENDPOINT
 | 96 | GET | `/api/v1/farms/{farmId}/inventory` | Support | FarmOwner / Farmer |
 | 97 | POST | `/api/v1/farms/{farmId}/inventory` | Support | FarmOwner |
 | 98 | POST | `/api/v1/farms/{farmId}/inventory/issues` | Support | FarmOwner / Farmer |
-| 99 | GET | `/api/v1/farms/{farmId}/tasks` | Support | FarmOwner / Farmer |
-| 100 | POST | `/api/v1/farms/{farmId}/tasks` | Support | FarmOwner |
+| 99 | GET | `/api/v1/farms/{farmId}/tasks?plantingSeasonId=` | Support | FarmOwner / Farmer (lọc tùy chọn theo vụ trồng) |
+| 100 | POST | `/api/v1/farms/{farmId}/tasks` | Support | FarmOwner (`plantingSeasonId` tùy chọn, vụ của chính Zone) |
 | 101 | PUT | `/api/v1/farms/{farmId}/tasks/{taskId}` | Support | FarmOwner / Farmer |
 | 102 | GET | `/api/v1/farms/{farmId}/cash-flow-report` | Support | FarmOwner |
 | 103 | GET | `/api/v1/farms/{farmId}/weather/forecast` | Weather | FarmOwner / Farmer |
@@ -163,6 +163,13 @@ Server-built context, explicit uncertainty, persisted Owner decisions, rate limi
 | ext | GET | `/api/v1/growth-profiles/{profileId}/irrigation-schedule` | ProfileIrrigation | All roles (profile visible to Tenant) |
 | ext | PUT | `/api/v1/growth-profiles/{profileId}/irrigation-schedule` | ProfileIrrigation | FarmOwner (own copy) / Admin |
 | ext | GET | `/api/v1/zones/{zoneId}/planting-seasons/{seasonId}/irrigation-calendar` | SeasonIrrigationCalendar | FarmOwner / Farmer (zone access) / Admin |
+| ext | GET | `/api/v1/zones/{zoneId}/planting-seasons/{seasonId}/irrigation-history` | SeasonIrrigationHistory | FarmOwner / Farmer (zone access) |
+| SEASON-HARVEST-01 | GET | `/api/v1/zones/{zoneId}/planting-seasons/{seasonId}/harvests` | SeasonHarvestView (see `CROP_GROWTH_CONTRACT_V1.md`, "Harvest batches") | FarmOwner / Farmer (zone access) |
+| SEASON-HARVEST-02 | POST | `/api/v1/zones/{zoneId}/planting-seasons/{seasonId}/harvests` | SeasonHarvestView | FarmOwner / Farmer (zone access; InProgress season, Completed: Owner only) |
+| SEASON-HARVEST-03 | PUT | `/api/v1/zones/{zoneId}/planting-seasons/{seasonId}/harvests/{batchId}` | SeasonHarvestView | FarmOwner / Farmer (own batch; Completed: Owner only) |
+| SEASON-HARVEST-04 | DELETE | `/api/v1/zones/{zoneId}/planting-seasons/{seasonId}/harvests/{batchId}` | SeasonHarvestView (batch archived) | FarmOwner / Farmer (own batch; Completed: Owner only) |
+| SEASON-ACTIVITY-01 | GET | `/api/v1/zones/{zoneId}/planting-seasons/{seasonId}/activity` | Season activity timeline extending #43 | FarmOwner / Farmer (zone access) |
+| SEASON-ACTIVITY-PILOT | GET | `/api/v1/zones/{zoneId}/planting-seasons/{seasonId}/activity-pilot` | PostgreSQL pilot extending #43. Requires `category=Irrigation` or `category=Material`. Keeps offset paging. For Irrigation, `cursor=start` starts cursor paging. Send the response's `nextCursor` as `cursor` on the next request. | FarmOwner / Farmer (zone access) |
 | ext | PUT | `/api/v1/zones/{zoneId}/planting-seasons/{seasonId}/irrigation-calendar` | SeasonIrrigationCalendar | FarmOwner (Planned/InProgress season) |
 | ext | DELETE | `/api/v1/zones/{zoneId}/planting-seasons/{seasonId}/irrigation-calendar[/days/{dayNumber}]` | SeasonIrrigationCalendar | FarmOwner (restore whole season / one day) |
 | ext | GET | `/api/v1/zone-contracts/expiring?farmId=&zoneId=&daysThreshold=` | ExpiringContractAlert | FarmOwner / Technician / Admin (zoneId lọc theo một Zone, vẫn trong Tenant) |

@@ -61,7 +61,7 @@ public sealed class CreateFarmRequest
     [StringLength(500)] public string? LocationText { get; init; }
     [Range(-90, 90)] public decimal? Latitude { get; init; }
     [Range(-180, 180)] public decimal? Longitude { get; init; }
-    [Range(typeof(decimal), "0.01", "1000000")] public decimal TotalAreaM2 { get; init; }
+    [Range(typeof(decimal), "0.01", "1000000", ParseLimitsInInvariantCulture = true, ConvertValueInInvariantCulture = true)] public decimal TotalAreaM2 { get; init; }
     [Required, StringLength(100)] public string TimeZone { get; init; } = "Asia/Ho_Chi_Minh";
 
     internal CreateFarmCommand ToCommand() => new(Name, LocationText, Latitude, Longitude, TotalAreaM2, TimeZone);
@@ -73,7 +73,7 @@ public sealed class UpdateFarmRequest
     [StringLength(500)] public string? LocationText { get; init; }
     [Range(-90, 90)] public decimal? Latitude { get; init; }
     [Range(-180, 180)] public decimal? Longitude { get; init; }
-    [Range(typeof(decimal), "0.01", "1000000")] public decimal TotalAreaM2 { get; init; }
+    [Range(typeof(decimal), "0.01", "1000000", ParseLimitsInInvariantCulture = true, ConvertValueInInvariantCulture = true)] public decimal TotalAreaM2 { get; init; }
     [Required, StringLength(100)] public string TimeZone { get; init; } = "Asia/Ho_Chi_Minh";
 
     internal UpdateFarmCommand ToCommand() => new(Name, LocationText, Latitude, Longitude, TotalAreaM2, TimeZone);

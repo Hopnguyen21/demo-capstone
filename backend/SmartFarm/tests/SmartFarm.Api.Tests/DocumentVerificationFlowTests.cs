@@ -50,7 +50,7 @@ public sealed class DocumentVerificationFlowTests
     [Fact]
     public async Task Upload_is_pending_review_and_queued_for_the_ai_topic_check_without_claiming_verification()
     {
-        using var factory = new TestApplicationFactory();
+        using var factory = new TestApplicationFactory { RunKnowledgeWorker = false };
         await factory.SeedAsync();
         using var client = factory.CreateClient();
         await LoginAsync(client, "admin@example.com");
@@ -67,7 +67,7 @@ public sealed class DocumentVerificationFlowTests
     [Fact]
     public async Task Ai_error_is_recorded_and_never_opens_the_document_to_rag_or_embeddings()
     {
-        using var factory = new TestApplicationFactory(); // môi trường test không cấu hình Gemini
+        using var factory = new TestApplicationFactory { RunKnowledgeWorker = false }; // môi trường test không cấu hình Gemini
         await factory.SeedAsync();
         using var client = factory.CreateClient();
         await LoginAsync(client, "admin@example.com");
@@ -94,7 +94,7 @@ public sealed class DocumentVerificationFlowTests
     [Fact]
     public async Task Failed_embeddings_of_approved_documents_are_requeued_after_a_pause_but_not_immediately()
     {
-        using var factory = new TestApplicationFactory();
+        using var factory = new TestApplicationFactory { RunKnowledgeWorker = false };
         using var scope = factory.Services.CreateScope();
         var documents = scope.ServiceProvider.GetRequiredService<AgricultureDocumentService>();
         var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
@@ -116,7 +116,7 @@ public sealed class DocumentVerificationFlowTests
     [Fact]
     public async Task Approving_a_document_the_ai_flags_as_not_agricultural_needs_a_reviewer_note()
     {
-        using var factory = new TestApplicationFactory();
+        using var factory = new TestApplicationFactory { RunKnowledgeWorker = false };
         await factory.SeedAsync();
         using var client = factory.CreateClient();
         await LoginAsync(client, "admin@example.com");
@@ -149,7 +149,7 @@ public sealed class DocumentVerificationFlowTests
     [InlineData("Pending")]
     public async Task Only_a_not_agricultural_result_adds_a_note_requirement_and_no_result_approves_automatically(string status)
     {
-        using var factory = new TestApplicationFactory();
+        using var factory = new TestApplicationFactory { RunKnowledgeWorker = false };
         await factory.SeedAsync();
         using var client = factory.CreateClient();
         await LoginAsync(client, "admin@example.com");
@@ -167,7 +167,7 @@ public sealed class DocumentVerificationFlowTests
     [Fact]
     public async Task Rerun_endpoint_queues_the_check_without_changing_review_status()
     {
-        using var factory = new TestApplicationFactory();
+        using var factory = new TestApplicationFactory { RunKnowledgeWorker = false };
         await factory.SeedAsync();
         using var client = factory.CreateClient();
         await LoginAsync(client, "admin@example.com");
@@ -191,7 +191,7 @@ public sealed class DocumentVerificationFlowTests
     [Fact]
     public async Task Farm_owner_cannot_request_verification_and_reference_endpoints_no_longer_exist()
     {
-        using var factory = new TestApplicationFactory();
+        using var factory = new TestApplicationFactory { RunKnowledgeWorker = false };
         await factory.SeedAsync();
         using var client = factory.CreateClient();
         await LoginAsync(client, "owner-a@example.com");

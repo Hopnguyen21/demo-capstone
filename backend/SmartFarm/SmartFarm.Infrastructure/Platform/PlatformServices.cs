@@ -446,6 +446,8 @@ public sealed class PlatformAdminService(
     {
         var item = await db.PlatformHardwareItems.SingleOrDefaultAsync(x => x.Id == id, ct)
             ?? throw new ResourceNotFoundException("Hardware item not found.");
+        if (await db.DeviceComponents.AnyAsync(c => c.HardwareItemId == id, ct))
+            throw new ResourceConflictException("Không thể xóa linh kiện phần cứng đang được gắn trên thiết bị.");
         db.PlatformHardwareItems.Remove(item);
         await db.SaveChangesAsync(ct);
     }
@@ -1425,22 +1427,33 @@ public sealed class FarmerService(SmartFarmDbContext db) : IFarmerService
         }
 
         var list = await query.OrderBy(x => x.DueAtUtc).ToListAsync(ct);
-        return list.Select(x => (object)new {
-            Id = x.Id,
-            TaskId = x.Id,
-            Title = x.Title,
-            Description = x.Description,
-            // Farmer thấy trạng thái phân công của chính mình; Owner thấy trạng thái tổng hợp.
-            Status = (caller != null && caller.Role == UserRole.Farmer
-                ? x.Assignments.Where(a => a.FarmerId == farmerId).Select(a => a.Status).FirstOrDefault()
-                : x.Status).ToString(),
-            DueDate = x.DueAtUtc,
-            DueAtUtc = x.DueAtUtc,
-            ZoneName = x.Zone != null ? x.Zone.Name : null,
-            CreatedAtUtc = x.CreatedAtUtc,
-            ImageUrls = (caller != null && caller.Role == UserRole.Farmer
-                ? x.Assignments.Where(a => a.FarmerId == farmerId).Select(a => a.ImageUrls).FirstOrDefault()
-                : null)
+        var taskSeasonIds = await SeasonLinkIndex.GetTaskSeasonIdsAsync(db, list.Select(x => x.Id).ToList(), ct);
+        var distinctSeasonIds = taskSeasonIds.Values.Distinct().ToList();
+        var seasonNames = distinctSeasonIds.Count == 0
+            ? new Dictionary<Guid, string>()
+            : await db.PlantingSeasons.AsNoTracking().Where(s => distinctSeasonIds.Contains(s.Id)).ToDictionaryAsync(s => s.Id, s => s.Name, ct);
+        return list.Select(x => {
+            Guid? sid = taskSeasonIds.TryGetValue(x.Id, out var linked) ? linked : null;
+            return (object)new {
+                Id = x.Id,
+                TaskId = x.Id,
+                Title = x.Title,
+                Description = x.Description,
+                // Farmer thấy trạng thái phân công của chính mình; Owner thấy trạng thái tổng hợp.
+                Status = (caller != null && caller.Role == UserRole.Farmer
+                    ? x.Assignments.Where(a => a.FarmerId == farmerId).Select(a => a.Status).FirstOrDefault()
+                    : x.Status).ToString(),
+                DueDate = x.DueAtUtc,
+                DueAtUtc = x.DueAtUtc,
+                ZoneName = x.Zone != null ? x.Zone.Name : null,
+                PlantingSeasonId = sid,
+                PlantingSeasonName = sid.HasValue ? seasonNames.GetValueOrDefault(sid.Value) : null,
+                TaskType = x.TaskType.ToString(),
+                CreatedAtUtc = x.CreatedAtUtc,
+                ImageUrls = (caller != null && caller.Role == UserRole.Farmer
+                    ? x.Assignments.Where(a => a.FarmerId == farmerId).Select(a => a.ImageUrls).FirstOrDefault()
+                    : null)
+            };
         }).ToList();
     }
 
@@ -1448,6 +1461,13 @@ public sealed class FarmerService(SmartFarmDbContext db) : IFarmerService
     {
         var task = await db.FarmTasks.Include(x => x.Assignments).SingleOrDefaultAsync(x => x.Id == taskId && x.Assignments.Any(a => a.FarmerId == farmerId && a.Status != FarmTaskStatus.Cancelled), ct)
             ?? throw new ResourceNotFoundException("Task not found or not assigned to you.");
+        var taskSeasonId = await SeasonLinkIndex.GetTaskSeasonIdAsync(db, task.Id, ct);
+        if (taskSeasonId.HasValue)
+        {
+            var seasonStatus = await db.PlantingSeasons.AsNoTracking().Where(s => s.Id == taskSeasonId.Value).Select(s => (PlantingSeasonStatus?)s.Status).SingleOrDefaultAsync(ct);
+            if (seasonStatus is PlantingSeasonStatus.Completed or PlantingSeasonStatus.Cancelled)
+                throw new ResourceConflictException("Không thể cập nhật công việc thuộc mùa vụ đã kết thúc hoặc đã hủy.");
+        }
         var mine = task.Assignments.Single(a => a.FarmerId == farmerId);
         if (mine.Status is not (FarmTaskStatus.Pending or FarmTaskStatus.Accepted or FarmTaskStatus.InProgress))
             throw new ResourceConflictException("Task cannot be completed in its current state.");
@@ -1475,7 +1495,10 @@ public sealed class FarmerService(SmartFarmDbContext db) : IFarmerService
             Notes = command.ResultNotes
         };
         db.FarmTaskHistory.Add(hist);
-        await db.SaveChangesAsync(ct);
+        if (command.HarvestedKg.HasValue)
+            await SmartFarm.Infrastructure.CropGrowth.HarvestBatches.RecordFromTaskAsync(db, task, mine, prevStatus, command.HarvestedKg, command.HarvestQualityGrade, now, ct);
+        else
+            await db.SaveChangesAsync(ct);
     }
 
     public async Task<IReadOnlyList<FarmerZoneView>> GetMyZonesAsync(Guid farmerId, CancellationToken ct)
@@ -1512,8 +1535,29 @@ public sealed class FarmerService(SmartFarmDbContext db) : IFarmerService
 // ─── Schedule Sync Service ────────────────────────────────────────────────────
 public sealed class ScheduleSyncService(SmartFarmDbContext db) : IScheduleSyncService
 {
+    /// <summary>
+    /// Lịch đồng bộ cũ được lưu trữ (không xóa): lượt tưới đã chạy vẫn trỏ tới lịch, và lịch sử mùa vụ cần giữ dấu vết thay lịch.
+    /// </summary>
+    private async Task RetireSyncedSchedulesAsync(Guid zoneId, Guid ownerId, CancellationToken ct)
+    {
+        var now = DateTime.UtcNow;
+        // Mọi lịch [AutoSync] của Zone, kể cả của máy bơm khác: đồng bộ lại với máy bơm khác không được để hai bơm cùng tưới.
+        var existing = await db.ControlSchedules
+            .Where(x => x.ZoneId == zoneId && x.Name.StartsWith("[AutoSync]") && x.ArchivedAtUtc == null)
+            .ToListAsync(ct);
+        foreach (var schedule in existing)
+        {
+            await ControlScheduleHistory.RecordAsync(db, schedule, ControlScheduleEventType.ScheduleArchived, ownerId,
+                "Thay bằng lịch đồng bộ mới.", ct);
+            schedule.IsActive = false;
+            schedule.ArchivedAtUtc = now;
+        }
+    }
+
     public async Task<IReadOnlyList<object>> SyncFromCropAsync(Guid ownerId, Guid tenantId, Guid zoneId, Guid cropId, Guid actuatorId, CancellationToken ct)
     {
+        // Cùng khóa với đồng bộ hằng ngày và vòng chạy lịch: không tạo trùng/đè lịch [AutoSync] khi chạy song song.
+        using var operation = await ControlExecutionGate.EnterAsync(ct);
         var zone = await db.Zones.Include(z => z.Field).ThenInclude(f => f.Farm).SingleOrDefaultAsync(z => z.Id == zoneId, ct)
             ?? throw new ResourceNotFoundException("Không tìm thấy Khu vực canh tác (Zone).");
 
@@ -1521,11 +1565,10 @@ public sealed class ScheduleSyncService(SmartFarmDbContext db) : IScheduleSyncSe
             ?? throw new AuthorizationException();
         if (caller.Role != UserRole.PlatformAdmin)
         {
-            // Tenant lấy từ token phải khớp cả tài khoản lẫn chuỗi Farm → Zone; Farmer cần được cấp quyền vào zone.
+            // Chỉ chủ trang trại quản lý lịch tưới; Farmer chỉ xem. Tenant lấy từ token phải khớp cả tài khoản lẫn chuỗi Farm → Zone.
+            if (caller.Role != UserRole.FarmOwner)
+                throw new AuthorizationException("Chỉ chủ trang trại được đồng bộ lịch tưới.");
             if (tenantId == Guid.Empty || caller.TenantId != tenantId || zone.Field.Farm.TenantId != tenantId)
-                throw new AuthorizationException("Bạn không có quyền truy cập vào Khu vực canh tác này.");
-            if (caller.Role == UserRole.Farmer &&
-                !await db.UserZoneAccesses.AnyAsync(x => x.AppUserId == ownerId && x.ZoneId == zoneId, ct))
                 throw new AuthorizationException("Bạn không có quyền truy cập vào Khu vực canh tác này.");
         }
         // PlatformAdmin không thuộc tenant: tra cứu cây/profile theo tenant sở hữu zone.
@@ -1550,32 +1593,39 @@ public sealed class ScheduleSyncService(SmartFarmDbContext db) : IScheduleSyncSe
         DeviceActuator? actuator = null;
         if (actuatorId != Guid.Empty)
         {
+            // Thiết bị đã chọn không thuộc Zone (bị gỡ/chuyển Zone): báo lỗi như đồng bộ theo hồ sơ, không âm thầm đổi sang máy bơm khác.
             actuator = await db.DeviceActuators.Include(a => a.Device)
-                .SingleOrDefaultAsync(x => x.Id == actuatorId && x.Device.ZoneId == zoneId, ct);
+                .SingleOrDefaultAsync(x => x.Id == actuatorId && x.Device.ZoneId == zoneId, ct)
+                ?? throw new ResourceConflictException("Thiết bị được chọn không thuộc Khu vực này.");
+            EnsureIrrigationActuator(actuator);
         }
 
         actuator ??= await db.DeviceActuators.Include(a => a.Device)
-            .FirstOrDefaultAsync(x => x.Device.ZoneId == zoneId && (
-                x.ActuatorType.Contains("pump") || x.ActuatorType.Contains("Pump") ||
-                x.ActuatorType.Contains("valve") || x.ActuatorType.Contains("Valve") ||
-                x.ActuatorType.Contains("water") || x.ActuatorType.Contains("Water") ||
-                x.ActuatorType.Contains("irrigation") || x.ActuatorType.Contains("Irrigation")), ct);
+            .FirstOrDefaultAsync(x => x.Device.ZoneId == zoneId && (x.ActuatorType.ToLower().Contains("pump") || x.ActuatorType.ToLower().Contains("water")), ct);
 
         if (actuator is null)
         {
-            throw new ResourceConflictException($"Khu vực '{zone.Name}' chưa có thiết bị van hoặc máy bơm tưới (Actuator). Vui lòng cấu hình thiết bị trước khi đồng bộ lịch.");
+            throw new ResourceConflictException($"Khu vực '{zone.Name}' chưa có máy bơm tưới. Vui lòng cấu hình thiết bị trước khi đồng bộ lịch.");
         }
 
         actuatorId = actuator.Id;
 
-        // Remove old synced schedules for this zone+actuator
-        var existing = await db.ControlSchedules.Where(x => x.ZoneId == zoneId && x.ActuatorId == actuatorId && x.Name.StartsWith("[AutoSync]")).ToListAsync(ct);
-        db.ControlSchedules.RemoveRange(existing);
+        // Lưu trữ mọi lịch đồng bộ cũ của Zone (mọi máy bơm)
+        await RetireSyncedSchedulesAsync(zoneId, ownerId, ct);
+        // Đồng bộ theo lịch mẫu cố định của cây: tắt tự đồng bộ hằng ngày của vụ đang chạy, để không bị kế hoạch ngày ghi đè.
+        foreach (var running in await db.PlantingSeasons.Where(x => x.ZoneId == zoneId && x.Status == PlantingSeasonStatus.InProgress && x.IrrigationAutoSync).ToListAsync(ct))
+        { running.IrrigationAutoSync = false; running.IrrigationAutoSyncActuatorId = null; }
 
         // Lịch tưới lấy từ "Lịch tưới mẫu" của cây trong thư viện (Crop.CalendarIrrigationPlan); cây chưa có thì không tự bịa giờ tưới.
         var sessions = CropIrrigationPlanReader.ReadDailySessions(crop.CalendarIrrigationPlan, crop.Name);
         var created = new List<ControlSchedule>();
         var rainThreshold = await PlatformSettingsStore.GetDecimalAsync(db, PlatformSettingKeys.RainGuardThresholdPercent, ct);
+        var activeSeasonId = await db.PlantingSeasons.AsNoTracking()
+            .Where(s => s.ZoneId == zoneId && s.Status == PlantingSeasonStatus.InProgress)
+            .OrderByDescending(s => s.StartDate)
+            .Select(s => (Guid?)s.Id)
+            .FirstOrDefaultAsync(ct);
+
         foreach (var session in sessions)
         {
             var cs = new ControlSchedule
@@ -1587,14 +1637,15 @@ public sealed class ScheduleSyncService(SmartFarmDbContext db) : IScheduleSyncSe
                 Name = $"[AutoSync] {crop.Name} {session.Title} {session.Hour:D2}:{session.Minute:D2}",
                 // Cron 5 trường (phút giờ ngày tháng thứ); bộ chạy lịch chỉ hỗ trợ chạy hằng ngày vào một giờ cố định.
                 CronExpression = $"{session.Minute} {session.Hour} * * *",
-                DurationSeconds = session.DurationSeconds,
-                EnableRainDelay = true,
+                DurationSeconds = ClampScheduleDuration(session.DurationSeconds, actuator),
+                EnableRainDelay = false,
                 RainThresholdPercent = rainThreshold,
                 IsActive = true,
                 NextRunAtUtc = NextDailyRunUtc(session.Hour, session.Minute, zone.Field.Farm.TimeZone)
             };
             created.Add(cs);
             db.ControlSchedules.Add(cs);
+            SeasonLinkIndex.LinkSchedule(db, cs, activeSeasonId);
         }
         await db.SaveChangesAsync(ct);
         return created.Select(x => (object)new { x.Id, x.Name, x.CronExpression, x.DurationSeconds, x.IsActive }).ToList();
@@ -1602,6 +1653,7 @@ public sealed class ScheduleSyncService(SmartFarmDbContext db) : IScheduleSyncSe
 
     public async Task<ProfileScheduleSyncResult> SyncFromProfileAsync(Guid ownerId, Guid tenantId, Guid zoneId, Guid actuatorId, Guid? growthStageId, CancellationToken ct)
     {
+        using var operation = await ControlExecutionGate.EnterAsync(ct);
         var zone = await db.Zones.Include(z => z.Field).ThenInclude(f => f.Farm).SingleOrDefaultAsync(z => z.Id == zoneId, ct)
             ?? throw new ResourceNotFoundException("Không tìm thấy Khu vực canh tác (Zone).");
         var caller = await db.AppUsers.AsNoTracking().SingleOrDefaultAsync(x => x.Id == ownerId, ct) ?? throw new AuthorizationException();
@@ -1621,32 +1673,24 @@ public sealed class ScheduleSyncService(SmartFarmDbContext db) : IScheduleSyncSe
 
         // Ưu tiên 1: lịch TÙY CHỈNH của NGÀY HIỆN TẠI trong vụ đang chạy (khi người dùng không chỉ định giai đoạn).
         // Ưu tiên 2: lịch theo giai đoạn của profile gắn trên Zone (rồi lịch mẫu của cây nếu profile chưa có ca).
-        SeasonIrrigationDay? dayOverride = null; PlantingSeason? daySeason = null; int? dayNumber = null; GrowthStage? dayStage = null;
+        // Không chỉ định giai đoạn và Zone có vụ đang canh tác: dùng đúng kế hoạch của NGÀY HÔM NAY trong lịch tưới theo ngày
+        // của vụ (ngày tùy chỉnh → giai đoạn theo số ngày → lịch mẫu của cây), giống màn lịch và giống đồng bộ hằng ngày.
+        PlantingSeason? daySeason = null; SeasonDayPlan.Result? dayPlan = null;
         if (!growthStageId.HasValue)
         {
-            daySeason = await db.PlantingSeasons.AsNoTracking().Where(x => x.ZoneId == zoneId && x.Status == PlantingSeasonStatus.InProgress).FirstOrDefaultAsync(ct);
+            daySeason = await db.PlantingSeasons
+                .Include(x => x.GrowthProfile).ThenInclude(x => x.Crop)
+                .Include(x => x.GrowthProfile).ThenInclude(x => x.Stages).ThenInclude(x => x.IrrigationSessions)
+                .Where(x => x.ZoneId == zoneId && x.Status == PlantingSeasonStatus.InProgress).FirstOrDefaultAsync(ct);
             if (daySeason is not null)
-            {
-                int n;
-                try { n = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, TimeZoneInfo.FindSystemTimeZoneById(zone.Field.Farm.TimeZone))).DayNumber - daySeason.StartDate.DayNumber + 1; }
-                catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException) { n = DateOnly.FromDateTime(DateTime.UtcNow).DayNumber - daySeason.StartDate.DayNumber + 1; }
-                if (n >= 1 && n <= daySeason.ExpectedEndDate.DayNumber - daySeason.StartDate.DayNumber + 1)
-                {
-                    dayOverride = await db.SeasonIrrigationDays.AsNoTracking().Include(x => x.Sessions)
-                        .FirstOrDefaultAsync(x => x.Plan.PlantingSeasonId == daySeason.Id && x.DayNumber == n, ct);
-                    if (dayOverride is not null)
-                    {
-                        dayNumber = n;
-                        var seasonStages = await db.GrowthStages.AsNoTracking().Where(x => x.GrowthProfileId == daySeason.GrowthProfileId).ToListAsync(ct);
-                        dayStage = CropGrowthService.StageForDay(seasonStages, n) ?? seasonStages.FirstOrDefault(x => x.Id == daySeason.CurrentGrowthStageId);
-                    }
-                }
-            }
+                dayPlan = await SeasonDayPlan.ResolveAsync(db, daySeason, zone.Field.Farm.TimeZone, DateTime.UtcNow, ct);
         }
+        var dayOverride = dayPlan?.Source == "SeasonOverride";
+        int? dayNumber = dayPlan?.DayNumber;
 
-        // Giai đoạn: người dùng chỉ định, hoặc giai đoạn của ngày override, hoặc giai đoạn hiện tại của vụ đang chạy dùng cùng hồ sơ, hoặc giai đoạn đầu tiên.
         GrowthStage stage;
-        if (dayOverride is not null) stage = dayStage ?? stages[0];
+        if (dayPlan is not null)
+            stage = stages.FirstOrDefault(x => x.Id == dayPlan.Stage?.Id) ?? stages.FirstOrDefault(x => x.Id == daySeason!.CurrentGrowthStageId) ?? stages[^1];
         else if (growthStageId.HasValue)
             stage = stages.SingleOrDefault(x => x.Id == growthStageId) ?? throw new RequestValidationException("growthStageId", "Giai đoạn không thuộc hồ sơ của Zone.");
         else
@@ -1663,25 +1707,23 @@ public sealed class ScheduleSyncService(SmartFarmDbContext db) : IScheduleSyncSe
         {
             actuator = await db.DeviceActuators.Include(a => a.Device).SingleOrDefaultAsync(x => x.Id == actuatorId && x.Device.ZoneId == zoneId, ct)
                 ?? throw new ResourceConflictException("Thiết bị được chọn không thuộc Khu vực này.");
+            EnsureIrrigationActuator(actuator);
         }
         else
         {
-            actuator = await db.DeviceActuators.Include(a => a.Device).FirstOrDefaultAsync(x => x.Device.ZoneId == zoneId && (
-                x.ActuatorType.Contains("pump") || x.ActuatorType.Contains("Pump") || x.ActuatorType.Contains("valve") || x.ActuatorType.Contains("Valve") ||
-                x.ActuatorType.Contains("water") || x.ActuatorType.Contains("Water") || x.ActuatorType.Contains("irrigation") || x.ActuatorType.Contains("Irrigation")), ct);
+            actuator = await db.DeviceActuators.Include(a => a.Device).FirstOrDefaultAsync(x => x.Device.ZoneId == zoneId && (x.ActuatorType.ToLower().Contains("pump") || x.ActuatorType.ToLower().Contains("water")), ct);
         }
         if (actuator is null)
-            throw new ResourceConflictException($"Khu vực '{zone.Name}' chưa có thiết bị van hoặc máy bơm tưới (Actuator). Vui lòng cấu hình thiết bị trước khi đồng bộ lịch.");
+            throw new ResourceConflictException($"Khu vực '{zone.Name}' chưa có máy bơm tưới. Vui lòng cấu hình thiết bị trước khi đồng bộ lịch.");
 
-        // Ca tưới: của giai đoạn trong hồ sơ; hồ sơ chưa có ca nào cho giai đoạn thì dùng lịch mẫu của cây (không bịa giờ nếu cây cũng chưa có).
+        // Ca tưới: kế hoạch của ngày hôm nay (nếu có vụ), hoặc ca của giai đoạn được chọn, rồi lịch mẫu của cây.
         List<CropIrrigationPlanReader.Session> sessions;
         string source;
-        if (dayOverride is not null)
+        if (dayPlan is not null)
         {
-            sessions = dayOverride.Sessions.Where(x => x.Enabled).OrderBy(x => x.SortOrder)
-                .Select(x => new CropIrrigationPlanReader.Session(x.Title, x.StartTime.Hour, x.StartTime.Minute, x.DurationSeconds)).ToList();
-            if (sessions.Count == 0) throw new ResourceConflictException($"Ngày {dayNumber} của vụ '{daySeason!.Name}' được tùy chỉnh là không tưới (không có ca nào được bật) nên không có lịch để đồng bộ. Hãy bật ca cho ngày này hoặc khôi phục ngày về lịch mẫu.");
-            source = "SeasonOverride";
+            // Hôm nay không tưới theo kế hoạch vẫn bật được tự đồng bộ: hôm nay không có lịch, các ngày sau tự có lịch theo kế hoạch.
+            sessions = dayPlan.Sessions.ToList();
+            source = dayPlan.Source;
         }
         else if (stage.IrrigationSessions.Count > 0)
         {
@@ -1696,36 +1738,153 @@ public sealed class ScheduleSyncService(SmartFarmDbContext db) : IScheduleSyncSe
             source = "Crop";
         }
 
-        var existing = await db.ControlSchedules.Where(x => x.ZoneId == zoneId && x.ActuatorId == actuator.Id && x.Name.StartsWith("[AutoSync]")).ToListAsync(ct);
-        db.ControlSchedules.RemoveRange(existing);
+        await RetireSyncedSchedulesAsync(zoneId, ownerId, ct);
+        var activeSeasonId = daySeason?.Id ?? await db.PlantingSeasons.AsNoTracking()
+            .Where(x => x.ZoneId == zoneId && x.Status == PlantingSeasonStatus.InProgress)
+            .OrderByDescending(x => x.StartDate)
+            .Select(x => (Guid?)x.Id)
+            .FirstOrDefaultAsync(ct);
+        // Đồng bộ theo kế hoạch của vụ thì bật tự đồng bộ hằng ngày; chọn giai đoạn cố định thì tắt (giữ đúng giai đoạn đã chọn).
+        if (activeSeasonId.HasValue)
+        {
+            var running = daySeason ?? await db.PlantingSeasons.SingleAsync(x => x.Id == activeSeasonId.Value, ct);
+            running.IrrigationAutoSync = dayPlan is not null;
+            running.IrrigationAutoSyncActuatorId = dayPlan is not null ? actuator.Id : null;
+        }
         var created = new List<ControlSchedule>();
         var rainThreshold = await PlatformSettingsStore.GetDecimalAsync(db, PlatformSettingKeys.RainGuardThresholdPercent, ct);
         foreach (var session in sessions)
         {
-            var name = dayOverride is not null ? $"[AutoSync] {profile.Name} · Ngày {dayNumber} (tùy chỉnh) · {session.Title} {session.Hour:D2}:{session.Minute:D2}" : $"[AutoSync] {profile.Name} · {stage.Name} · {session.Title} {session.Hour:D2}:{session.Minute:D2}";
+            var name = dayOverride ? $"[AutoSync] {profile.Name} · Ngày {dayNumber} (tùy chỉnh) · {session.Title} {session.Hour:D2}:{session.Minute:D2}" : $"[AutoSync] {profile.Name} · {stage.Name} · {session.Title} {session.Hour:D2}:{session.Minute:D2}";
             var cs = new ControlSchedule
             {
                 TenantId = zone.Field.Farm.TenantId, FarmId = zone.Field.FarmId, ZoneId = zoneId, ActuatorId = actuator.Id,
                 Name = name.Length > 200 ? name[..200] : name,
                 CronExpression = $"{session.Minute} {session.Hour} * * *",
-                DurationSeconds = session.DurationSeconds, EnableRainDelay = true, RainThresholdPercent = rainThreshold, IsActive = true,
+                DurationSeconds = ClampScheduleDuration(session.DurationSeconds, actuator), EnableRainDelay = false, RainThresholdPercent = rainThreshold, IsActive = true,
                 NextRunAtUtc = NextDailyRunUtc(session.Hour, session.Minute, zone.Field.Farm.TimeZone)
             };
             created.Add(cs);
             db.ControlSchedules.Add(cs);
+            SeasonLinkIndex.LinkSchedule(db, cs, activeSeasonId);
         }
         await db.SaveChangesAsync(ct);
         return new ProfileScheduleSyncResult(profile.Id, profile.Name, stage.Id, stage.Name, source, actuator.Id,
             created.Select(x => new ProfileSyncedScheduleView(x.Id, x.Name, x.CronExpression, x.DurationSeconds, x.IsActive, x.NextRunAtUtc)).ToList(),
-            dayOverride is null ? null : daySeason!.Id, dayNumber);
+            dayOverride ? daySeason!.Id : null, dayOverride ? dayNumber : null);
+    }
+
+    public async Task<int> SyncSeasonDailyPlansAsync(DateTime nowUtc, CancellationToken ct)
+    {
+        using var operation = await ControlExecutionGate.EnterAsync(ct);
+        var seasonIds = await db.PlantingSeasons.AsNoTracking()
+            .Where(x => x.Status == PlantingSeasonStatus.InProgress && x.IrrigationAutoSync && x.Zone.ArchivedAtUtc == null)
+            .Select(x => x.Id).ToListAsync(ct);
+        var changedSeasons = 0;
+        var failures = new List<Exception>();
+        // Từng vụ xử lý riêng: dữ liệu lỗi của một vụ không chặn lịch tưới của các vụ khác; lỗi được gom lại để worker ghi log.
+        foreach (var seasonId in seasonIds)
+        {
+            try { if (await SyncSeasonDailyPlanAsync(seasonId, nowUtc, ct)) changedSeasons++; }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                db.ChangeTracker.Clear();
+                failures.Add(new InvalidOperationException($"Season {seasonId}: {ex.Message}", ex));
+            }
+        }
+        if (failures.Count > 0) throw new AggregateException($"Đồng bộ lịch tưới hằng ngày lỗi ở {failures.Count} vụ (đã đổi {changedSeasons} vụ).", failures);
+        return changedSeasons;
+    }
+
+    private async Task<bool> SyncSeasonDailyPlanAsync(Guid seasonId, DateTime nowUtc, CancellationToken ct)
+    {
+        {
+            var season = await db.PlantingSeasons
+                .Include(x => x.Zone).ThenInclude(x => x.Field).ThenInclude(x => x.Farm)
+                .Include(x => x.GrowthProfile).ThenInclude(x => x.Crop)
+                .Include(x => x.GrowthProfile).ThenInclude(x => x.Stages).ThenInclude(x => x.IrrigationSessions)
+                .AsSplitQuery().SingleAsync(x => x.Id == seasonId, ct);
+            var farm = season.Zone.Field.Farm;
+            var actuator = season.IrrigationAutoSyncActuatorId is { } actuatorId
+                ? await db.DeviceActuators.AsNoTracking().SingleOrDefaultAsync(x => x.Id == actuatorId && x.Device.ZoneId == season.ZoneId, ct)
+                : null;
+            if (actuator is null)
+            {
+                // Thiết bị đã gỡ khỏi Zone: không tự chọn thiết bị khác thay Owner, tắt tự đồng bộ.
+                season.IrrigationAutoSync = false;
+                season.IrrigationAutoSyncActuatorId = null;
+                SeasonLinkIndex.RecordIrrigationPlanEvent(db, season.Id, null, SeasonIrrigationPlanEventType.AutoSyncStopped);
+                await db.SaveChangesAsync(ct);
+                return true;
+            }
+            var plan = await SeasonDayPlan.ResolveAsync(db, season, farm.TimeZone, nowUtc, ct);
+            var desired = plan?.Sessions ?? [];
+            // Mọi lịch [AutoSync] của Zone: lịch còn sót của máy bơm khác cũng bị thay, để chỉ máy bơm đang đồng bộ được tưới.
+            var existing = await db.ControlSchedules
+                .Where(x => x.ZoneId == season.ZoneId && x.ArchivedAtUtc == null && x.Name.StartsWith("[AutoSync]"))
+                .ToListAsync(ct);
+            static string Key(int hour, int minute, int duration) => $"{minute} {hour} * * *|{duration}";
+            var want = desired.Select(x => Key(x.Hour, x.Minute, ClampScheduleDuration(x.DurationSeconds, actuator))).OrderBy(x => x).ToList();
+            var have = existing.Select(x => $"{x.CronExpression}|{x.DurationSeconds}").OrderBy(x => x).ToList();
+            var existingSeasonIds = await SeasonLinkIndex.GetScheduleSeasonIdsAsync(db, existing.Select(x => x.Id).ToList(), ct);
+            if (want.SequenceEqual(have) && existing.All(x => existingSeasonIds.TryGetValue(x.Id, out var sid) && sid == season.Id && x.IsActive && x.ActuatorId == actuator.Id)) return false;
+
+            var reason = plan is null
+                ? "Vụ chưa đến ngày bắt đầu nên chưa có ca tưới theo kế hoạch."
+                : desired.Count == 0 ? $"Theo kế hoạch, ngày {plan.DayNumber} không tưới."
+                : $"Thay bằng lịch ngày {plan.DayNumber} theo kế hoạch của vụ.";
+            foreach (var old in existing)
+            {
+                await ControlScheduleHistory.RecordAsync(db, old, ControlScheduleEventType.ScheduleArchived, null, reason, ct);
+                old.IsActive = false;
+                old.ArchivedAtUtc = nowUtc;
+            }
+            if (desired.Count > 0)
+            {
+                var rainThreshold = await PlatformSettingsStore.GetDecimalAsync(db, PlatformSettingKeys.RainGuardThresholdPercent, ct);
+                var label = plan!.Source == "SeasonOverride" ? $"Ngày {plan.DayNumber} (tùy chỉnh)" : $"Ngày {plan.DayNumber} · {plan.Stage?.Name}";
+                foreach (var session in desired)
+                {
+                    var name = $"[AutoSync] {season.GrowthProfile.Name} · {label} · {session.Title} {session.Hour:D2}:{session.Minute:D2}";
+                    var cs = new ControlSchedule
+                    {
+                        TenantId = farm.TenantId, FarmId = farm.Id, ZoneId = season.ZoneId, ActuatorId = actuator.Id,
+                        Name = name.Length > 200 ? name[..200] : name,
+                        CronExpression = $"{session.Minute} {session.Hour} * * *",
+                        DurationSeconds = ClampScheduleDuration(session.DurationSeconds, actuator), EnableRainDelay = false, RainThresholdPercent = rainThreshold, IsActive = true,
+                        NextRunAtUtc = NextDailyRunUtc(session.Hour, session.Minute, farm.TimeZone, nowUtc)
+                    };
+                    db.ControlSchedules.Add(cs);
+                    SeasonLinkIndex.LinkSchedule(db, cs, season.Id);
+                }
+            }
+            await db.SaveChangesAsync(ct);
+            return true;
+        }
+    }
+
+    private static int ClampScheduleDuration(int requestedSeconds, DeviceActuator actuator)
+    {
+        var maxAllowed = Math.Min(CropIrrigationPlanReader.MaxDurationSeconds, Math.Max(1, actuator.MaxDurationMinutes) * 60);
+        return Math.Clamp(requestedSeconds, 1, maxAllowed);
+    }
+
+    /// <summary>
+    /// Lịch tưới chỉ gắn vào thiết bị tưới theo đúng quy tắc của điều khiển (IsPump: bơm/"water"): chỉ thiết bị này được gắn lịch vụ,
+    /// được hoãn khi dự báo mưa và có trong lịch sử tưới. Van, quạt, đèn không nhận lịch tưới đồng bộ.
+    /// </summary>
+    private static void EnsureIrrigationActuator(DeviceActuator actuator)
+    {
+        if (!actuator.ActuatorType.Contains("pump", StringComparison.OrdinalIgnoreCase) && !actuator.ActuatorType.Contains("water", StringComparison.OrdinalIgnoreCase))
+            throw new ResourceConflictException($"Thiết bị {actuator.ActuatorType} không phải máy bơm tưới nên không gắn được lịch tưới.");
     }
 
     /// <summary>Lần chạy kế tiếp (UTC) của lịch hằng ngày lúc giờ:phút theo múi giờ của Farm.</summary>
-    private static DateTime NextDailyRunUtc(int hour, int minute, string timeZoneId)
+    private static DateTime NextDailyRunUtc(int hour, int minute, string timeZoneId, DateTime? nowUtc = null)
     {
         TimeZoneInfo tz;
         try { tz = TimeZoneInfo.FindSystemTimeZoneById(timeZoneId); } catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException) { tz = TimeZoneInfo.Utc; }
-        var nowLocal = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, tz);
+        var nowLocal = TimeZoneInfo.ConvertTimeFromUtc(nowUtc ?? DateTime.UtcNow, tz);
         var next = nowLocal.Date.AddHours(hour).AddMinutes(minute);
         if (next <= nowLocal) next = next.AddDays(1);
         return TimeZoneInfo.ConvertTimeToUtc(next, tz);
@@ -1825,6 +1984,14 @@ public sealed class ControlAutomationService(SmartFarmDbContext db, IControlServ
 
         var stopCommands = new List<ActuatorCommand>();
         var now = DateTime.UtcNow;
+        // Lệnh dừng khẩn cấp được ghi vào lịch sử của mùa vụ đang chạy trong từng Zone.
+        var stopZoneIds = actuators.Select(a => a.Device.ZoneId!.Value).Distinct().ToList();
+        var activeSeasonByZone = (await db.PlantingSeasons.AsNoTracking()
+                .Where(s => stopZoneIds.Contains(s.ZoneId) && s.Status == PlantingSeasonStatus.InProgress)
+                .Select(s => new { s.ZoneId, s.Id, s.StartDate })
+                .ToListAsync(ct))
+            .GroupBy(s => s.ZoneId)
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(s => s.StartDate).First().Id);
 
         foreach (var act in actuators)
         {
@@ -1850,6 +2017,7 @@ public sealed class ControlAutomationService(SmartFarmDbContext db, IControlServ
                 });
             }
 
+            var stopSeasonId = act.Device.ZoneId is { } stopZoneId && activeSeasonByZone.TryGetValue(stopZoneId, out var activeStopSeason) ? activeStopSeason : (Guid?)null;
             var stopCmd = new ActuatorCommand
             {
                 TenantId = act.Device.Farm.TenantId,
@@ -1867,6 +2035,7 @@ public sealed class ControlAutomationService(SmartFarmDbContext db, IControlServ
                 Notes = "Dừng khẩn cấp toàn bộ thiết bị truyền động từ Dashboard."
             };
             db.ActuatorCommands.Add(stopCmd);
+            SeasonLinkIndex.LinkCommand(db, stopCmd, stopSeasonId);
             stopCommands.Add(stopCmd);
         }
 

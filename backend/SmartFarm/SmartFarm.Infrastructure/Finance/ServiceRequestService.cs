@@ -112,91 +112,11 @@ public sealed class ServiceRequestService(SmartFarmDbContext db, TimeProvider cl
             else
             {
                 // Lắp mới và Zone chưa có đợt nào đang chạy: liên kết với vụ mùa thực tế, hoặc tự động khởi tạo vụ mùa dự kiến cho Zone.
-                var season = await db.PlantingSeasons.Where(s => s.ZoneId == zoneId && s.Status != PlantingSeasonStatus.Cancelled)
-                    .OrderByDescending(s => s.Status == PlantingSeasonStatus.InProgress).ThenByDescending(s => s.CreatedAtUtc).FirstOrDefaultAsync(ct);
-
-                if (season == null)
-                {
-                    var targetZone = await db.Zones.Include(z => z.Crop).Include(z => z.GrowthProfile).ThenInclude(gp => gp!.Stages).ThenInclude(s => s.Requirements)
-                        .SingleOrDefaultAsync(z => z.Id == zoneId, ct);
-
-                    var cropId = targetZone?.CropId;
-                    var growthProfileId = targetZone?.GrowthProfileId;
-
-                    if (!cropId.HasValue || !growthProfileId.HasValue)
-                    {
-                        var defaultProfile = await db.GrowthProfiles.Include(p => p.Stages).ThenInclude(s => s.Requirements)
-                            .Where(p => p.IsSystemDefined).OrderBy(p => p.CreatedAtUtc).FirstOrDefaultAsync(ct)
-                            ?? await db.GrowthProfiles.Include(p => p.Stages).ThenInclude(s => s.Requirements).OrderBy(p => p.CreatedAtUtc).FirstOrDefaultAsync(ct);
-
-                        if (defaultProfile != null)
-                        {
-                            cropId ??= defaultProfile.CropId;
-                            growthProfileId ??= defaultProfile.Id;
-                        }
-                    }
-
-                    if (!cropId.HasValue)
-                    {
-                        var defaultCrop = await db.Crops.OrderBy(c => c.CreatedAtUtc).FirstOrDefaultAsync(ct);
-                        cropId = defaultCrop?.Id;
-                    }
-
-                    var profile = await db.GrowthProfiles.Include(p => p.Stages).ThenInclude(s => s.Requirements)
-                        .FirstOrDefaultAsync(p => p.Id == growthProfileId, ct);
-                    var firstStage = profile?.Stages.OrderBy(s => s.StageOrder).FirstOrDefault();
-
-                    var today = DateOnly.FromDateTime(DateTime.UtcNow);
-                    if (cropId.HasValue && profile != null && firstStage != null)
-                    {
-                        season = new PlantingSeason
-                        {
-                            ZoneId = zoneId,
-                            CropId = cropId.Value,
-                            VarietyId = targetZone?.CropVarietyId,
-                            GrowthProfileId = profile.Id,
-                            CurrentGrowthStageId = firstStage.Id,
-                            Name = $"Vụ chuẩn bị canh tác - {targetZone?.Name ?? "Zone"}",
-                            StartDate = today,
-                            ExpectedEndDate = today.AddDays(90),
-                            Status = PlantingSeasonStatus.Planned
-                        };
-                        foreach (var req in firstStage.Requirements)
-                        {
-                            season.AppliedRequirements.Add(new SeasonAppliedRequirement
-                            {
-                                ParameterCode = req.ParameterCode,
-                                MinValue = req.MinValue,
-                                TargetValue = req.TargetValue,
-                                MaxValue = req.MaxValue,
-                                Unit = req.Unit
-                            });
-                        }
-                        db.PlantingSeasons.Add(season);
-                        await db.SaveChangesAsync(ct);
-                    }
-                    else
-                    {
-                        var anyCrop = await db.Crops.FirstOrDefaultAsync(ct);
-                        var anyProfile = await db.GrowthProfiles.Include(p => p.Stages).FirstOrDefaultAsync(ct);
-                        var anyStage = anyProfile?.Stages.FirstOrDefault() ?? await db.GrowthStages.FirstOrDefaultAsync(ct);
-
-                        season = new PlantingSeason
-                        {
-                            ZoneId = zoneId,
-                            CropId = cropId ?? anyCrop?.Id ?? Guid.NewGuid(),
-                            VarietyId = targetZone?.CropVarietyId,
-                            GrowthProfileId = growthProfileId ?? anyProfile?.Id ?? Guid.NewGuid(),
-                            CurrentGrowthStageId = anyStage?.Id ?? Guid.NewGuid(),
-                            Name = $"Vụ chuẩn bị lắp đặt IoT - {targetZone?.Name ?? "Zone"}",
-                            StartDate = today,
-                            ExpectedEndDate = today.AddDays(90),
-                            Status = PlantingSeasonStatus.Planned
-                        };
-                        db.PlantingSeasons.Add(season);
-                        await db.SaveChangesAsync(ct);
-                    }
-                }
+                // Chỉ bám vụ còn hiệu lực (đang canh tác hoặc dự kiến); vụ đã kết thúc/hủy không dùng cho đợt lắp mới.
+                var season = await db.PlantingSeasons
+                    .Where(s => s.ZoneId == zoneId && (s.Status == PlantingSeasonStatus.InProgress || s.Status == PlantingSeasonStatus.Planned))
+                    .OrderByDescending(s => s.Status == PlantingSeasonStatus.InProgress).ThenByDescending(s => s.CreatedAtUtc).FirstOrDefaultAsync(ct)
+                    ?? await CreatePlannedSeasonForInstallationAsync(tenant, zoneId, ct);
 
                 var newDep = new DeploymentRequest
                 {
@@ -232,6 +152,52 @@ public sealed class ServiceRequestService(SmartFarmDbContext db, TimeProvider cl
         Add(r, owner, ServiceHistoryEventType.Created, ServiceRequestStatus.Open, ServiceRequestStatus.Open, r.Description); 
         await db.SaveChangesAsync(ct); 
         return await Load(r.Id, ct);
+    }
+
+    /// <summary>
+    /// Zone chưa có vụ còn hiệu lực: tạo vụ DỰ KIẾN để đợt lắp IoT có ngưỡng cảm biến. Cây/giống lấy từ Zone (không đoán cây);
+    /// hồ sơ phải cùng cây, cùng giống (hoặc hồ sơ chung không nêu giống) và là hồ sơ hệ thống hoặc của chính Tenant.
+    /// Không có hồ sơ phù hợp thì từ chối, không tạo vụ với dữ liệu tùy ý.
+    /// </summary>
+    private async Task<PlantingSeason> CreatePlannedSeasonForInstallationAsync(Guid tenant, Guid zoneId, CancellationToken ct)
+    {
+        var zone = await db.Zones.AsNoTracking().SingleAsync(z => z.Id == zoneId, ct);
+        if (!zone.CropId.HasValue)
+            throw new ResourceConflictException("Zone chưa có cây trồng nên chưa xác định được thông số cảm biến cần lắp. Hãy tạo vụ trồng cho Zone trước khi gửi yêu cầu lắp đặt.");
+        var cropId = zone.CropId.Value; var varietyId = zone.CropVarietyId;
+
+        var candidates = await db.GrowthProfiles.AsNoTracking().Include(p => p.Stages).ThenInclude(s => s.Requirements)
+            .Where(p => (p.TenantId == null || p.TenantId == tenant) && p.CropId == cropId && (p.VarietyId == null || p.VarietyId == varietyId) && p.Stages.Any())
+            .ToListAsync(ct);
+        var profile = candidates
+            .OrderByDescending(p => p.Id == zone.GrowthProfileId)      // hồ sơ đang gắn với Zone
+            .ThenByDescending(p => p.VarietyId != null)                 // hồ sơ riêng của giống trước hồ sơ chung
+            .ThenByDescending(p => p.TenantId == tenant && p.IsDefault)
+            .ThenByDescending(p => p.IsDefault)
+            .ThenByDescending(p => p.IsSystemDefined)
+            .ThenBy(p => p.CreatedAtUtc)
+            .FirstOrDefault()
+            ?? throw new ResourceConflictException("Chưa có hồ sơ canh tác phù hợp với cây/giống của Zone. Hãy tạo vụ trồng cho Zone trước khi gửi yêu cầu lắp đặt.");
+        var firstStage = profile.Stages.OrderBy(s => s.StageOrder).First();
+
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var season = new PlantingSeason
+        {
+            ZoneId = zoneId,
+            CropId = cropId,
+            VarietyId = profile.VarietyId, // khớp hồ sơ, để bắt đầu vụ sau này không lỗi "hồ sơ không khớp"
+            GrowthProfileId = profile.Id,
+            CurrentGrowthStageId = firstStage.Id,
+            Name = $"Vụ chuẩn bị canh tác - {zone.Name}",
+            StartDate = today,
+            ExpectedEndDate = today.AddDays(90),
+            Status = PlantingSeasonStatus.Planned
+        };
+        foreach (var req in firstStage.Requirements)
+            season.AppliedRequirements.Add(new SeasonAppliedRequirement { ParameterCode = req.ParameterCode, MinValue = req.MinValue, TargetValue = req.TargetValue, MaxValue = req.MaxValue, Unit = req.Unit });
+        db.PlantingSeasons.Add(season);
+        await db.SaveChangesAsync(ct);
+        return season;
     }
     public async Task<IReadOnlyList<ServiceRequestView>> ListAsync(Guid user, Guid? tenant, CancellationToken ct) { var u = await User(user, ct); var q = Query().AsNoTracking(); if (u.Role == UserRole.FarmOwner) { if (tenant is null) throw new AuthorizationException(); q = q.Where(x => x.TenantId == tenant); } else if (u.Role == UserRole.PlatformTechnician) q = q.Where(x => x.AssignedTechnicianId == user); else if (u.Role != UserRole.PlatformAdmin) throw new AuthorizationException(); return (await q.OrderByDescending(x => x.CreatedAtUtc).ToListAsync(ct)).Select(View).ToList(); }
     public async Task<ServiceRequestView> GetAsync(Guid user, Guid? tenant, Guid id, CancellationToken ct) { var u = await User(user, ct); var r = await Query().AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct) ?? throw new ResourceNotFoundException("Service Request was not found."); Visible(u, tenant, r); return View(r); }

@@ -21,7 +21,9 @@ namespace SmartFarm.Api.HostedServices;
 /// </summary>
 public sealed class MqttBrokerHost(
     IConfiguration configuration,
+    IHostEnvironment environment,
     IServiceScopeFactory scopes,
+    SimulationMonitorState simulationMonitor,
     ILogger<MqttBrokerHost> logger) : BackgroundService, IActuatorCommandTransport, IFirmwareOtaTransport
 {
     private MqttServer? server;
@@ -155,6 +157,8 @@ public sealed class MqttBrokerHost(
                 new MqttActuatorFeedbackMessage(message.Topic,
                     new GatewayTransportIdentity(args.ClientId, gateway.ClientCertificateFingerprint),
                     message.PayloadSegment), CancellationToken.None);
+            if (gateway.Id == SimulationMonitorState.DemoGatewayId)
+                simulationMonitor.NotifyChanged();
         }
         else if (message.Topic.EndsWith("/config-ack", StringComparison.Ordinal))
         {
@@ -268,8 +272,23 @@ public sealed class MqttBrokerHost(
 
     private async Task<CommandTransportResult> PublishCommandAsync(CommandDispatchEnvelope command, CancellationToken cancellationToken, bool isEmergencyStop)
     {
+        var simulateFeedback = environment.IsDevelopment() && configuration.GetValue<bool>("SimulatedIot:Enabled");
+        var useMqttGateway = simulationMonitor.UseMqttGateway;
+        var isDemoCommand = command.GatewayId == SimulationMonitorState.DemoGatewayId &&
+                            command.DeviceId == SimulationMonitorState.DemoDeviceId;
+        if (simulateFeedback && isDemoCommand && simulationMonitor.IsNodeDisconnected(command.DeviceId))
+            return new(false, "DEMO_NODE_OFFLINE", "Node mô phỏng đang mất tín hiệu.");
+        if (simulateFeedback && !useMqttGateway && isDemoCommand)
+        {
+            QueueSimulatedFeedback(command, isEmergencyStop);
+            return new(true, DeliveryPath: CommandDeliveryPath.DirectSimulation);
+        }
+
         if (server is null || !server.IsStarted)
             return new(false, "BROKER_OFFLINE", "MQTT host is not running.");
+        if (simulateFeedback && useMqttGateway && isDemoCommand &&
+            (!simulationMonitor.MqttGatewayReady || !IsConnected(SimulationMonitorState.DemoMqttClientId)))
+            return new(false, "DEMO_MQTT_OFFLINE", "Gateway MQTT mô phỏng chưa kết nối.");
 
         using var scope = scopes.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
@@ -302,81 +321,69 @@ public sealed class MqttBrokerHost(
             SenderClientId = "smartfarm-backend"
         });
 
-        if (configuration.GetValue<bool>("SimulatedIot:Enabled", false))
+        return new(true, DeliveryPath: CommandDeliveryPath.Mqtt);
+    }
+
+    private void QueueSimulatedFeedback(CommandDispatchEnvelope command, bool isEmergencyStop)
+    {
+        _ = Task.Run(async () =>
+    {
+        try
         {
-            _ = Task.Run(async () =>
+            await Task.Delay(isEmergencyStop ? 800 : 1500, CancellationToken.None);
+            if (simulationMonitor.IsNodeDisconnected(command.DeviceId)) return;
+            using var scope = scopes.CreateScope();
+            var control = scope.ServiceProvider.GetRequiredService<IControlService>();
+
+            if (isEmergencyStop)
             {
-                try
-                {
-                    await Task.Delay(isEmergencyStop ? 800 : 1500, CancellationToken.None);
-                    using var scope = scopes.CreateScope();
-                    var control = scope.ServiceProvider.GetRequiredService<IControlService>();
+                var commandDb = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+                var pendingCancellation = await commandDb.ActuatorCommands.AsNoTracking()
+                    .AnyAsync(c => c.Id == command.CommandId && c.CancellationRequestedAtUtc != null);
+                await control.ApplyFeedbackAsync(new ActuatorFeedbackEnvelope(
+                    command.GatewayId,
+                    command.CommandId,
+                    command.DeviceId,
+                    pendingCancellation ? ActuatorCommandStatus.Cancelled : ActuatorCommandStatus.Acknowledged,
+                    "Off",
+                    DateTime.UtcNow,
+                    null,
+                    null), CancellationToken.None);
+                    if (command.GatewayId == SimulationMonitorState.DemoGatewayId) simulationMonitor.NotifyChanged();
+                return;
+            }
 
-                    if (isEmergencyStop)
-                    {
-                        await control.ApplyFeedbackAsync(new ActuatorFeedbackEnvelope(
-                            command.GatewayId,
-                            command.CommandId,
-                            command.DeviceId,
-                            ActuatorCommandStatus.Cancelled,
-                            "Off",
-                            DateTime.UtcNow,
-                            null,
-                            null), CancellationToken.None);
-                        return;
-                    }
+            await control.ApplyFeedbackAsync(new ActuatorFeedbackEnvelope(
+                command.GatewayId,
+                command.CommandId,
+                command.DeviceId,
+                ActuatorCommandStatus.Acknowledged,
+                command.Action == ActuatorCommandAction.TurnOn ? "Running" : "Off",
+                DateTime.UtcNow,
+                null,
+                null), CancellationToken.None);
+                if (command.GatewayId == SimulationMonitorState.DemoGatewayId) simulationMonitor.NotifyChanged();
 
-                    await control.ApplyFeedbackAsync(new ActuatorFeedbackEnvelope(
-                        command.GatewayId,
-                        command.CommandId,
-                        command.DeviceId,
-                        ActuatorCommandStatus.Acknowledged,
-                        command.Action == ActuatorCommandAction.TurnOn ? "Running" : "Off",
-                        DateTime.UtcNow,
-                        null,
-                        null), CancellationToken.None);
+            if (command.Action != ActuatorCommandAction.TurnOn) return;
 
-                    if (command.Action != ActuatorCommandAction.TurnOn) return;
+            var demoDuration = configuration.GetValue<int>("SimulatedIot:DemoIrrigationSeconds", 30);
+            var runSeconds = demoDuration > 0 ? Math.Min(demoDuration, command.DurationSeconds) : command.DurationSeconds;
+            await Task.Delay(TimeSpan.FromSeconds(runSeconds), CancellationToken.None);
 
-                    var demoDuration = configuration.GetValue<int>("SimulatedIot:DemoIrrigationSeconds", 30);
-                    var runSeconds = demoDuration > 0 ? demoDuration : command.DurationSeconds;
-                    await Task.Delay(TimeSpan.FromSeconds(runSeconds), CancellationToken.None);
-
-                    using var completionScope = scopes.CreateScope();
-                    var db = completionScope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
-                    var notif = completionScope.ServiceProvider.GetRequiredService<INotificationService>();
-                    var cmd = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.SingleOrDefaultAsync(
-                        db.ActuatorCommands
-                            .Include(c => c.Events)
-                            .Include(c => c.Zone)
-                            .Include(c => c.Actuator),
-                        c => c.Id == command.CommandId, CancellationToken.None);
-
-                    if (cmd == null || cmd.Status != ActuatorCommandStatus.Acknowledged || cmd.CancellationRequestedAtUtc != null)
-                        return;
-
-                    var now = DateTime.UtcNow;
-                    cmd.TerminalAtUtc = now;
-                    cmd.ExecutionEndsAtUtc = now;
-                    cmd.ObservedState = "Off";
-                    db.ActuatorCommandEvents.Add(new ActuatorCommandEvent
-                    {
-                        CommandId = cmd.Id,
-                        EventKind = CommandEventKind.Feedback,
-                        Status = ActuatorCommandStatus.Acknowledged,
-                        OccurredAtUtc = now,
-                        Detail = $"Hoàn tất chu kỳ điều khiển mô phỏng ({command.DurationSeconds / 60} phút).",
-                        ObservedState = "Off"
-                    });
-                    await db.SaveChangesAsync(CancellationToken.None);
-                }
-                catch (Exception ex)
-                {
-                    logger.LogError(ex, "Simulated feedback failed for command {CommandId}", command.CommandId);
-                }
-            });
+            using var completionScope = scopes.CreateScope();
+            var completionControl = completionScope.ServiceProvider.GetRequiredService<IControlService>();
+            await completionControl.ApplyFeedbackAsync(new ActuatorFeedbackEnvelope(
+                command.GatewayId, command.CommandId, command.DeviceId,
+                ActuatorCommandStatus.Acknowledged, "Off", DateTime.UtcNow, null, null), CancellationToken.None);
+            if (command.GatewayId == SimulationMonitorState.DemoGatewayId)
+            {
+                simulationMonitor.NotifyChanged();
+            }
         }
-
-        return new(true);
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Simulated feedback failed for command {CommandId}", command.CommandId);
+        }
+        });
     }
 }

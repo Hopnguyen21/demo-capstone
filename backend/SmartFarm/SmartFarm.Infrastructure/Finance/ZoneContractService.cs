@@ -442,12 +442,37 @@ public sealed class ZoneContractService(SmartFarmDbContext db, TimeProvider cloc
             (contract.SignedAtUtc.HasValue && contract.SignedAtUtc.Value >= twoMonthsAgo) ||
             (contract.Renewals != null && contract.Renewals.Any(r => r.CreatedAtUtc >= twoMonthsAgo));
 
+        var isPlatformAdmin = await db.AppUsers.AsNoTracking()
+            .AnyAsync(u => u.Id == userId && u.Role == UserRole.PlatformAdmin, ct);
+
         var repeatDiscountPercent = await PlatformSettingsStore.GetDecimalAsync(db, PlatformSettingKeys.RepeatPurchaseDiscountPercent, ct);
         var renewalDiscountPercent = await PlatformSettingsStore.GetDecimalAsync(db, PlatformSettingKeys.RenewalDiscountPercent, ct);
-        var discountPercent = command.DiscountPercent ?? (isRepeatWithinTwoMonths ? repeatDiscountPercent : renewalDiscountPercent);
+        var defaultDiscountPercent = isRepeatWithinTwoMonths ? repeatDiscountPercent : renewalDiscountPercent;
+
+        decimal discountPercent;
+        if (isPlatformAdmin && command.DiscountPercent.HasValue)
+        {
+            if (command.DiscountPercent.Value < 0m || command.DiscountPercent.Value > 100m)
+                throw new RequestValidationException(nameof(command.DiscountPercent), "Phần trăm giảm giá phải nằm trong khoảng 0 đến 100.");
+            discountPercent = command.DiscountPercent.Value;
+        }
+        else
+        {
+            discountPercent = defaultDiscountPercent;
+        }
 
         var rawAmount = package.Price;
-        var discount = command.DiscountAmount ?? (discountPercent > 0 ? Math.Round(rawAmount * (discountPercent / 100m)) : 0m);
+        decimal discount;
+        if (isPlatformAdmin && command.DiscountAmount.HasValue)
+        {
+            if (command.DiscountAmount.Value < 0m || command.DiscountAmount.Value > rawAmount)
+                throw new RequestValidationException(nameof(command.DiscountAmount), "Số tiền giảm giá không hợp lệ.");
+            discount = command.DiscountAmount.Value;
+        }
+        else
+        {
+            discount = discountPercent > 0 ? Math.Round(rawAmount * (discountPercent / 100m)) : 0m;
+        }
         var finalAmount = Math.Max(0m, rawAmount - discount);
 
         var now = clock.GetUtcNow().UtcDateTime;

@@ -6,6 +6,7 @@ using SmartFarm.Application.Common.Exceptions;
 using SmartFarm.Application.Common.Interfaces;
 using SmartFarm.Application.Features.Farms;
 using SmartFarm.Application.Features.Fields;
+using SmartFarm.Application.Features.Inventory;
 using SmartFarm.Application.Features.Zones;
 using SmartFarm.Domain.Entities;
 using SmartFarm.Domain.Enums;
@@ -20,11 +21,18 @@ internal sealed class FarmStructureService(SmartFarmDbContext dbContext, TimePro
 {
     private const decimal MaximumFarmAreaM2 = 1_000_000m;
 
-    // Phạm vi đọc của kỹ thuật viên nền tảng. Kỹ thuật viên không thuộc tenant nào nên chỉ đọc được trang trại có yêu cầu
-    // đang xử lý được giao cho chính họ (yêu cầu lắp đặt đã tiếp nhận, yêu cầu dịch vụ/bảo trì chưa đóng). null = không giới hạn
-    // theo yêu cầu (admin: toàn hệ thống; chủ trại/nông dân: đã giới hạn theo tenant). Service là scoped theo request và mỗi
+    // Phạm vi Farm được đọc. Kỹ thuật viên nền tảng không thuộc tenant nào nên chỉ đọc được trang trại có yêu cầu
+    // đang xử lý được giao cho chính họ (yêu cầu lắp đặt đã tiếp nhận, yêu cầu dịch vụ/bảo trì chưa đóng); Farmer chỉ đọc Farm
+    // của mình. null = không giới hạn (admin: toàn hệ thống; chủ trại: đã giới hạn theo tenant). Service là scoped theo request và mỗi
     // thao tác gọi EnsureOwnerScopeAsync trước nên giá trị luôn ứng với người gọi hiện tại.
-    private List<Guid>? technicianFarmScope;
+    private List<Guid>? farmScope;
+
+    // Phạm vi Zone của Farmer: chỉ các Zone (chưa lưu trữ) được giao trong Farm của họ. null = không giới hạn theo Zone.
+    // Farmer cũng bị giới hạn theo Farm qua farmScope (đúng một Farm của họ, hoặc không Farm nào nếu chưa thuộc Farm).
+    private List<Guid>? farmerZoneScope;
+
+    private bool AllZonesVisible => farmerZoneScope is null;
+    private List<Guid> VisibleZoneIds => farmerZoneScope ?? [];
 
     public async Task<IReadOnlyList<FarmSummaryView>> ListAsync(
         Guid ownerUserId, Guid tenantId, FarmStatus? status, CancellationToken cancellationToken)
@@ -36,15 +44,17 @@ internal sealed class FarmStructureService(SmartFarmDbContext dbContext, TimePro
         {
             query = query.Where(x => x.TenantId == tenantId);
         }
-        if (technicianFarmScope is { } scopedFarmIds)
+        if (farmScope is { } scopedFarmIds)
         {
             query = query.Where(x => scopedFarmIds.Contains(x.Id));
         }
         query = status.HasValue ? query.Where(x => x.Status == status) : query.Where(x => x.Status != FarmStatus.Archived);
+        var allZones = AllZonesVisible;
+        var zoneIds = VisibleZoneIds;
         return await query.OrderBy(x => x.Name).Select(x => new FarmSummaryView(
             x.Id, x.Name, x.Status, x.TotalAreaM2,
             x.Fields.Count(f => f.ArchivedAtUtc == null),
-            x.Fields.SelectMany(f => f.Zones).Count(z => z.Status != ZoneStatus.Archived),
+            x.Fields.SelectMany(f => f.Zones).Count(z => z.Status != ZoneStatus.Archived && (allZones || zoneIds.Contains(z.Id))),
             x.Latitude, x.Longitude, x.LocationText)).ToListAsync(cancellationToken);
     }
 
@@ -79,10 +89,12 @@ internal sealed class FarmStructureService(SmartFarmDbContext dbContext, TimePro
         var farm = await dbContext.Farms.AsNoTracking().SingleOrDefaultAsync(
             x => x.Id == farmId && (caller != null && (caller.Role == UserRole.PlatformAdmin || caller.Role == UserRole.PlatformTechnician) || x.TenantId == tenantId), cancellationToken)
             ?? throw new ResourceNotFoundException("Farm was not found in the current Tenant.");
-        EnsureFarmInTechnicianScope(farm.Id);
+        EnsureFarmInScope(farm.Id);
         var fields = await dbContext.Fields.CountAsync(x => x.FarmId == farmId && x.ArchivedAtUtc == null, cancellationToken);
+        var allZones = AllZonesVisible;
+        var zoneIds = VisibleZoneIds;
         var zones = await dbContext.Zones.CountAsync(
-            x => x.Field.FarmId == farmId && x.Status != ZoneStatus.Archived, cancellationToken);
+            x => x.Field.FarmId == farmId && x.Status != ZoneStatus.Archived && (allZones || zoneIds.Contains(x.Id)), cancellationToken);
         return ToFarmDetail(farm, fields, zones);
     }
 
@@ -131,6 +143,7 @@ internal sealed class FarmStructureService(SmartFarmDbContext dbContext, TimePro
         {
             throw new ResourceConflictException("Farm still contains an Operating Zone.");
         }
+        await EnsureZonesCanBeArchivedAsync(farm.Fields.SelectMany(x => x.Zones).Where(x => x.Status != ZoneStatus.Archived).Select(x => x.Id).ToList(), cancellationToken);
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
         await using var transaction = await dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
@@ -143,6 +156,7 @@ internal sealed class FarmStructureService(SmartFarmDbContext dbContext, TimePro
             {
                 zone.Status = ZoneStatus.Archived;
                 zone.ArchivedAtUtc = now;
+                await ArchiveZoneAutomationAsync(zone.Id, now, cancellationToken);
             }
         }
         await dbContext.SaveChangesAsync(cancellationToken);
@@ -158,11 +172,13 @@ internal sealed class FarmStructureService(SmartFarmDbContext dbContext, TimePro
         var farm = await dbContext.Farms.AsNoTracking().SingleOrDefaultAsync(
             x => x.Id == farmId && (caller != null && (caller.Role == UserRole.PlatformAdmin || caller.Role == UserRole.PlatformTechnician) || x.TenantId == tenantId), cancellationToken)
             ?? throw new ResourceNotFoundException("Farm was not found in the current Tenant.");
-        EnsureFarmInTechnicianScope(farm.Id);
+        EnsureFarmInScope(farm.Id);
+        var allZones = AllZonesVisible;
+        var zoneIds = VisibleZoneIds;
         var fields = await dbContext.Fields.AsNoTracking().Where(x => x.FarmId == farmId && x.ArchivedAtUtc == null)
             .OrderBy(x => x.Name).Select(x => new FieldStructureView(
                 x.Id, x.Name, x.AreaM2, x.AvailableAreaM2,
-                x.Zones.Where(z => z.Status != ZoneStatus.Archived).OrderBy(z => z.Name)
+                x.Zones.Where(z => z.Status != ZoneStatus.Archived && (allZones || zoneIds.Contains(z.Id))).OrderBy(z => z.Name)
                     .Select(z => new ZoneSummaryView(z.Id, z.FieldId, z.Name, z.AreaM2, z.ZoneType, z.Status)).ToList()))
             .ToListAsync(cancellationToken);
         return new FarmStructureView(farm.Id, farm.Name, farm.Status, fields.Count > 0 && fields.Any(x => x.Zones.Count > 0), fields);
@@ -178,7 +194,7 @@ internal sealed class FarmStructureService(SmartFarmDbContext dbContext, TimePro
             .OrderBy(x => x.Name).ToListAsync(cancellationToken);
         return fields.Select(x => new FieldSummaryView(
             x.Id, x.FarmId, x.Name, x.AreaM2, x.AvailableAreaM2,
-            x.Zones.Count(z => z.Status != ZoneStatus.Archived),
+            x.Zones.Count(z => z.Status != ZoneStatus.Archived && IsZoneVisible(z.Id)),
             x.Latitude, x.Longitude, ParseJson(x.BoundaryGeoJson))).ToList();
     }
 
@@ -193,13 +209,13 @@ internal sealed class FarmStructureService(SmartFarmDbContext dbContext, TimePro
         {
             query = query.Where(x => x.Farm.TenantId == tenantId);
         }
-        if (technicianFarmScope is { } scopedFarmIds)
+        if (farmScope is { } scopedFarmIds)
         {
             query = query.Where(x => scopedFarmIds.Contains(x.FarmId));
         }
         if (farmId.HasValue) query = query.Where(x => x.FarmId == farmId.Value);
         var fields = await query.OrderBy(x => x.Name).ToListAsync(cancellationToken);
-        return fields.Select(x => ToFieldDetail(x, x.Zones.Where(z => z.Status != ZoneStatus.Archived).Select(z => new ZoneSummaryView(z.Id, z.FieldId, z.Name, z.AreaM2, z.ZoneType, z.Status)).ToList())).ToList();
+        return fields.Select(x => ToFieldDetail(x, x.Zones.Where(z => z.Status != ZoneStatus.Archived && IsZoneVisible(z.Id)).Select(z => new ZoneSummaryView(z.Id, z.FieldId, z.Name, z.AreaM2, z.ZoneType, z.Status)).ToList())).ToList();
     }
 
     async Task<FieldDetailView> IFieldService.CreateAsync(
@@ -279,6 +295,7 @@ internal sealed class FarmStructureService(SmartFarmDbContext dbContext, TimePro
         {
             throw new ResourceConflictException("Field still contains an Operating Zone.");
         }
+        await EnsureZonesCanBeArchivedAsync(field.Zones.Where(x => x.Status != ZoneStatus.Archived).Select(x => x.Id).ToList(), cancellationToken);
         var now = timeProvider.GetUtcNow().UtcDateTime;
         await using var transaction = await dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
         field.ArchivedAtUtc = now;
@@ -286,6 +303,7 @@ internal sealed class FarmStructureService(SmartFarmDbContext dbContext, TimePro
         {
             zone.Status = ZoneStatus.Archived;
             zone.ArchivedAtUtc = now;
+            await ArchiveZoneAutomationAsync(zone.Id, now, cancellationToken);
         }
         await dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
@@ -330,7 +348,7 @@ internal sealed class FarmStructureService(SmartFarmDbContext dbContext, TimePro
         }
         if (caller?.Role == UserRole.Farmer)
             query = query.Where(x => x.UserAccesses.Any(a => a.AppUserId == ownerUserId));
-        if (technicianFarmScope is { } scopedFarmIds)
+        if (farmScope is { } scopedFarmIds)
         {
             query = query.Where(x => scopedFarmIds.Contains(x.Field.FarmId));
         }
@@ -359,6 +377,8 @@ internal sealed class FarmStructureService(SmartFarmDbContext dbContext, TimePro
         {
             throw new ResourceConflictException("A Zone with this name already exists in the Field.");
         }
+        var usedArea = await SumActiveZoneAreaAsync(fieldId, excludeZoneId: null, cancellationToken);
+        EnsureZoneAreaFits(field, usedArea, command.AreaM2);
 
         // Validate boundary does not overlap with existing active zones in the same field
         var newGeom = GeoJsonPolygonValueConverter.Parse(boundary);
@@ -391,7 +411,7 @@ internal sealed class FarmStructureService(SmartFarmDbContext dbContext, TimePro
         zone.CropId = cropId;
         zone.CropVarietyId = varietyId;
         zone.GrowthProfileId = profile?.Id;
-        field.AvailableAreaM2 = Math.Max(0, field.AvailableAreaM2 - zone.AreaM2);
+        field.AvailableAreaM2 = field.AreaM2 - usedArea - zone.AreaM2;
         dbContext.Zones.Add(zone);
         await dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
@@ -438,7 +458,12 @@ internal sealed class FarmStructureService(SmartFarmDbContext dbContext, TimePro
             throw new ResourceConflictException("An Operating Zone cannot change area or boundary.");
         }
         var requestedArea = command.AreaM2 ?? zone.AreaM2;
-        var capacity = zone.Field.AvailableAreaM2 + zone.AreaM2;
+        var otherZonesArea = await SumActiveZoneAreaAsync(zone.FieldId, zone.Id, cancellationToken);
+        if (requestedArea > zone.AreaM2)
+        {
+            // Chỉ chặn khi nới rộng Zone; sửa tên/cây trồng không bị chặn dù Lô đất đã lệch số liệu từ trước.
+            EnsureZoneAreaFits(zone.Field, otherZonesArea, requestedArea);
+        }
         var name = NormalizeRequired(command.Name, nameof(command.Name), 200);
         if (await dbContext.Zones.AnyAsync(
                 x => x.FieldId == zone.FieldId && x.Id != zoneId && x.Name.ToUpper() == name.ToUpper(), cancellationToken))
@@ -515,7 +540,7 @@ internal sealed class FarmStructureService(SmartFarmDbContext dbContext, TimePro
             zone.GrowthProfile = null;
         }
 
-        zone.Field.AvailableAreaM2 = Math.Max(0, capacity - requestedArea);
+        zone.Field.AvailableAreaM2 = Math.Max(0, zone.Field.AreaM2 - otherZonesArea - requestedArea);
         (command with
         {
             Name = name,
@@ -580,10 +605,13 @@ internal sealed class FarmStructureService(SmartFarmDbContext dbContext, TimePro
         {
             throw new ResourceConflictException("Zone is already archived.");
         }
+        await EnsureZonesCanBeArchivedAsync([zone.Id], cancellationToken);
         var now = timeProvider.GetUtcNow().UtcDateTime;
         zone.Status = ZoneStatus.Archived;
         zone.ArchivedAtUtc = now;
-        zone.Field.AvailableAreaM2 += zone.AreaM2;
+        await ArchiveZoneAutomationAsync(zone.Id, now, cancellationToken);
+        // Tính lại từ các Zone còn hoạt động thay vì cộng dồn, để tự sửa nếu số liệu đã lệch trước đó.
+        zone.Field.AvailableAreaM2 = Math.Max(0, zone.Field.AreaM2 - await SumActiveZoneAreaAsync(zone.FieldId, zone.Id, cancellationToken));
         await dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return new ArchiveView("Zone was archived.", now);
@@ -597,7 +625,8 @@ internal sealed class FarmStructureService(SmartFarmDbContext dbContext, TimePro
             throw new AuthorizationException("The user account is inactive or not found.");
         }
 
-        technicianFarmScope = null;
+        farmScope = null;
+        farmerZoneScope = null;
         if (user.Role == UserRole.PlatformAdmin)
         {
             return;
@@ -605,7 +634,7 @@ internal sealed class FarmStructureService(SmartFarmDbContext dbContext, TimePro
 
         if (user.Role == UserRole.PlatformTechnician)
         {
-            technicianFarmScope = await LoadTechnicianFarmScopeAsync(user.Id, cancellationToken);
+            farmScope = await LoadTechnicianFarmScopeAsync(user.Id, cancellationToken);
             return;
         }
 
@@ -616,6 +645,11 @@ internal sealed class FarmStructureService(SmartFarmDbContext dbContext, TimePro
 
         if (user.Role == UserRole.Farmer && user.TenantId == tenantId)
         {
+            // Farmer chỉ thuộc một Farm và chỉ xem các Zone được giao trong Farm đó; ngoài phạm vi trả "không tìm thấy".
+            farmScope = user.FarmId is { } farmerFarmId ? [farmerFarmId] : [];
+            farmerZoneScope = await dbContext.UserZoneAccesses.AsNoTracking()
+                .Where(x => x.AppUserId == user.Id && x.Zone.ArchivedAtUtc == null && x.Zone.Field.FarmId == user.FarmId)
+                .Select(x => x.ZoneId).ToListAsync(cancellationToken);
             return;
         }
 
@@ -630,10 +664,10 @@ internal sealed class FarmStructureService(SmartFarmDbContext dbContext, TimePro
     private Task<List<Guid>> LoadTechnicianFarmScopeAsync(Guid technicianUserId, CancellationToken cancellationToken) =>
         TechnicianFarmScope.LoadAsync(dbContext, technicianUserId, cancellationToken);
 
-    /// <summary>Kỹ thuật viên chỉ truy cập trang trại trong phạm vi được giao; ngoài phạm vi trả "không tìm thấy" (không lộ sự tồn tại).</summary>
-    private void EnsureFarmInTechnicianScope(Guid farmId)
+    /// <summary>Kỹ thuật viên và Farmer chỉ truy cập trang trại trong phạm vi của mình; ngoài phạm vi trả "không tìm thấy" (không lộ sự tồn tại).</summary>
+    private void EnsureFarmInScope(Guid farmId)
     {
-        if (technicianFarmScope is { } scope && !scope.Contains(farmId))
+        if (farmScope is { } scope && !scope.Contains(farmId))
         {
             throw new ResourceNotFoundException("Farm was not found in the current Tenant.");
         }
@@ -641,7 +675,7 @@ internal sealed class FarmStructureService(SmartFarmDbContext dbContext, TimePro
 
     private async Task<Farm> GetFarmEntityAsync(Guid tenantId, Guid farmId, CancellationToken cancellationToken)
     {
-        EnsureFarmInTechnicianScope(farmId);
+        EnsureFarmInScope(farmId);
         return await dbContext.Farms.SingleOrDefaultAsync(x => x.Id == farmId && (tenantId == Guid.Empty || x.TenantId == tenantId), cancellationToken)
             ?? throw new ResourceNotFoundException("Farm was not found in the current Tenant.");
     }
@@ -652,11 +686,45 @@ internal sealed class FarmStructureService(SmartFarmDbContext dbContext, TimePro
         if (!tracking) query = query.AsNoTracking();
         var field = await query.SingleOrDefaultAsync(cancellationToken)
             ?? throw new ResourceNotFoundException("Field was not found in the current Tenant.");
-        if (technicianFarmScope is { } scope && !scope.Contains(field.FarmId))
+        if (farmScope is { } scope && !scope.Contains(field.FarmId))
         {
             throw new ResourceNotFoundException("Field was not found in the current Tenant.");
         }
         return field;
+    }
+
+    /// <summary>
+    /// Khu chỉ được lưu trữ khi không còn vụ đang canh tác và không còn công việc mở. Hệ thống không tự đóng vụ hay hủy việc thay Owner.
+    /// </summary>
+    private async Task EnsureZonesCanBeArchivedAsync(IReadOnlyCollection<Guid> zoneIds, CancellationToken cancellationToken)
+    {
+        if (zoneIds.Count == 0) return;
+        var running = await dbContext.PlantingSeasons.AsNoTracking()
+            .Where(x => zoneIds.Contains(x.ZoneId) && x.Status == PlantingSeasonStatus.InProgress)
+            .Select(x => new { x.Name, ZoneName = x.Zone.Name }).FirstOrDefaultAsync(cancellationToken);
+        if (running is not null)
+            throw new ResourceConflictException($"Khu “{running.ZoneName}” còn vụ “{running.Name}” đang canh tác. Hãy kết thúc vụ trước khi lưu trữ.");
+        var open = await dbContext.FarmTasks.AsNoTracking()
+            .Where(x => zoneIds.Contains(x.ZoneId) && FarmTaskAggregate.OpenStatuses.Contains(x.Status))
+            .OrderBy(x => x.DueAtUtc).Select(x => x.Title).Take(4).ToListAsync(cancellationToken);
+        if (open.Count > 0)
+            throw new ResourceConflictException($"Khu còn công việc chưa hoàn tất: {string.Join(", ", open.Take(3).Select(t => $"“{t}”"))}{(open.Count > 3 ? "…" : "")}. Hãy duyệt hoặc gỡ phân công trước khi lưu trữ.");
+    }
+
+    /// <summary>Lưu trữ Khu thì tắt và lưu trữ mọi lịch tưới và luật tự động của Khu, để thiết bị không còn tự chạy ở Khu đã ngừng.</summary>
+    private async Task ArchiveZoneAutomationAsync(Guid zoneId, DateTime now, CancellationToken cancellationToken)
+    {
+        foreach (var schedule in await dbContext.ControlSchedules.Where(x => x.ZoneId == zoneId && x.ArchivedAtUtc == null).ToListAsync(cancellationToken))
+        {
+            await SmartFarm.Infrastructure.Control.ControlScheduleHistory.RecordAsync(dbContext, schedule,
+                ControlScheduleEventType.ScheduleArchived, null, "Tự lưu trữ khi lưu trữ khu vực.", cancellationToken);
+            schedule.IsActive = false; schedule.ArchivedAtUtc = now;
+        }
+        foreach (var rule in await dbContext.AutoControlRules.Where(x => x.ZoneId == zoneId && x.ArchivedAtUtc == null).ToListAsync(cancellationToken))
+        { rule.IsActive = false; rule.ArchivedAtUtc = now; }
+        // Zone đã lưu trữ không còn để làm việc: gỡ quyền của Farmer (kể cả quyền điều khiển) để không còn sót lại.
+        dbContext.UserZoneAccesses.RemoveRange(
+            await dbContext.UserZoneAccesses.Where(x => x.ZoneId == zoneId).ToListAsync(cancellationToken));
     }
 
     private async Task<Zone> GetZoneEntityAsync(Guid tenantId, Guid zoneId, bool tracking, CancellationToken cancellationToken)
@@ -671,17 +739,45 @@ internal sealed class FarmStructureService(SmartFarmDbContext dbContext, TimePro
         if (!tracking) query = query.AsNoTracking();
         var zone = await query.SingleOrDefaultAsync(cancellationToken)
             ?? throw new ResourceNotFoundException("Zone was not found in the current Tenant.");
-        if (technicianFarmScope is { } scope && !scope.Contains(zone.Field.FarmId))
+        if (farmScope is { } scope && !scope.Contains(zone.Field.FarmId) || !IsZoneVisible(zone.Id))
         {
             throw new ResourceNotFoundException("Zone was not found in the current Tenant.");
         }
         return zone;
     }
 
-    private async Task<IReadOnlyList<ZoneSummaryView>> LoadZoneSummariesAsync(Guid fieldId, CancellationToken cancellationToken) =>
-        await dbContext.Zones.AsNoTracking().Where(x => x.FieldId == fieldId && x.Status != ZoneStatus.Archived)
+    /// <summary>
+    /// Tổng diện tích các Zone chưa lưu trữ của Lô đất, tính trực tiếp từ dữ liệu Zone (không tin AvailableAreaM2 đã lưu,
+    /// vì giá trị đó có thể lệch nếu Zone được tạo ngoài API).
+    /// </summary>
+    private async Task<decimal> SumActiveZoneAreaAsync(Guid fieldId, Guid? excludeZoneId, CancellationToken cancellationToken) =>
+        await dbContext.Zones
+            .Where(x => x.FieldId == fieldId && x.Status != ZoneStatus.Archived && x.ArchivedAtUtc == null
+                && (excludeZoneId == null || x.Id != excludeZoneId))
+            .SumAsync(x => (decimal?)x.AreaM2, cancellationToken) ?? 0;
+
+    private static void EnsureZoneAreaFits(Field field, decimal usedByOtherZones, decimal requestedArea)
+    {
+        var remaining = field.AreaM2 - usedByOtherZones;
+        if (requestedArea > remaining)
+        {
+            throw new RequestValidationException(
+                "AreaM2",
+                $"Diện tích Zone ({requestedArea:0.##} m²) vượt quá diện tích còn trống của Lô đất ({Math.Max(0, remaining):0.##} m²).");
+        }
+    }
+
+    private bool IsZoneVisible(Guid zoneId) => farmerZoneScope is null || farmerZoneScope.Contains(zoneId);
+
+    private async Task<IReadOnlyList<ZoneSummaryView>> LoadZoneSummariesAsync(Guid fieldId, CancellationToken cancellationToken)
+    {
+        var allZones = AllZonesVisible;
+        var zoneIds = VisibleZoneIds;
+        return await dbContext.Zones.AsNoTracking()
+            .Where(x => x.FieldId == fieldId && x.Status != ZoneStatus.Archived && (allZones || zoneIds.Contains(x.Id)))
             .OrderBy(x => x.Name).Select(x => new ZoneSummaryView(x.Id, x.FieldId, x.Name, x.AreaM2, x.ZoneType, x.Status))
             .ToListAsync(cancellationToken);
+    }
 
     private static FarmDetailView ToFarmDetail(Farm farm, int fields, int zones) => new(
         farm.Id, farm.TenantId, farm.Name, farm.LocationText, farm.Latitude, farm.Longitude, farm.TotalAreaM2,

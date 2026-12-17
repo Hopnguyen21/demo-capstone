@@ -19,7 +19,7 @@ public sealed record ReportExportResult(byte[] Content, string ContentType, stri
 public interface IReportService
 {
     Task<FarmOverviewReport> OverviewAsync(Guid ownerId, Guid tenantId, Guid farmId, CancellationToken ct);
-    Task<SeasonSummaryReport> SeasonSummaryAsync(Guid ownerId, Guid tenantId, Guid zoneId, CancellationToken ct);
+    Task<SeasonSummaryReport> SeasonSummaryAsync(Guid ownerId, Guid tenantId, Guid zoneId, CancellationToken ct, Guid? seasonId = null);
     Task<ResourceUsageReport> WaterAsync(Guid ownerId, Guid tenantId, Guid farmId, DateTime? fromUtc, DateTime? toUtc, CancellationToken ct);
     Task<ResourceUsageReport> ElectricityAsync(Guid ownerId, Guid tenantId, Guid farmId, DateTime? fromUtc, DateTime? toUtc, CancellationToken ct);
     Task<InventoryReport> InventoryAsync(Guid ownerId, Guid tenantId, Guid farmId, DateTime? fromUtc, DateTime? toUtc, CancellationToken ct);
@@ -28,7 +28,7 @@ public interface IReportService
 
     Task<ReportExportResult> ExportResourceReportExcelAsync(Guid ownerId, Guid tenantId, Guid farmId, DateTime? fromUtc, DateTime? toUtc, CancellationToken ct);
     Task<ReportExportResult> ExportOverviewExcelAsync(Guid ownerId, Guid tenantId, Guid farmId, CancellationToken ct);
-    Task<ReportExportResult> ExportSeasonSummaryExcelAsync(Guid ownerId, Guid tenantId, Guid zoneId, CancellationToken ct);
+    Task<ReportExportResult> ExportSeasonSummaryExcelAsync(Guid ownerId, Guid tenantId, Guid zoneId, CancellationToken ct, Guid? seasonId = null);
     Task<ReportExportResult> ExportWaterExcelAsync(Guid ownerId, Guid tenantId, Guid farmId, DateTime? fromUtc, DateTime? toUtc, CancellationToken ct);
     Task<ReportExportResult> ExportElectricityExcelAsync(Guid ownerId, Guid tenantId, Guid farmId, DateTime? fromUtc, DateTime? toUtc, CancellationToken ct);
     Task<ReportExportResult> ExportInventoryExcelAsync(Guid ownerId, Guid tenantId, Guid farmId, DateTime? fromUtc, DateTime? toUtc, CancellationToken ct);

@@ -108,7 +108,7 @@ public sealed class FullStackEnhancementTests
     }
 
     [Fact]
-    public async Task Backup_Create_ShouldGenerateZipArchive_With63Tables_AndOmitPasswords()
+    public async Task Backup_Create_ShouldIncludeAllSupportedTables_AndOmitPasswords()
     {
         using var factory = new TestApplicationFactory();
         using var scope = factory.Services.CreateScope();
@@ -147,7 +147,8 @@ public sealed class FullStackEnhancementTests
         Assert.True(File.Exists(Path.Combine(backupDir, result.FileName)));
         Assert.True(result.SizeBytes > 0);
         Assert.False(string.IsNullOrWhiteSpace(result.ChecksumSha256));
-        Assert.Equal(63, result.TableRecordCounts.Count);
+        var expectedTables = BackupService.SupportedScopeTables.Concat(BackupService.OptionalScopeTables).Order().ToArray();
+        Assert.Equal(expectedTables, result.TableRecordCounts.Keys.Order().ToArray());
 
         // Inspect zip archive structure: manifest.json + data.json
         var fullPath = Path.Combine(backupDir, result.FileName);
@@ -161,6 +162,7 @@ public sealed class FullStackEnhancementTests
 
             using var dataStream = dataEntry.Open();
             using var doc = await JsonDocument.ParseAsync(dataStream);
+            Assert.Equal(expectedTables, doc.RootElement.EnumerateObject().Select(table => table.Name).Order().ToArray());
             var jsonText = doc.RootElement.ToString();
             Assert.DoesNotContain("SECRET_HASH_DO_NOT_LEAK", jsonText);
             Assert.DoesNotContain("PasswordHash", jsonText);
@@ -172,7 +174,7 @@ public sealed class FullStackEnhancementTests
         var meta = Assert.Single(list, b => b.FileName == result.FileName);
         Assert.Equal("1.0", meta.FormatVersion);
         Assert.Equal("OperationalDomainSnapshot", meta.SupportedScope);
-        Assert.Equal(63, meta.TableRecordCounts.Count);
+        Assert.Equal(expectedTables, meta.TableRecordCounts.Keys.Order().ToArray());
 
         // Cleanup
         if (Directory.Exists(backupDir))

@@ -18,6 +18,7 @@ internal sealed class DiscountCodeConfiguration : IEntityTypeConfiguration<Disco
         b.Property(x => x.MaxDiscountAmount).HasPrecision(18, 2);
 
         b.HasIndex(x => x.Code).IsUnique();
+        b.HasIndex(x => x.CreatedByUserId);
         b.HasOne(x => x.CreatedByUser).WithMany().HasForeignKey(x => x.CreatedByUserId).OnDelete(DeleteBehavior.Restrict);
     }
 }

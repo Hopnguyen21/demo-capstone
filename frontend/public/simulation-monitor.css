@@ -1,0 +1,42 @@
+:root {
+  font: 16px/1.5 system-ui, sans-serif;
+  color: #152c27;
+  background: #eff5f1;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+main { max-width: 92rem; padding: 2rem clamp(1rem, 4vw, 3rem); margin: auto; }
+header, .toolbar, .actions { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; }
+header { margin-bottom: 1rem; }
+h1, h2, p { margin: 0 0 .5rem; }
+h1 { font-size: clamp(1.9rem, 5vw, 3rem); letter-spacing: -.045em; }
+h2 { font-size: 1.25rem; }
+.eyebrow { color: #22654c; font-weight: 750; font-size: .8rem; letter-spacing: .09em; }
+.panel { background: white; border: 1px solid #cbdcd2; border-radius: 1rem; padding: 1rem; margin-bottom: 1rem; }
+.simulation-settings select { display: block; width: 100%; min-height: 44px; font: inherit; margin: .4rem 0 1rem; padding: .4rem; }
+.simulation-settings fieldset { border: 1px solid #cbdcd2; border-radius: .55rem; }
+#simulation-parameters { display: flex; flex-wrap: wrap; gap: 0 1rem; }
+#simulation-parameters label { display: inline-flex; align-items: center; gap: .4rem; min-height: 44px; }
+#simulation-parameters input { min-height: auto; accent-color: #205743; }
+form { max-width: 26rem; }
+label { display: grid; gap: .25rem; margin-bottom: .8rem; font-weight: 600; }
+input, button { min-height: 44px; border-radius: .55rem; font: inherit; padding: .5rem .75rem; }
+input { border: 1px solid #82988c; width: 100%; }
+button { border: 1px solid #205743; background: #e7f4ed; color: #173e31; font-weight: 650; cursor: pointer; }
+button[type=submit] { background: #205743; color: white; }
+button:disabled { opacity: .55; cursor: default; }
+:focus-visible { outline: 3px solid #237d57; outline-offset: 3px; }
+.status:empty { display: none; }
+.status { margin-bottom: 1rem; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: .9rem; }
+th, td { text-align: left; padding: .65rem; border-bottom: 1px solid #dce7e0; vertical-align: top; }
+th { background: #f0f7f3; }
+td { overflow-wrap: anywhere; min-width: 6rem; }
+summary { cursor: pointer; font-weight: 650; }
+details p { margin: .4rem 0; }
+.pagination { margin-top: .75rem; justify-content: flex-end; }
+.latest { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .75rem; }
+.latest > div { background: #f0f7f3; border-radius: .6rem; padding: .75rem; }
+.latest strong { display: block; font-size: 1.35rem; margin: .2rem 0; }
+.latest + .latest { margin-top: .75rem; }

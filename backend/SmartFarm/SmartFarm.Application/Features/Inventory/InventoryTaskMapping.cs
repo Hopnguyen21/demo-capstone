@@ -12,7 +12,7 @@ public static class InventoryTaskMapping
     /// Owner (viewerFarmerId = null) thấy mọi phân công và toàn bộ lịch sử. Farmer chỉ thấy phân công của chính mình và các sự kiện chung hoặc của mình,
     /// không thấy kết quả, ghi chú hay lịch sử riêng của Farmer khác.
     /// </summary>
-    public static FarmTaskView ToView(this FarmTask x, Guid? viewerFarmerId = null)
+    public static FarmTaskView ToView(this FarmTask x, Guid? viewerFarmerId = null, Guid? plantingSeasonId = null, string? plantingSeasonName = null)
     {
         var assignments = x.Assignments.Where(a => viewerFarmerId is null || a.FarmerId == viewerFarmerId)
             .OrderBy(a => a.AssignedAtUtc).ThenBy(a => a.Farmer?.FullName)
@@ -31,13 +31,17 @@ public static class InventoryTaskMapping
             .Select(h => new FarmTaskHistoryView(h.Id, h.EventType, h.FromStatus, h.ToStatus, h.ActorUserId, h.SubjectFarmerId, h.Notes, h.CreatedAtUtc)).ToList();
         // Farmer thấy trạng thái của chính phân công của mình; Owner thấy trạng thái tổng hợp.
         var status = viewerFarmerId is null ? x.Status : assignments.FirstOrDefault()?.Status ?? x.Status;
-        return new(x.Id, x.FarmId, x.ZoneId, x.Title, x.Description, x.Requirements, x.DueAtUtc, status, x.CreatedAtUtc, assignments, history);
+        return new(x.Id, x.FarmId, x.ZoneId, x.Title, x.Description, x.Requirements, x.DueAtUtc, status, x.CreatedAtUtc, assignments, history, plantingSeasonId, plantingSeasonName, x.TaskType);
     }
 }
 
 /// <summary>Quy tắc tổng hợp trạng thái công việc từ các phân công đang hiệu lực (không tính Cancelled/Declined).</summary>
 public static class FarmTaskAggregate
 {
+    /// <summary>Công việc còn cần người làm hoặc Owner duyệt. Approved/Cancelled/Declined đã xong; Failed là kết quả đã ghi nhận.</summary>
+    public static readonly FarmTaskStatus[] OpenStatuses =
+        [FarmTaskStatus.Pending, FarmTaskStatus.Accepted, FarmTaskStatus.InProgress, FarmTaskStatus.CompletedPendingReview, FarmTaskStatus.Overdue];
+
     public static FarmTaskStatus Compute(IEnumerable<FarmTaskAssignment> assignments)
     {
         var all = assignments.ToList();

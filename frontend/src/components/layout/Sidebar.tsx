@@ -51,6 +51,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
     { title: 'Quy chuẩn VietGAP', path: '/admin/vietgap', icon: <FileText size={18} /> },
     { title: 'Hồ sơ Sinh trưởng', path: '/admin/growth-profiles', icon: <Activity size={18} /> },
     { title: 'Kho Vật tư & Linh kiện', path: '/admin/devices', icon: <Package size={18} /> },
+    { title: 'Nhập & Xuất Kho IoT', path: '/admin/stock-outs', icon: <Package size={18} /> },
     { title: 'Quản lý Firmware', path: '/admin/firmware', icon: <Cpu size={18} />, badge: 'OTA' },
     { title: 'Sức khỏe Máy chủ & IoT', path: '/admin/system-health', icon: <Radio size={18} /> },
     { title: 'Nhật ký Audit Logs', path: '/admin/audit-logs', icon: <ShieldAlert size={18} /> },
@@ -67,9 +68,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
     { title: 'Hóa Đơn Thu Phí', path: '/technician/bills', icon: <FileCheck size={18} /> },
     { title: 'Chẩn đoán Node & Cảm biến', path: '/technician/devices', icon: <Activity size={18} /> },
     { title: 'Kho Vật tư Linh kiện', path: '/technician/inventory', icon: <Package size={18} /> },
+    { title: 'Nhập & Xuất Kho IoT', path: '/technician/stock-outs', icon: <Package size={18} /> },
     { title: 'Chuẩn bị phần cứng', path: '/technician/hardware-preparation', icon: <Wrench size={18} /> },
     { title: 'Kích hoạt Gateway', path: '/technician/gateway-enrollment', icon: <Radio size={18} /> },
-    { title: 'Báo cáo Kỹ thuật', path: '/technician/reports', icon: <FileText size={18} /> },
   ];
 
   const ownerNav: NavItem[] = [
@@ -111,7 +112,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
     ? [
         { title: 'Tổng quan', items: navItems.filter(item => item.path === '/admin/dashboard') },
         { title: 'Quản lý người dùng', items: navItems.filter(item => ['/admin/tenants', '/admin/users'].includes(item.path)) },
-        { title: 'Vận hành kỹ thuật', items: navItems.filter(item => ['/admin/requests', '/admin/field-surveys', '/admin/devices', '/admin/firmware'].includes(item.path)) },
+        { title: 'Vận hành kỹ thuật', items: navItems.filter(item => ['/admin/requests', '/admin/field-surveys', '/admin/devices', '/admin/stock-outs', '/admin/firmware'].includes(item.path)) },
         { title: 'Nông nghiệp', items: navItems.filter(item => ['/admin/crops', '/admin/vietgap', '/admin/growth-profiles'].includes(item.path)) },
         { title: 'Tài chính', items: navItems.filter(item => ['/admin/contract-packages', '/admin/bills', '/admin/discount-codes'].includes(item.path)) },
         { title: 'Hệ thống', items: navItems.filter(item => ['/admin/system-health', '/admin/audit-logs', '/admin/backup-restore', '/admin/settings'].includes(item.path)) },
@@ -202,7 +203,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
       {/* Mobile Drawer Backdrop */}
       {isOpen && (
         <div
-          className="fixed inset-0 bg-slate-900/30 z-40 lg:hidden pointer-events-none backdrop-blur-[1px] transition-opacity animate-in fade-in"
+          className="fixed inset-0 bg-slate-900/30 z-40 lg:hidden backdrop-blur-[1px] transition-opacity animate-in fade-in"
           onClick={onClose}
         />
       )}

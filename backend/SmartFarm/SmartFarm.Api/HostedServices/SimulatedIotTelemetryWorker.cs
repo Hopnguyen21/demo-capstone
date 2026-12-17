@@ -15,6 +15,7 @@ public sealed class SimulatedIotTelemetryWorker(
     IServiceScopeFactory scopes,
     IConfiguration configuration,
     IHostEnvironment hostEnvironment,
+    SimulationMonitorState monitor,
     ILogger<SimulatedIotTelemetryWorker> logger) : BackgroundService
 {
     private static readonly Random Rnd = new();
@@ -51,13 +52,21 @@ public sealed class SimulatedIotTelemetryWorker(
         }
 
         // Định kỳ sinh dữ liệu ngẫu nhiên theo cấu hình
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(intervalSeconds));
-
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                await GenerateRandomTelemetryAsync(stoppingToken);
+                var mode = monitor.ReadMode().Requested;
+                await monitor.NodeSignalGate.WaitAsync(stoppingToken);
+                try
+                {
+                    await GenerateRandomTelemetryAsync(mode.Enabled, intervalSeconds, stoppingToken);
+                }
+                finally
+                {
+                    monitor.NodeSignalGate.Release();
+                }
+                monitor.CycleCompleted(mode);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -70,8 +79,7 @@ public sealed class SimulatedIotTelemetryWorker(
 
             try
             {
-                if (!await timer.WaitForNextTickAsync(stoppingToken))
-                    break;
+                await monitor.WaitForCycleAsync(TimeSpan.FromSeconds(intervalSeconds), stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -82,7 +90,7 @@ public sealed class SimulatedIotTelemetryWorker(
         logger.LogInformation("Simulated IoT Telemetry Worker stopped.");
     }
 
-    private async Task GenerateRandomTelemetryAsync(CancellationToken ct)
+    private async Task GenerateRandomTelemetryAsync(bool abnormal, int intervalSeconds, CancellationToken ct)
     {
         using var scope = scopes.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
@@ -113,22 +121,96 @@ public sealed class SimulatedIotTelemetryWorker(
             logger.LogWarning(">>> [FAULT SIMULATION] Cycle {Cycle}: Simulating sensor hardware faults and threshold breaches for alert testing.", _cycleCount);
         }
 
+        var demoActuator = await db.Devices.AsNoTracking()
+            .Where(d => d.Id == SimulationMonitorState.DemoDeviceId &&
+                        d.DeviceType == DeviceType.ActuatorNode &&
+                        d.Status != DeviceStatus.Decommissioned &&
+                        d.GatewayId == SimulationMonitorState.DemoGatewayId)
+            .Select(d => new { d.ZoneId, d.GatewayId })
+            .SingleOrDefaultAsync(ct);
+
+        var activeRequirements = await (
+            from season in db.PlantingSeasons.AsNoTracking()
+            join requirement in db.EnvironmentalRequirements.AsNoTracking()
+                on season.CurrentGrowthStageId equals requirement.GrowthStageId
+            where season.Status == PlantingSeasonStatus.InProgress
+            select new { season.ZoneId, Requirement = requirement }).ToListAsync(ct);
+        var requirementsByZone = activeRequirements.ToLookup(row => row.ZoneId, row => row.Requirement);
+        var demoSoilRequirement = demoActuator?.ZoneId is Guid demoRequirementZoneId
+            ? requirementsByZone[demoRequirementZoneId].FirstOrDefault(r =>
+                r.ParameterCode == EnvironmentalParameterCode.SoilMoisture)
+            : null;
+
+        var demoSoilRules = demoActuator is null ? [] : await db.AlertRules
+            .Where(r => r.ZoneId == demoActuator.ZoneId && r.ParameterCode == EnvironmentalParameterCode.SoilMoisture &&
+                        (r.ArchivedAtUtc == null || r.Id == SimulationMonitorState.DemoSoilRuleId))
+            .OrderBy(r => r.Id).ToListAsync(ct);
+        var temporaryRule = demoSoilRules.FirstOrDefault(r => r.Id == SimulationMonitorState.DemoSoilRuleId);
+        var demoSoilRule = demoSoilRules.FirstOrDefault(r => r.IsActive && r.ArchivedAtUtc == null &&
+            r.Id != SimulationMonitorState.DemoSoilRuleId);
+        if (abnormal && demoSoilRule is null &&
+            !demoSoilRules.Any(r => r.Id != SimulationMonitorState.DemoSoilRuleId && r.ArchivedAtUtc == null) &&
+            demoActuator?.ZoneId is Guid demoZoneId &&
+            demoSoilRequirement is not null)
+        {
+            var occupied = demoSoilRules.Where(r => r != temporaryRule && r.ArchivedAtUtc == null)
+                .Select(r => r.Severity).ToHashSet();
+            var severity = new[] { AlertSeverity.Warning, AlertSeverity.Info, AlertSeverity.Critical }
+                .Where(s => !occupied.Contains(s)).Select(s => (AlertSeverity?)s).FirstOrDefault();
+            if (severity.HasValue)
+            {
+                if (temporaryRule is null)
+                {
+                    temporaryRule = new AlertRule
+                    {
+                        Id = SimulationMonitorState.DemoSoilRuleId, ZoneId = demoZoneId,
+                        ParameterCode = EnvironmentalParameterCode.SoilMoisture, IsSystemGenerated = true
+                    };
+                    db.AlertRules.Add(temporaryRule);
+                }
+                temporaryRule.GrowthStageId = demoSoilRequirement.GrowthStageId;
+                temporaryRule.MinThreshold = demoSoilRequirement.MinValue;
+                temporaryRule.MaxThreshold = demoSoilRequirement.MaxValue;
+                temporaryRule.Severity = severity.Value;
+                temporaryRule.IsActive = true;
+                temporaryRule.ArchivedAtUtc = null;
+                await db.SaveChangesAsync(ct);
+            }
+        }
+        demoSoilRule ??= temporaryRule is { IsActive: true, ArchivedAtUtc: null } ? temporaryRule : null;
+
         foreach (var zone in zones)
         {
             var farm = zone.Field?.Farm;
             if (farm == null) continue;
 
-            // Tìm thiết bị hợp lệ trong Zone
-            var device = await db.Devices
-                .FirstOrDefaultAsync(d => d.ZoneId == zone.Id && d.FarmId == farm.Id && d.Status != DeviceStatus.Decommissioned, ct);
+            // Chỉ mô phỏng thiết bị & sinh số liệu cho Zone đã có hợp đồng hiệu lực VÀ đã hoàn tất yêu cầu kỹ thuật/triển khai.
+            var hasActiveContract = await db.ZoneContracts.AsNoTracking().AnyAsync(
+                c => c.ZoneId == zone.Id &&
+                     (c.Status == ZoneContractStatus.Active || c.Status == ZoneContractStatus.ExpiringSoon),
+                ct);
+            var hasCompletedWorkflow = await db.DeploymentRequests.AsNoTracking().AnyAsync(
+                r => r.ZoneId == zone.Id && r.Status == DeploymentRequestStatus.Completed,
+                ct) || await db.ServiceRequests.AsNoTracking().AnyAsync(
+                s => s.ZoneId == zone.Id &&
+                     (s.Status == ServiceRequestStatus.WorkCompleted ||
+                      s.Status == ServiceRequestStatus.Verified ||
+                      s.Status == ServiceRequestStatus.Resolved ||
+                      s.Status == ServiceRequestStatus.Closed),
+                ct);
+            if (!hasActiveContract || !hasCompletedWorkflow) continue;
+
+            var simulatedSensors = db.Devices.Where(d => d.FarmId == farm.Id &&
+                d.DeviceType == DeviceType.SensorNode && d.Status != DeviceStatus.Decommissioned &&
+                (d.HardwareAddress.StartsWith("SIM-NODE-") ||
+                 d.HardwareAddress.StartsWith(SimulationMonitorState.DemoTelemetryPrefix)));
+            var device = await simulatedSensors.FirstOrDefaultAsync(d => d.ZoneId == zone.Id, ct);
 
             // Chỉ dùng gateway của đúng farm; không gán chéo thiết bị giữa các farm/tenant.
-            var gateway = await db.Gateways.FirstOrDefaultAsync(g => g.FarmId == farm.Id, ct);
+            var gateway = await db.Gateways.FirstOrDefaultAsync(g =>
+                g.FarmId == farm.Id && (demoActuator == null || g.Id != demoActuator.GatewayId), ct);
 
-            // Simulation may generate telemetry for existing hardware, but it
-            // must never invent a Gateway/Node that was not provisioned by a
-            // technician. This previously created SIM-NODE-{zoneId} records
-            // and made empty GIS zones look as if they already had a node.
+            // Only simulated nodes in eligible zones may publish synthetic telemetry.
             var allowAutoCreate = configuration.GetValue<bool>("SimulatedIot:AutoCreateDevices", false);
             if (!allowAutoCreate && (device == null || gateway == null))
             {
@@ -139,7 +221,7 @@ public sealed class SimulatedIotTelemetryWorker(
             if (device == null && gateway?.DeploymentRequestId is Guid deploymentRequestId)
             {
                 // Kiểm tra xem farm có device unassigned nào không
-                device = await db.Devices.FirstOrDefaultAsync(d => d.FarmId == farm.Id && d.ZoneId == null && d.Status != DeviceStatus.Decommissioned, ct);
+                device = await simulatedSensors.FirstOrDefaultAsync(d => d.ZoneId == null, ct);
                 if (device != null)
                 {
                     device.ZoneId = zone.Id;
@@ -178,7 +260,7 @@ public sealed class SimulatedIotTelemetryWorker(
                         catch (DbUpdateException)
                         {
                             db.Entry(device).State = EntityState.Detached;
-                            device = await db.Devices.FirstOrDefaultAsync(d => d.ZoneId == zone.Id, ct);
+                            device = await simulatedSensors.FirstOrDefaultAsync(d => d.ZoneId == zone.Id, ct);
                         }
                     }
                 }
@@ -232,7 +314,6 @@ public sealed class SimulatedIotTelemetryWorker(
             }
 
             var deviceId = device.Id;
-            var gatewayId = gateway.Id;
 
             // Nếu đang trong chu kỳ sự cố (Fault cycle):
             // 1. Giả lập lỗi phần cứng cảm biến (Device Status -> MaintenanceRequired)
@@ -259,12 +340,13 @@ public sealed class SimulatedIotTelemetryWorker(
 
                         foreach (var target in recipients)
                         {
-                            var targetUrl = target.Role == UserRole.Farmer ? "/farmer/alerts" : "/owner/alerts";
+                            var baseUrl = target.Role == UserRole.Farmer ? "/farmer/alerts" : "/owner/alerts";
+                            var targetUrl = $"{baseUrl}?zoneId={zone.Id}";
                             await notifSvc.CreateNotificationAsync(new(
                                 UserId: target.Id,
                                 TenantId: farm.TenantId,
                                 Title: $"[SỰ CỐ THIẾT BỊ] Cảm biến tại {zone.Name} gặp trục trặc",
-                                Message: $"Node cảm biến ({device.HardwareAddress}) tại {zone.Name} gửi tín hiệu bất thường liên tiếp. Trạng thái chuyển sang Cần bảo trì (Maintenance Required).",
+                                Message: $"Node cảm biến tại {zone.Name} gửi tín hiệu bất thường liên tiếp. Trạng thái chuyển sang Cần bảo trì.",
                                 Type: NotificationType.Alert,
                                 Severity: AlertSeverity.Critical,
                                 TargetUrl: targetUrl,
@@ -302,18 +384,17 @@ public sealed class SimulatedIotTelemetryWorker(
             }
             else
             {
-                // Dải sinh học tối ưu bình thường
-                temp = Math.Round((decimal)(24.0 + Rnd.NextDouble() * 7.0), 1);           // 24 - 31 °C
-                soilMoisture = Math.Round((decimal)(62.0 + Rnd.NextDouble() * 12.0), 1);   // 62 - 74 %
-                airHumidity = Math.Round((decimal)(68.0 + Rnd.NextDouble() * 14.0), 1);    // 68 - 82 %
-                light = Math.Round((decimal)(18000 + Rnd.Next(0, 15000)), 0);             // 18,000 - 33,000 Lux
-                ph = Math.Round((decimal)(6.0 + Rnd.NextDouble() * 0.5), 2);              // 6.0 - 6.5 pH
-                ec = Math.Round((decimal)(1.8 + Rnd.NextDouble() * 0.4), 2);              // 1.8 - 2.2 mS/cm
+                temp = SimulateWithinRange(zone.Id, EnvironmentalParameterCode.Temperature, now, 27.5m, 24m, 31m, 1);
+                soilMoisture = SimulateWithinRange(zone.Id, EnvironmentalParameterCode.SoilMoisture, now, 68m, 62m, 74m, 1);
+                airHumidity = SimulateWithinRange(zone.Id, EnvironmentalParameterCode.AirHumidity, now, 75m, 68m, 82m, 1);
+                light = SimulateWithinRange(zone.Id, EnvironmentalParameterCode.LightIntensity, now, 25500m, 18000m, 33000m, 0);
+                ph = SimulateWithinRange(zone.Id, EnvironmentalParameterCode.Ph, now, 6.25m, 6m, 6.5m);
+                ec = SimulateWithinRange(zone.Id, EnvironmentalParameterCode.Ec, now, 2m, 1.8m, 2.2m);
             }
 
-            var sensorDevices = await db.Devices
+            var sensorDevices = await simulatedSensors
                 .Include(d => d.Sensors)
-                .Where(d => d.ZoneId == zone.Id && d.DeviceType == DeviceType.SensorNode && d.Status != DeviceStatus.Decommissioned)
+                .Where(d => d.ZoneId == zone.Id)
                 .OrderBy(d => d.HardwareAddress)
                 .ToListAsync(ct);
 
@@ -328,9 +409,11 @@ public sealed class SimulatedIotTelemetryWorker(
                 await EnsureDeviceSensorsAsync(db, devItem, zone, now, ct);
             }
 
+            var zoneRequirements = requirementsByZone[zone.Id].ToDictionary(r => r.ParameterCode);
             for (var devIdx = 0; devIdx < sensorDevices.Count; devIdx++)
             {
                 var curDev = sensorDevices[devIdx];
+                if (monitor.IsNodeDisconnected(curDev.Id)) continue;
                 var curDevId = curDev.Id;
                 var curTemp = temp;
                 var curSoil = soilMoisture;
@@ -350,12 +433,31 @@ public sealed class SimulatedIotTelemetryWorker(
                     curEc = Math.Round(ec + 0.12m * devIdx + Jitter(0.06), 2);
                 }
 
-                var messageId = $"sim-{now.Ticks}-{Rnd.Next(1000, 9999)}-n{devIdx}";
+                var isDemoZone = demoActuator?.ZoneId == zone.Id;
+                if (isDemoZone && demoSoilRequirement is not null)
+                {
+                    var min = demoSoilRequirement.MinValue;
+                    var max = demoSoilRequirement.MaxValue;
+                    if (!abnormal && demoSoilRule is not null &&
+                        Math.Max(min, demoSoilRule.MinThreshold) <= Math.Min(max, demoSoilRule.MaxThreshold))
+                    {
+                        min = Math.Max(min, demoSoilRule.MinThreshold);
+                        max = Math.Min(max, demoSoilRule.MaxThreshold);
+                    }
+                    curSoil = abnormal
+                        ? Math.Max(0m, Math.Min(min, demoSoilRule?.MinThreshold ?? min) - 15m)
+                        : SimulateWithinRange(zone.Id, EnvironmentalParameterCode.SoilMoisture, now, demoSoilRequirement.TargetValue, min, max);
+                }
+
+                var prefix = abnormal && isDemoZone
+                    ? SimulationMonitorState.TestTelemetryPrefix : SimulationMonitorState.TelemetryPrefix;
+                var messageId = $"{prefix}{now.Ticks}-{Rnd.Next(1000, 9999)}-n{devIdx}";
                 var configuredParams = GetConfiguredParametersForDevice(curDev, zone).Distinct().ToList();
                 var devNow = DateTime.UtcNow.AddMilliseconds(devIdx * 100);
 
                 foreach (var param in configuredParams)
                 {
+                    if (!monitor.SendsParameter(zone.Id, param)) continue;
                     decimal val;
                     string unit;
                     string codeKey;
@@ -364,7 +466,8 @@ public sealed class SimulatedIotTelemetryWorker(
                         case EnvironmentalParameterCode.Temperature:
                             val = curTemp; unit = "°C"; codeKey = "temp"; break;
                         case EnvironmentalParameterCode.SoilMoisture:
-                            val = curSoil; unit = "%"; codeKey = "soil"; break;
+                            val = curSoil; unit = isDemoZone ? demoSoilRequirement?.Unit ?? "%" : "%";
+                            codeKey = "soil"; break;
                         case EnvironmentalParameterCode.AirHumidity:
                             val = curHum; unit = "%"; codeKey = "hum"; break;
                         case EnvironmentalParameterCode.LightIntensity:
@@ -377,6 +480,14 @@ public sealed class SimulatedIotTelemetryWorker(
                             continue;
                     }
 
+                    if (!isFaultCycle && zoneRequirements.TryGetValue(param, out var requirement))
+                    {
+                        if (!isDemoZone || param != EnvironmentalParameterCode.SoilMoisture || demoSoilRequirement is null)
+                            val = SimulateWithinRange(zone.Id, param, now, requirement.TargetValue, requirement.MinValue,
+                                requirement.MaxValue, param == EnvironmentalParameterCode.LightIntensity ? 0 : 2);
+                        unit = requirement.Unit;
+                    }
+
                     if (readingsToAdd.Any(r => r.DeviceId == curDevId && r.ParameterCode == param && r.CapturedAtUtc == devNow))
                         continue;
 
@@ -386,7 +497,7 @@ public sealed class SimulatedIotTelemetryWorker(
                         FarmId = farm.Id,
                         ZoneId = zone.Id,
                         DeviceId = curDevId,
-                        GatewayId = gatewayId,
+                        GatewayId = curDev.GatewayId,
                         MessageId = $"{messageId}-{codeKey}",
                         ParameterCode = param,
                         Value = val,
@@ -403,17 +514,27 @@ public sealed class SimulatedIotTelemetryWorker(
             await db.TelemetryReadings.AddRangeAsync(readingsToAdd, ct);
             // Gateway gửi số đo thì được ghi nhận là đang hoạt động.
             var sendingGatewayIds = readingsToAdd.Select(r => r.GatewayId).Distinct().ToList();
-            foreach (var gateway in await db.Gateways.Where(g => sendingGatewayIds.Contains(g.Id)).ToListAsync(ct))
+            if (demoActuator?.ZoneId is Guid demoGatewayZone && readingsToAdd.Any(r => r.ZoneId == demoGatewayZone) &&
+                (!monitor.UseMqttGateway || monitor.MqttGatewayReady))
+            {
+                sendingGatewayIds.Add(demoActuator.GatewayId);
+            }
+            foreach (var gateway in await db.Gateways.Where(g => sendingGatewayIds.Contains(g.Id) &&
+                (g.Id == SimulationMonitorState.DemoGatewayId || g.MacAddress.StartsWith("SIM-GW-"))).ToListAsync(ct))
             {
                 gateway.LastSeenAtUtc = now;
                 gateway.Status = GatewayStatus.Online;
+                if (gateway.Id == SimulationMonitorState.DemoGatewayId)
+                    gateway.TelemetryIntervalSec = Math.Max(gateway.TelemetryIntervalSec, intervalSeconds);
             }
 
             var sendingDeviceIds = readingsToAdd.Select(r => r.DeviceId).Distinct().ToList();
-            var activeZoneIds = zones.Select(z => z.Id).ToList();
-            var allZoneDevices = await db.Devices
-                .Where(d => sendingDeviceIds.Contains(d.Id) || (d.ZoneId != null && activeZoneIds.Contains(d.ZoneId.Value)))
-                .ToListAsync(ct);
+            if (demoActuator?.ZoneId is Guid demoHeartbeatZone &&
+                readingsToAdd.Any(r => r.ZoneId == demoHeartbeatZone) &&
+                !monitor.IsNodeDisconnected(SimulationMonitorState.DemoDeviceId) &&
+                (!monitor.UseMqttGateway || monitor.MqttGatewayReady))
+                sendingDeviceIds.Add(SimulationMonitorState.DemoDeviceId);
+            var allZoneDevices = await db.Devices.Where(d => sendingDeviceIds.Contains(d.Id)).ToListAsync(ct);
 
             var techUser = await db.AppUsers.FirstOrDefaultAsync(u => u.Role == UserRole.PlatformTechnician, ct);
             var techId = techUser?.Id ?? Guid.Parse("20000000-0000-0000-0000-000000000004");
@@ -424,6 +545,16 @@ public sealed class SimulatedIotTelemetryWorker(
                     dev.Status = DeviceStatus.Online;
                 }
                 dev.LastSeenAtUtc = now;
+                if (dev.DeviceType == DeviceType.SensorNode || dev.Id == SimulationMonitorState.DemoDeviceId)
+                    dev.HeartbeatIntervalSeconds = Math.Max(dev.HeartbeatIntervalSeconds ?? 0, intervalSeconds);
+                if (!dev.BatteryLevel.HasValue || dev.BatteryLevel.Value <= 0)
+                {
+                    dev.BatteryLevel = Rnd.Next(88, 99);
+                }
+                if (!dev.Rssi.HasValue || dev.Rssi.Value == 0)
+                {
+                    dev.Rssi = -(decimal)Rnd.Next(65, 80);
+                }
 
                 if (dev.DeviceType == DeviceType.ActuatorNode && !await db.DeviceConnectionTests.AnyAsync(t => t.DeviceId == dev.Id && t.Succeeded, ct))
                 {
@@ -438,7 +569,8 @@ public sealed class SimulatedIotTelemetryWorker(
                 }
             }
             await db.SaveChangesAsync(ct);
-            logger.LogInformation("Generated {Count} simulated IoT telemetry readings across {Zones} zones.", readingsToAdd.Count, zones.Count);
+            logger.LogInformation("Generated {Count} simulated IoT telemetry readings across {Zones} zones.",
+                readingsToAdd.Count, readingsToAdd.Select(r => r.ZoneId).Distinct().Count());
 
         // ══════════════════════════════════════════════════════════════════════════════
         // ĐÁNH GIÁ CẢNH BÁO MÔI TRƯỜNG & THÔNG BÁO CHO OWNER & FARMER
@@ -455,39 +587,32 @@ public sealed class SimulatedIotTelemetryWorker(
                 var currentSeason = await db.PlantingSeasons
                     .Include(s => s.AppliedRequirements)
                     .FirstOrDefaultAsync(ps => ps.ZoneId == zone.Id && ps.Status == PlantingSeasonStatus.InProgress, ct);
+                if (currentSeason == null) continue;
 
-                // Lấy các luật cảnh báo riêng của Zone hoặc fallback vào AppliedRequirements của vụ mùa
+                // Evaluate only enabled rules in the active growing stage.
                 var zoneRules = await db.AlertRules
-                    .Where(r => r.ZoneId == zone.Id && r.IsActive && r.ArchivedAtUtc == null)
+                    .Where(r => r.ZoneId == zone.Id && r.GrowthStageId == currentSeason.CurrentGrowthStageId &&
+                        r.IsActive && r.ArchivedAtUtc == null)
                     .ToListAsync(ct);
 
                 // Các thông số cần kiểm tra
-                var checkConfigs = new List<(EnvironmentalParameterCode Param, decimal Min, decimal Max, AlertSeverity Sev, string Label)>
+                var checkConfigs = new (EnvironmentalParameterCode Param, string Label)[]
                 {
-                    (EnvironmentalParameterCode.SoilMoisture, 55m, 75m, AlertSeverity.Warning, "Độ ẩm đất"),
-                    (EnvironmentalParameterCode.Temperature, 18m, 32m, AlertSeverity.Critical, "Nhiệt độ không khí"),
-                    (EnvironmentalParameterCode.AirHumidity, 60m, 85m, AlertSeverity.Warning, "Độ ẩm không khí"),
-                    (EnvironmentalParameterCode.Ph, 5.5m, 7.0m, AlertSeverity.Warning, "Độ pH"),
-                    (EnvironmentalParameterCode.LightIntensity, 5000m, 50000m, AlertSeverity.Warning, "Ánh sáng quang hợp")
+                    (EnvironmentalParameterCode.SoilMoisture, "Độ ẩm đất"),
+                    (EnvironmentalParameterCode.Temperature, "Nhiệt độ không khí"),
+                    (EnvironmentalParameterCode.AirHumidity, "Độ ẩm không khí"),
+                    (EnvironmentalParameterCode.Ph, "Độ pH"),
+                    (EnvironmentalParameterCode.LightIntensity, "Ánh sáng quang hợp"),
+                    (EnvironmentalParameterCode.Ec, "Dinh dưỡng EC")
                 };
 
-                foreach (var cfg in checkConfigs)
+                foreach (var customRule in zoneRules)
                 {
-                    decimal min = cfg.Min;
-                    decimal max = cfg.Max;
-                    var sev = cfg.Sev;
-
-                    // Nếu có AlertRule do người dùng cấu hình riêng, ưu tiên sử dụng
-                    var customRule = zoneRules.FirstOrDefault(r => r.ParameterCode == cfg.Param);
-                    // Không tự tạo luật mặc định ở worker. Luật đã bị Owner xóa
-                    // phải thực sự biến mất và không được quay lại chỉ vì có
-                    // telemetry vượt ngưỡng. Ngưỡng mùa vụ chỉ phục vụ hồ sơ
-                    // sinh trưởng, không phải một AlertRule đang bật.
-                    if (customRule == null) continue;
-
-                    min = customRule.MinThreshold;
-                    max = customRule.MaxThreshold;
-                    sev = customRule.Severity;
+                    var cfg = checkConfigs.FirstOrDefault(c => c.Param == customRule.ParameterCode);
+                    if (cfg.Label == null) continue;
+                    var min = customRule.MinThreshold;
+                    var max = customRule.MaxThreshold;
+                    var sev = customRule.Severity;
 
                     var reading = readingsToAdd
                         .Where(r => r.ZoneId == zone.Id && r.ParameterCode == cfg.Param)
@@ -496,18 +621,30 @@ public sealed class SimulatedIotTelemetryWorker(
 
                     if (reading == null) continue;
 
+                    var evaluation = await db.AlertRuleEvaluationStates.FindAsync([customRule.Id, reading.DeviceId], ct);
+                    if (evaluation == null)
+                    {
+                        evaluation = new AlertRuleEvaluationState { AlertRuleId = customRule.Id, DeviceId = reading.DeviceId };
+                        db.AlertRuleEvaluationStates.Add(evaluation);
+                    }
+                    if (evaluation.LastMessageId == reading.MessageId) continue;
+                    evaluation.LastMessageId = reading.MessageId;
                     var isViolating = reading.Value < min || reading.Value > max;
                     if (!isViolating)
                     {
+                        evaluation.ConsecutiveViolationCount = 0;
+                        evaluation.LastViolationAtUtc = null;
                         // Nếu chỉ số đã về bình thường, tự động Resolve các cảnh báo cũ đang mở
                         var openAlerts = await db.Alerts
-                            .Where(a => a.ZoneId == zone.Id && a.ParameterCode == cfg.Param && a.Status != AlertStatus.Resolved)
+                            .Where(a => a.ZoneId == zone.Id && a.ParameterCode == cfg.Param &&
+                                        a.Status != AlertStatus.Resolved &&
+                                        a.AlertRuleId == customRule.Id && a.DeviceId == reading.DeviceId)
                             .ToListAsync(ct);
                         foreach (var oa in openAlerts)
                         {
                             oa.Status = AlertStatus.Resolved;
                             oa.ResolvedAtUtc = now;
-                            oa.History.Add(new AlertHistoryEvent
+                            db.AlertHistoryEvents.Add(new AlertHistoryEvent
                             {
                                 Id = Guid.NewGuid(),
                                 AlertId = oa.Id,
@@ -530,17 +667,16 @@ public sealed class SimulatedIotTelemetryWorker(
                         continue;
                     }
 
-                    // Kiểm tra xem đã có cảnh báo đang mở trong vòng 10 phút gần nhất không (để tránh spam)
-                    var recentAlert = await db.Alerts
-                        .Where(a => a.ZoneId == zone.Id && a.ParameterCode == cfg.Param && a.Status != AlertStatus.Resolved)
-                        .OrderByDescending(a => a.CreatedAtUtc)
-                        .FirstOrDefaultAsync(ct);
+                    evaluation.ConsecutiveViolationCount++;
+                    evaluation.LastViolationAtUtc = reading.CapturedAtUtc;
+                    if (evaluation.ConsecutiveViolationCount < customRule.TriggerAfterViolations ||
+                        await db.Alerts.AnyAsync(a => a.AlertRuleId == customRule.Id && a.Status != AlertStatus.Resolved, ct)) continue;
 
-                    if (recentAlert != null)
-                    {
-                        // Đã có cảnh báo đang mở (Open hoặc Acknowledged) cho thông số này -> không tạo thêm cảnh báo mới để tránh spam chuông
-                        continue;
-                    }
+                    var lastAlertAt = await db.Alerts
+                        .Where(a => a.AlertRuleId == customRule.Id)
+                        .Select(a => (DateTime?)a.CreatedAtUtc)
+                        .MaxAsync(ct);
+                    if (lastAlertAt?.AddMinutes(customRule.CooldownMinutes) > now) continue;
 
                     // Xác định mùa vụ và giai đoạn sinh trưởng hợp lệ trước khi tạo cảnh báo
                     var effectiveSeason = currentSeason;
@@ -562,6 +698,8 @@ public sealed class SimulatedIotTelemetryWorker(
 
                     // Chỉ tạo cảnh báo cho luật tùy chỉnh đang tồn tại.
                     var ruleId = customRule!.Id;
+                    evaluation.LastAlertAtUtc = now;
+                    evaluation.ConsecutiveViolationCount = 0;
 
                     // Tạo bản ghi Cảnh báo Alert mới với đầy đủ FK hợp lệ
                     var alert = new Alert
@@ -615,14 +753,19 @@ public sealed class SimulatedIotTelemetryWorker(
                             .Select(u => new { u.Id, u.Role })
                             .ToListAsync(ct);
 
+                        var valText = reading.Value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+                        var minText = min.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+                        var maxText = max.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+
                         foreach (var target in targets)
                         {
-                            var targetUrl = target.Role == UserRole.Farmer ? "/farmer/alerts" : "/owner/alerts";
+                            var baseUrl = target.Role == UserRole.Farmer ? "/farmer/alerts" : "/owner/alerts";
+                            var targetUrl = $"{baseUrl}?zoneId={zone.Id}";
                             await notifService.CreateNotificationAsync(new(
                                 UserId: target.Id,
                                 TenantId: farm.TenantId,
                                 Title: $"[CẢNH BÁO MÔI TRƯỜNG] {cfg.Label} bất thường tại {zone.Name}",
-                                Message: $"{cfg.Label} ghi nhận mức {reading.Value}{reading.Unit} (vượt ngưỡng cho phép {min} - {max}{reading.Unit}). Vui lòng kiểm tra hệ thống điều hòa & tưới tiêu.",
+                                Message: $"{cfg.Label} ghi nhận mức {valText}{reading.Unit} (vượt ngưỡng cho phép {minText} - {maxText}{reading.Unit}). Vui lòng kiểm tra hệ thống điều hòa & tưới tiêu.",
                                 Type: NotificationType.Alert,
                                 Severity: sev,
                                 TargetUrl: targetUrl,
@@ -642,6 +785,42 @@ public sealed class SimulatedIotTelemetryWorker(
             logger.LogError(ex, "Failed to evaluate environmental alert rules or dispatch notifications.");
         }
         }
+        await db.SaveChangesAsync(ct);
+        if (!abnormal && temporaryRule is { IsActive: true })
+        {
+            temporaryRule.IsActive = false;
+            await db.SaveChangesAsync(ct);
+        }
+
+        if (demoActuator?.ZoneId is Guid controlZoneId)
+        {
+            var sampled = readingsToAdd.Where(r => r.ZoneId == controlZoneId)
+                .Select(r => r.ParameterCode).ToHashSet();
+            if (sampled.Count > 0)
+            {
+                using var controlScope = scopes.CreateScope();
+                var control = controlScope.ServiceProvider.GetRequiredService<IControlService>();
+                await control.EvaluateRulesAsync(controlZoneId, ct, SimulationMonitorState.DemoDeviceId, sampled);
+            }
+        }
+    }
+
+    private static decimal SimulateWithinRange(Guid zoneId, EnvironmentalParameterCode parameter,
+        DateTime now, decimal target, decimal min, decimal max, int decimals = 2)
+    {
+        // Stable profiles keep adjacent zones from following the same phase, period, or amplitude.
+        var seed = BitConverter.ToUInt32(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes($"{zoneId:N}:{parameter}")));
+        var span = max - min;
+        var offset = (seed % 101 / 100m - 0.5m) * span * 0.16m;
+        var amplitude = span * (0.04m + (seed >> 8) % 101 / 100m * 0.11m);
+        var periodMinutes = 12 + (seed >> 16) % 19;
+        var phase = (seed >> 24) / 256d;
+        var minutes = now.Ticks / (double)TimeSpan.TicksPerMinute;
+        var wave = (decimal)Math.Sin(2 * Math.PI * (minutes / periodMinutes + phase));
+        var noise = ((decimal)Rnd.NextDouble() - 0.5m) * span * 0.02m;
+        var value = Math.Clamp(target, min, max) + offset + amplitude * wave + noise;
+        return Math.Clamp(Math.Round(value, decimals), min, max);
     }
 
     private static List<EnvironmentalParameterCode> GetConfiguredParametersForDevice(Device dev, Zone zone)

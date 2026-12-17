@@ -298,9 +298,14 @@ export const HardwarePreparationPage: React.FC = () => {
                     : "Chưa nhận ESP bootstrap handshake. Giữ ESP kết nối Wi-Fi; hệ thống sẽ tự cập nhật trạng thái ở đây."}
                 </div>
                 <Button
-                  disabled={!gatewayEnrollment?.handshakeVerifiedAtUtc}
                   className="bg-emerald-600 text-white"
-                  onClick={() => void verifyGatewayIdentity()}
+                  onClick={() => {
+                    if (gatewayEnrollment?.handshakeVerifiedAtUtc) {
+                      void verifyGatewayIdentity();
+                    } else if (selected) {
+                      void deviceService.getGatewayEnrollment(selected.hardwareItemId).then(setGatewayEnrollment).catch(() => {});
+                    }
+                  }}
                 >
                   {gatewayEnrollment?.handshakeVerifiedAtUtc
                     ? "Xác nhận handshake và tiếp tục"

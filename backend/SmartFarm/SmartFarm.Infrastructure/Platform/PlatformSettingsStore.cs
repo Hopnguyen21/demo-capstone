@@ -40,7 +40,7 @@ public static class PlatformSettingsStore
     public static readonly IReadOnlyList<PlatformSettingDefinition> Definitions =
     [
         new(PlatformSettingKeys.RainGuardThresholdPercent, 70m, 0m, 100m, "Control", "Decimal",
-            "Xác suất mưa (%) từ mức này trở lên thì chặn lệnh bật bơm thủ công và gán làm mặc định cho lịch tưới tự tạo."),
+            "Xác suất mưa (%) từ mức này trở lên thì gửi thông báo cảnh báo khi bật bơm tưới (không chặn lệnh tưới)."),
         new(PlatformSettingKeys.DepositPercent, 30m, 1m, 100m, "Contract", "Decimal",
             "Tỷ lệ tạm ứng (%) trên tổng giá trị báo giá/hợp đồng khi ký hợp đồng."),
         new(PlatformSettingKeys.RepeatPurchaseDiscountPercent, 15m, 0m, 100m, "Contract", "Decimal",

@@ -324,7 +324,8 @@ public sealed class PlatformFeaturesController(
 
     // ─── 12. Schedule Sync from Crop Profile ──────────────────────────────────
     [HttpPost("api/v1/zones/{zoneId:guid}/schedules/sync-from-crop")]
-    [Authorize(Roles = "FarmOwner,Farmer,PlatformAdmin")]
+    // Đồng bộ thay toàn bộ lịch tưới [AutoSync] của Zone: chỉ chủ trang trại (và Admin) quản lý lịch, Farmer chỉ xem.
+    [Authorize(Roles = "FarmOwner,PlatformAdmin")]
     public async Task<ActionResult<IReadOnlyList<object>>> SyncCropSchedule(
         Guid zoneId,
         [FromBody] SyncCropScheduleRequest request,

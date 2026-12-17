@@ -5,6 +5,10 @@ namespace SmartFarm.Api.HostedServices;
 
 public sealed class ControlAutomationWorker(IServiceScopeFactory scopes, TimeProvider clock, ILogger<ControlAutomationWorker> logger) : BackgroundService
 {
+    // Đồng bộ lịch tưới theo kế hoạch ngày của vụ: đủ để đổi lịch ngay sau nửa đêm (giờ Farm) mà không quét mỗi 5 giây.
+    private static readonly TimeSpan DailyPlanSyncInterval = TimeSpan.FromMinutes(1);
+    private DateTime lastDailyPlanSyncUtc = DateTime.MinValue;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         // Schedules are minute-based, but a one-minute polling interval can
@@ -29,6 +33,15 @@ public sealed class ControlAutomationWorker(IServiceScopeFactory scopes, TimePro
                 catch (Exception exception) { logger.LogError(exception, "Pending emergency stop dispatch failed."); }
                 try { await control.DispatchPendingAiCommandsAsync(stoppingToken); }
                 catch (Exception exception) { logger.LogError(exception, "Pending command dispatch failed; continuing scheduled automation."); }
+                if (now - lastDailyPlanSyncUtc >= DailyPlanSyncInterval)
+                {
+                    lastDailyPlanSyncUtc = now;
+                    // Chuyển giai đoạn trước, để ngưỡng cảnh báo của vụ khớp với ngày canh tác như lịch tưới.
+                    try { await scope.ServiceProvider.GetRequiredService<ICropGrowthService>().AdvanceSeasonStagesByDayAsync(now, stoppingToken); }
+                    catch (Exception exception) { logger.LogError(exception, "Automatic growth stage advance failed; continuing scheduled automation."); }
+                    try { await scope.ServiceProvider.GetRequiredService<SmartFarm.Application.Features.Platform.IScheduleSyncService>().SyncSeasonDailyPlansAsync(now, stoppingToken); }
+                    catch (Exception exception) { logger.LogError(exception, "Daily season irrigation plan sync failed; continuing scheduled automation."); }
+                }
                 await control.ProcessDueSchedulesAsync(now, stoppingToken);
             }
             catch (DbUpdateConcurrencyException exception)

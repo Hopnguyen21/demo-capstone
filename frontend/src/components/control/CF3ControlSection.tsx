@@ -5,7 +5,7 @@ import {
   X, ChevronRight, Info, ExternalLink
 } from 'lucide-react';
 import { Button, Modal, StatusBadge } from '../ui/BaseUI';
-import { controlService, cropService } from '../../services';
+import { controlService, cropService, extractApiError } from '../../services';
 import { EnvironmentalParametersPanel } from './EnvironmentalParametersPanel';
 import { ActuatorControlGrid } from './ActuatorControlGrid';
 import { CropCalendarView } from '../crops/CropCalendarView';
@@ -459,6 +459,7 @@ export const CF3ControlSection: React.FC<CF3ControlSectionProps> = ({
                   fieldId={fieldId}
                   zoneId={zoneId}
                   nodes={nodes}
+                  canManageRules={role === 'FARM_OWNER'}
                   onNavigateToControl={() => setActiveSubTab('ACTUATORS')}
                 />
               )}
@@ -478,8 +479,8 @@ export const CF3ControlSection: React.FC<CF3ControlSectionProps> = ({
                     try {
                       await controlService.updateEnvironmentalConfig(cfg);
                       setNotification({ type: 'success', message: `Đã lưu tham số vi khí hậu & cập nhật ngưỡng cảnh báo cho ${cfg.zoneName} thành công!` });
-                    } catch {
-                      setNotification({ type: 'success', message: `Đã lưu tham số vi khí hậu cho ${cfg.zoneName}` });
+                    } catch (err) {
+                      setNotification({ type: 'error', message: `Không thể lưu tham số vi khí hậu cho ${cfg.zoneName}: ${extractApiError(err)}` });
                     }
                   }}
                 />
@@ -521,9 +522,11 @@ export const CF3ControlSection: React.FC<CF3ControlSectionProps> = ({
                           </button>
                         </div>
 
-                        <Button size="sm" onClick={() => setIsSyncModalOpen(true)}>
-                          <RefreshCw size={13} className="mr-1" /> Đồng bộ từ Thư viện Cây
-                        </Button>
+                        {role === 'FARM_OWNER' && (
+                          <Button size="sm" onClick={() => setIsSyncModalOpen(true)}>
+                            <RefreshCw size={13} className="mr-1" /> Đồng bộ từ Thư viện Cây
+                          </Button>
+                        )}
                       </div>
                     </div>
 
@@ -536,7 +539,7 @@ export const CF3ControlSection: React.FC<CF3ControlSectionProps> = ({
                         cropName={currentCropObj?.name || 'Cây Trồng VietGAP'}
                         seasonStartDate="2026-10-15"
                         seasonDurationDays={45}
-                        readOnly={false}
+                        readOnly={role !== 'FARM_OWNER'}
                         onSaveZoneSchedule={async (saved) => {
                           const targetZoneId = saved.zoneId || zoneId;
                           const defaultActuator = actuators.find(actuator => (actuator.relayChannel ?? 1) === 1) || actuators[0];
@@ -553,29 +556,30 @@ export const CF3ControlSection: React.FC<CF3ControlSectionProps> = ({
                             .filter(session => session.enabled && /^\d{1,2}:\d{2}$/.test(session.startTime))
                             .map(session => [`${session.title}|${session.startTime}`, session]))
                             .values());
-                          // Calendar sessions are the source of truth.  Matching by
-                          // display name left stale Cron rows behind when a title
-                          // changed (e.g. "Hạ nhiệt" vs "Giảm nhiệt"). Replace the
-                          // zone's calendar rows atomically from the user's point
-                          // of view so time, title and duration stay in sync.
-                          const existingZoneSchedules = schedules.filter(schedule => schedule.zoneId === targetZoneId);
-                          await Promise.all(existingZoneSchedules.map(schedule =>
-                            controlService.archiveSchedule(targetZoneId, schedule.scheduleId)
-                          ));
-                          await Promise.all(sessions.map(session => {
-                            const [hour, minute] = session.startTime.split(':').map(Number);
-                            return controlService.createSeasonSchedule(targetZoneId, {
-                              name: session.title,
-                              actuatorId: defaultActuator.actuatorId,
-                              cronExpression: `${minute} ${hour} * * *`,
-                              durationSeconds: Math.max(1, Math.round(session.durationMinutes * 60)),
-                              enableRainDelay: true,
-                              rainThresholdPercent: 70,
-                              isActive: true,
-                            });
-                          }));
-                          await loadScopedData();
-                          setNotification({ type: 'success', message: `Đã lưu ${sessions.length} ca tưới vào backend, mặc định actuator kênh 1.` });
+                          // Chỉ thay thế các lịch cấp Zone, giữ nguyên lịch đã gắn riêng cho mùa vụ.
+                          const existingZoneSchedules = schedules.filter(schedule => schedule.zoneId === targetZoneId && !schedule.plantingSeasonId);
+                          try {
+                            await Promise.all(existingZoneSchedules.map(schedule =>
+                              controlService.archiveSchedule(targetZoneId, schedule.scheduleId)
+                            ));
+                            await Promise.all(sessions.map(session => {
+                              const [hour, minute] = session.startTime.split(':').map(Number);
+                              return controlService.createSeasonSchedule(targetZoneId, {
+                                name: session.title,
+                                actuatorId: defaultActuator.actuatorId,
+                                cronExpression: `${minute} ${hour} * * *`,
+                                durationSeconds: Math.max(1, Math.round(session.durationMinutes * 60)),
+                                enableRainDelay: false,
+                                rainThresholdPercent: 70,
+                                isActive: true,
+                              });
+                            }));
+                            await loadScopedData();
+                            setNotification({ type: 'success', message: `Đã lưu ${sessions.length} ca tưới vào backend, mặc định actuator kênh 1.` });
+                          } catch (err) {
+                            await loadScopedData();
+                            setNotification({ type: 'error', message: `Chưa lưu được lịch tưới: ${extractApiError(err)}` });
+                          }
                         }}
                         onResetToTemplate={() => {
                           setNotification({
@@ -590,9 +594,12 @@ export const CF3ControlSection: React.FC<CF3ControlSectionProps> = ({
                           <div className="p-6 text-center space-y-3 bg-white rounded-xl border border-dashed border-slate-300">
                             <Sprout size={32} className="mx-auto text-emerald-600/50" />
                             <p className="text-slate-500 italic">Chưa có lịch tưới định kỳ nào được thiết lập cho phạm vi này.</p>
-                            <Button size="sm" onClick={() => setIsSyncModalOpen(true)}>
-                              <RefreshCw size={13} className="mr-1.5" /> Đồng bộ Lịch Sáng-Trưa-Chiều từ Thư viện Cây
-                            </Button>
+                            {/* Chỉ chủ trang trại quản lý lịch tưới; nông dân chỉ xem. */}
+                            {role === 'FARM_OWNER' && (
+                              <Button size="sm" onClick={() => setIsSyncModalOpen(true)}>
+                                <RefreshCw size={13} className="mr-1.5" /> Đồng bộ Lịch Sáng-Trưa-Chiều từ Thư viện Cây
+                              </Button>
+                            )}
                           </div>
                         ) : (
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -613,10 +620,10 @@ export const CF3ControlSection: React.FC<CF3ControlSectionProps> = ({
                                     </span>
                                     <StatusBadge status={sch.isActive ? 'ACTIVE' : 'INACTIVE'} />
                                   </div>
-                                  <div className="text-slate-600 flex items-center justify-between text-[11px]">
+                                  <div className="text-slate-600 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                                     <span>{sch.zoneName} • {sch.actuatorName}</span>
-                                    <span className="text-emerald-800 bg-emerald-50 px-1.5 py-0.2 rounded border border-emerald-100 font-mono text-[10px]">
-                                      {sch.growthStageName || 'Đồng bộ VietGAP'}
+                                    <span className={sch.plantingSeasonName || sch.seasonName ? 'text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200 font-medium text-[10px]' : 'text-slate-600 bg-slate-100 px-2 py-0.5 rounded-full border border-slate-200 font-medium text-[10px]'}>
+                                      {sch.plantingSeasonName || sch.seasonName ? `Vụ: ${sch.plantingSeasonName || sch.seasonName}` : (sch.growthStageName || 'Lịch chung của Zone')}
                                     </span>
                                   </div>
                                   <div className="flex items-center justify-between pt-2 border-t border-slate-100 font-mono text-[11px] text-slate-500">

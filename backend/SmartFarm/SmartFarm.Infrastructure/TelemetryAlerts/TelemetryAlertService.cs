@@ -13,7 +13,8 @@ public sealed class TelemetryAlertService(
     SmartFarmDbContext db,
     TimeProvider clock,
     IControlService control,
-    INotificationService notifications)
+    INotificationService notifications,
+    TelemetryReadOptions? readOptions = null)
     : ITelemetryIngestionService, ITelemetryAlertService
 {
     private static readonly TimeSpan FreshnessWindow = TimeSpan.FromMinutes(5);
@@ -291,8 +292,10 @@ public sealed class TelemetryAlertService(
         await EnsureZoneAccessAsync(userId, tenantId, zoneId, ct);
         var now = clock.GetUtcNow().UtcDateTime;
         var recentCutoff = now.AddHours(-24);
+        var allowSimulation = readOptions?.AllowSimulation == true;
+        var sendsSimulatedParameter = readOptions?.SendsSimulatedParameter;
         var rows = await db.TelemetryReadings.AsNoTracking()
-            .Where(x => x.ZoneId == zoneId && !x.MessageId.StartsWith("sim-") && x.CapturedAtUtc >= recentCutoff && x.CapturedAtUtc <= now)
+            .Where(x => x.ZoneId == zoneId && (allowSimulation || !x.MessageId.StartsWith("sim-")) && x.CapturedAtUtc >= recentCutoff && x.CapturedAtUtc <= now)
             .OrderByDescending(x => x.CapturedAtUtc)
             .ThenByDescending(x => x.ReceivedAtUtc)
             .ToListAsync(ct);
@@ -300,10 +303,17 @@ public sealed class TelemetryAlertService(
         if (rows.Count == 0)
         {
             rows = await db.TelemetryReadings.AsNoTracking()
-                .Where(x => x.ZoneId == zoneId && !x.MessageId.StartsWith("sim-") && x.CapturedAtUtc <= now)
+                .Where(x => x.ZoneId == zoneId && (allowSimulation || !x.MessageId.StartsWith("sim-")) && x.CapturedAtUtc <= now)
                 .OrderByDescending(x => x.CapturedAtUtc)
                 .Take(50)
                 .ToListAsync(ct);
+        }
+
+        if (allowSimulation && sendsSimulatedParameter is not null)
+        {
+            rows = rows
+                .Where(x => !x.MessageId.StartsWith("sim-") || sendsSimulatedParameter(zoneId, x.ParameterCode))
+                .ToList();
         }
 
         var requirements = await OptionalRequirementsAsync(zoneId, ct);
@@ -320,13 +330,21 @@ public sealed class TelemetryAlertService(
             .Where(d => d.ZoneId == zoneId && d.DecommissionedAtUtc == null)
             .OrderBy(d => d.DeviceType).ThenBy(d => d.CreatedAtUtc).ToListAsync(ct);
         var deviceIds = devices.Select(d => d.Id).ToList();
+        var allowSimulation = readOptions?.AllowSimulation == true;
+        var sendsSimulatedParameter = readOptions?.SendsSimulatedParameter;
         var latest = deviceIds.Count == 0
             ? []
             : await db.TelemetryReadings.AsNoTracking()
-                .Where(x => deviceIds.Contains(x.DeviceId) && !x.MessageId.StartsWith("sim-") && x.CapturedAtUtc <= now)
+                .Where(x => deviceIds.Contains(x.DeviceId) && (allowSimulation || !x.MessageId.StartsWith("sim-")) && x.CapturedAtUtc <= now)
                 .GroupBy(x => new { x.DeviceId, x.ParameterCode })
                 .Select(g => g.OrderByDescending(x => x.CapturedAtUtc).ThenByDescending(x => x.ReceivedAtUtc).First())
                 .ToListAsync(ct);
+        if (allowSimulation && sendsSimulatedParameter is not null)
+        {
+            latest = latest
+                .Where(x => !x.MessageId.StartsWith("sim-") || sendsSimulatedParameter(zoneId, x.ParameterCode))
+                .ToList();
+        }
         var requirements = await OptionalRequirementsAsync(zoneId, ct);
         var latestByDevice = latest
             .GroupBy(r => r.DeviceId)

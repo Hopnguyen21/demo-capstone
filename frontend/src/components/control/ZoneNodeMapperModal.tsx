@@ -1446,7 +1446,10 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
         const gatewayFarmId = gateway.farmId || gateway.farm?.farmId;
         const gatewayRequestId = String(gateway.deploymentRequestId || gateway.requestId || "");
         const belongsToFarm = !gatewayFarmId || String(gatewayFarmId) === String(request.farmId);
-        const belongsToCurrentRequest = !gatewayRequestId || gatewayRequestId === currentDeploymentRequestId;
+        // Mỗi Gateway chỉ phục vụ một Zone: được chọn Gateway chưa gắn yêu cầu, của chính yêu cầu này,
+        // hoặc Gateway đang phục vụ chính Zone này từ đợt lắp đặt trước.
+        const servesThisZone = Boolean(gateway.zoneId && request.zoneId) && String(gateway.zoneId) === String(request.zoneId);
+        const belongsToCurrentRequest = !gatewayRequestId || gatewayRequestId === currentDeploymentRequestId || servesThisZone;
         const isReady =
           !gateway.inventorySource &&
           Boolean(gateway.gatewayId || gateway.id) &&

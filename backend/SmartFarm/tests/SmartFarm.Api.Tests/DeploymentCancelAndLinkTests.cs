@@ -185,6 +185,69 @@ public sealed class DeploymentCancelAndLinkTests
         Assert.Equal(DeploymentRequestStatus.Completed, (await db.DeploymentRequests.SingleAsync(x => x.Id == completed)).Status);
     }
 
+    private static readonly Guid SystemCrop = Guid.Parse("10000000-0000-0000-0000-000000000001");
+    private static readonly Guid SystemVariety = Guid.Parse("10000000-0000-0000-0000-000000000002");
+    private static readonly Guid SystemProfile = Guid.Parse("10000000-0000-0000-0000-000000000003");
+
+    [Fact]
+    public async Task Installation_on_a_zone_without_a_live_season_creates_a_planned_season_with_a_matching_visible_profile()
+    {
+        using var f = new TestApplicationFactory(); using var c = f.CreateClient(); var s = await f.SeedAsync();
+        using (var scope = f.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+            var zone = await db.Zones.SingleAsync(x => x.Id == s.ZoneAId);
+            zone.CropId = SystemCrop; zone.CropVarietyId = SystemVariety;
+            var tenantB = (await db.Farms.SingleAsync(x => x.Id == s.FarmBId)).TenantId;
+            // Hồ sơ riêng của Tenant B cho cùng cây/giống, tạo sớm hơn và là mặc định: không được dùng cho Tenant A.
+            var foreign = new GrowthProfile { CropId = SystemCrop, VarietyId = SystemVariety, TenantId = tenantB, CreatedByUserId = s.OwnerBId, Name = "Hồ sơ của B", NormalizedName = "HỒ SƠ CỦA B", IsDefault = true };
+            foreign.Stages.Add(new GrowthStage { Name = "B1", StageOrder = 1, DurationDays = 10 });
+            db.GrowthProfiles.Add(foreign);
+            // Vụ đã kết thúc không được dùng lại cho đợt lắp mới.
+            db.PlantingSeasons.Add(new PlantingSeason { ZoneId = s.ZoneAId, CropId = SystemCrop, VarietyId = SystemVariety, GrowthProfileId = SystemProfile, CurrentGrowthStageId = Guid.Parse("10000000-0000-0000-0000-000000000004"), Name = "Vụ cũ", StartDate = new DateOnly(2026, 1, 1), ExpectedEndDate = new DateOnly(2026, 4, 1), Status = PlantingSeasonStatus.Completed });
+            await db.SaveChangesAsync();
+            foreign.CreatedAtUtc = DateTime.UtcNow.AddYears(-5); await db.SaveChangesAsync();
+        }
+        await Login(c, "owner-a@example.com");
+
+        var inst = await c.PostAsJsonAsync($"/api/v1/farms/{s.FarmAId}/service-requests", new { zoneId = s.ZoneAId, failureCode = "NEW_INSTALL", description = "Lắp đặt" });
+        inst.EnsureSuccessStatusCode();
+
+        using var verify = f.Services.CreateScope();
+        var vdb = verify.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+        var planned = await vdb.PlantingSeasons.Include(x => x.AppliedRequirements).SingleAsync(x => x.ZoneId == s.ZoneAId && x.Status == PlantingSeasonStatus.Planned);
+        Assert.Equal(SystemProfile, planned.GrowthProfileId);
+        Assert.Equal(SystemCrop, planned.CropId);
+        Assert.Equal(SystemVariety, planned.VarietyId);
+        Assert.NotEmpty(planned.AppliedRequirements);
+        var deploymentId = (await inst.Content.ReadFromJsonAsync<ServiceRequestView>(Json))!.DeploymentRequestId;
+        Assert.Equal(planned.Id, (await vdb.DeploymentRequests.SingleAsync(x => x.Id == deploymentId)).PlantingSeasonId);
+    }
+
+    [Fact]
+    public async Task Installation_is_refused_when_no_visible_profile_matches_the_zone_crop()
+    {
+        using var f = new TestApplicationFactory(); using var c = f.CreateClient(); var s = await f.SeedAsync();
+        using (var scope = f.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+            var tenantA = (await db.Farms.SingleAsync(x => x.Id == s.FarmAId)).TenantId;
+            var crop = new Crop { TenantId = tenantA, CreatedByUserId = s.OwnerAId, Name = "Cây không hồ sơ", NormalizedName = "CÂY KHÔNG HỒ SƠ", ScientificName = "Nullus profilus" };
+            db.Crops.Add(crop);
+            (await db.Zones.SingleAsync(x => x.Id == s.ZoneAId)).CropId = crop.Id;
+            await db.SaveChangesAsync();
+        }
+        await Login(c, "owner-a@example.com");
+
+        var inst = await c.PostAsJsonAsync($"/api/v1/farms/{s.FarmAId}/service-requests", new { zoneId = s.ZoneAId, failureCode = "NEW_INSTALL", description = "Lắp đặt" });
+
+        Assert.Equal(HttpStatusCode.Conflict, inst.StatusCode);
+        using var verify = f.Services.CreateScope();
+        var vdb = verify.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+        Assert.False(await vdb.PlantingSeasons.AnyAsync(x => x.ZoneId == s.ZoneAId));
+        Assert.False(await vdb.DeploymentRequests.AnyAsync(x => x.ZoneId == s.ZoneAId));
+    }
+
     [Fact]
     public async Task Installation_request_links_to_the_active_deployment_and_maintenance_links_to_the_installed_one()
     {

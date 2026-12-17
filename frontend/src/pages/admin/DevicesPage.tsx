@@ -1,7 +1,7 @@
 import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect, useMemo } from 'react';
 import { StatusBadge, Button, Input, Modal } from '../../components/ui/BaseUI';
-import { adminService, userService } from '../../services';
+import { adminService, extractApiError, userService } from '../../services';
 import {
   Package, Cpu, Radio, Activity, Wifi, Battery, Plus, Search,
   Filter, CheckCircle2, ShieldCheck, Wrench, Layers, Tag, MapPin, Trash2, Edit, Eye
@@ -468,7 +468,7 @@ export const DevicesPage: React.FC = () => {
       setSuccessNotice(`Đã cập nhật trạng thái [${item.code}].`);
       setTimeout(() => setSuccessNotice(null), 3000);
     } catch (err: any) {
-      alert(`Không thể cập nhật trạng thái: ${err?.response?.data?.message || err?.message || 'Lỗi không xác định.'}`);
+      alert(`Không thể cập nhật trạng thái: ${extractApiError(err)}`);
     }
   };
 
@@ -480,7 +480,7 @@ export const DevicesPage: React.FC = () => {
       setSuccessNotice(`Đã xóa [${item.code}] khỏi kho.`);
       setTimeout(() => setSuccessNotice(null), 3000);
     } catch (err: any) {
-      alert(`Không thể xóa thiết bị: ${err?.response?.data?.message || err?.message || 'Lỗi không xác định.'}`);
+      alert(`Không thể xóa thiết bị: ${extractApiError(err)}`);
     }
   };
 

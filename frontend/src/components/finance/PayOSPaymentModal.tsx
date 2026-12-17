@@ -33,7 +33,6 @@ export const PayOSPaymentModal: React.FC<PayOSPaymentModalProps> = ({
   const [payAmount, setPayAmount] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(false);
   const [checking, setChecking] = useState<boolean>(false);
-  const [manualConfirming, setManualConfirming] = useState<boolean>(false);
   const [paymentData, setPaymentData] = useState<any | null>(null);
   const [isSuccess, setIsSuccess] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -127,8 +126,9 @@ export const PayOSPaymentModal: React.FC<PayOSPaymentModalProps> = ({
   };
 
   const handleManualCheck = async () => {
-    if (!paymentData?.orderCode) return;
+    if (!paymentData?.orderCode || checking) return;
     setChecking(true);
+    setErrorMessage(null);
     try {
       const res = await paymentService.checkPayOSStatus(paymentData.orderCode);
       if (res && res.isSuccess) {
@@ -141,21 +141,6 @@ export const PayOSPaymentModal: React.FC<PayOSPaymentModalProps> = ({
       setErrorMessage(extractApiError(err) || 'Lỗi kiểm tra trạng thái giao dịch.');
     } finally {
       setChecking(false);
-    }
-  };
-
-  const handleConfirmManual = async () => {
-    if (!paymentData?.orderCode) return;
-    setManualConfirming(true);
-    try {
-      const res = await paymentService.confirmManualPayOS(paymentData.orderCode);
-      if (res && res.isSuccess) {
-        handleSuccess();
-      }
-    } catch (err: any) {
-      setErrorMessage(extractApiError(err) || 'Lỗi xác nhận thanh toán thủ công.');
-    } finally {
-      setManualConfirming(false);
     }
   };
 
@@ -266,23 +251,9 @@ export const PayOSPaymentModal: React.FC<PayOSPaymentModalProps> = ({
               </div>
 
               {errorMessage && (
-                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs space-y-2">
-                  <div className="flex items-center gap-2">
-                    <AlertCircle size={16} className="shrink-0" />
-                    <span>{errorMessage}</span>
-                  </div>
-                  <div className="pt-2 border-t border-rose-200/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <span className="text-[11px] text-rose-600 font-medium">Bạn đã chuyển tiền qua ngân hàng rồi?</span>
-                    <button
-                      type="button"
-                      onClick={handleConfirmManual}
-                      disabled={manualConfirming}
-                      className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold text-[11px] inline-flex items-center justify-center gap-1 shadow-xs transition-colors"
-                    >
-                      {manualConfirming ? <RefreshCw size={11} className="animate-spin" /> : <CheckCircle2 size={11} />}
-                      {manualConfirming ? 'Đang hoàn tất...' : 'Xác nhận hoàn tất thanh toán ngay'}
-                    </button>
-                  </div>
+                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs flex items-center gap-2">
+                  <AlertCircle size={16} className="shrink-0" />
+                  <span>{errorMessage}</span>
                 </div>
               )}
 
@@ -422,12 +393,12 @@ export const PayOSPaymentModal: React.FC<PayOSPaymentModalProps> = ({
                     <span className="text-[11px] text-rose-600 font-medium">Bạn đã chuyển tiền qua ngân hàng rồi?</span>
                     <button
                       type="button"
-                      onClick={handleConfirmManual}
-                      disabled={manualConfirming}
+                      onClick={handleManualCheck}
+                      disabled={checking}
                       className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold text-[11px] inline-flex items-center justify-center gap-1 shadow-xs transition-colors"
                     >
-                      {manualConfirming ? <RefreshCw size={11} className="animate-spin" /> : <CheckCircle2 size={11} />}
-                      {manualConfirming ? 'Đang hoàn tất...' : 'Xác nhận hoàn tất thanh toán ngay'}
+                      {checking ? <RefreshCw size={11} className="animate-spin" /> : <CheckCircle2 size={11} />}
+                      {checking ? 'Đang kiểm tra...' : 'Kiểm tra trạng thái thanh toán'}
                     </button>
                   </div>
                 </div>

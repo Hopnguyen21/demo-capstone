@@ -10,7 +10,8 @@ public sealed class SeasonStageTransition : AuditableEntity
     public GrowthStage PreviousGrowthStage { get; set; } = null!;
     public Guid CurrentGrowthStageId { get; set; }
     public GrowthStage CurrentGrowthStage { get; set; } = null!;
-    public Guid ChangedByUserId { get; set; }
-    public AppUser ChangedByUser { get; set; } = null!;
+    /// <summary>Người chuyển giai đoạn; null khi hệ thống tự chuyển theo số ngày của vụ.</summary>
+    public Guid? ChangedByUserId { get; set; }
+    public AppUser? ChangedByUser { get; set; }
     public string? Notes { get; set; }
 }

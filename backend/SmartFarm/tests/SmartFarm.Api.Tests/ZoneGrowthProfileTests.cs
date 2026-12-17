@@ -407,7 +407,7 @@ public sealed class ZoneGrowthProfileTests
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         using var scope = factory.Services.CreateScope();
         var schedule = await scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>().ControlSchedules.SingleAsync(x => x.ZoneId == seed.ZoneAId && x.Name.StartsWith("[AutoSync]"));
-        Assert.True(schedule.EnableRainDelay);
+        Assert.False(schedule.EnableRainDelay);
         Assert.Equal(expected, schedule.RainThresholdPercent);
     }
 
@@ -454,7 +454,7 @@ public sealed class ZoneGrowthProfileTests
         Assert.Equal(HttpStatusCode.Conflict, foreignActuator.StatusCode);
         var none = await owner.PostAsJsonAsync($"/api/v1/zones/{seed.ZoneAId}/schedules/sync-from-profile", new { actuatorId = Guid.Empty });
         Assert.Equal(HttpStatusCode.Conflict, none.StatusCode);
-        Assert.Contains("chưa có thiết bị van hoặc máy bơm", await none.Content.ReadAsStringAsync());
+        Assert.Contains("chưa có máy bơm tưới", await none.Content.ReadAsStringAsync());
 
         using var farmer = factory.CreateClient(); await LoginAsync(farmer, "farmer-b@example.com");
         Assert.Equal(HttpStatusCode.Forbidden, (await farmer.PostAsJsonAsync($"/api/v1/zones/{seed.ZoneBId}/schedules/sync-from-profile", new { actuatorId = pumpB })).StatusCode);

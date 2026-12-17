@@ -228,7 +228,7 @@ public class TechnicianStockTransferTests
         await using (var scope = factory.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
-            foreach (var d in await db.Devices.Where(x => x.DeploymentRequestId == dep).ToListAsync()) { d.ZoneId = seed.ZoneAId; d.Status = DeviceStatus.Online; }
+            foreach (var d in await db.Devices.Where(x => x.DeploymentRequestId == dep).ToListAsync()) { d.ZoneId = seed.ZoneAId; d.Status = DeviceStatus.Online; db.DeviceConnectionTests.Add(new DeviceConnectionTest { DeviceId = d.Id, DeploymentRequestId = dep, TechnicianUserId = seed.TechnicianId, Succeeded = true, ObservedAtUtc = DateTime.UtcNow }); }
             await db.SaveChangesAsync();
         }
         var done = await client.PostAsJsonAsync($"/api/v1/platform/deployment-requests/{dep}/complete", new { notes = "Đã nghiệm thu 2 node, kết nối ổn." });
@@ -255,7 +255,7 @@ public class TechnicianStockTransferTests
         await using (var scope = factory.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
-            foreach (var d in await db.Devices.Where(x => x.DeploymentRequestId == dep).ToListAsync()) { d.ZoneId = seed.ZoneAId; d.Status = DeviceStatus.Online; }
+            foreach (var d in await db.Devices.Where(x => x.DeploymentRequestId == dep).ToListAsync()) { d.ZoneId = seed.ZoneAId; d.Status = DeviceStatus.Online; db.DeviceConnectionTests.Add(new DeviceConnectionTest { DeviceId = d.Id, DeploymentRequestId = dep, TechnicianUserId = seed.TechnicianId, Succeeded = true, ObservedAtUtc = DateTime.UtcNow }); }
             await db.SaveChangesAsync();
         }
         var done = await client.PostAsync($"/api/v1/platform/deployment-requests/{dep}/complete", null);

@@ -492,9 +492,12 @@ public sealed class PayOSService(
             var dataQueryString = CreateWebhookSignatureData(dataElem);
             var calculatedSig = HmacSha256(dataQueryString, checksumKey);
 
-            if (!string.Equals(receivedSig, calculatedSig, StringComparison.OrdinalIgnoreCase))
+            var receivedBytes = Encoding.UTF8.GetBytes(receivedSig.Trim().ToLowerInvariant());
+            var calculatedBytes = Encoding.UTF8.GetBytes(calculatedSig.ToLowerInvariant());
+            if (receivedBytes.Length != calculatedBytes.Length ||
+                !CryptographicOperations.FixedTimeEquals(receivedBytes, calculatedBytes))
             {
-                logger.LogWarning("Webhook PayOS chữ ký không khớp! Nhận: {Received}, Tính: {Calculated}", receivedSig, calculatedSig);
+                logger.LogWarning("Webhook PayOS chữ ký không khớp!");
                 return false;
             }
 

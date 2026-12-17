@@ -4,13 +4,16 @@ import {
   Calendar, Plus, Clock, CheckCircle2, Sliders, Droplets, Radio, Play,
   ShieldCheck, Sparkles, QrCode, FileText, Printer, Download, Package,
   DollarSign, AlertTriangle, Check, Layers, History, Filter, ArrowRight,
-  Edit2, Trash2, Sprout, Tag, ChevronRight, FileSpreadsheet, BarChart3, Info
+  Edit2, Trash2, Sprout, Tag, ChevronRight, FileSpreadsheet, BarChart3, Info, ClipboardList
 } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Button, StatusBadge, Modal, Input } from '../../components/ui/BaseUI';
 import { BulkSeasonModal, SeasonZonesModal } from '../../components/seasons/SeasonZonesModals';
+import { formatIrrigationTime, SeasonIrrigationHistoryModal } from '../../components/seasons/SeasonIrrigationHistoryModal';
+import { SeasonActivityModal } from '../../components/seasons/SeasonActivityModal';
+import { SeasonHarvestModal } from '../../components/seasons/SeasonHarvestModal';
 import {
-  controlService, farmService, fieldService, seasonService,
+  controlService, farmService, seasonService,
   zoneService, farmingSeasonService, cropService, reportService, extractApiError
 } from '../../services';
 import {
@@ -20,7 +23,10 @@ import {
 
 /** Tiến độ lịch canh tác, tính từ ngày bắt đầu đến ngày kết thúc dự kiến. */
 const getGrowthProgressPercent = (batch: PlantingSeason): number => {
-  if (batch.status === 'HARVESTED' || batch.status === 'COMPLETED') return 100;
+  // API trả "Completed" (PascalCase); giữ cả dạng viết hoa cũ cho an toàn.
+  const status = String(batch.status || '').toUpperCase();
+  if (status === 'HARVESTED' || status === 'COMPLETED') return 100;
+  if (status === 'CANCELLED') return 0;
   const start = Date.parse(batch.startDate);
   const end = batch.expectedEndDate ? Date.parse(batch.expectedEndDate) : NaN;
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return 0;
@@ -45,6 +51,7 @@ export const PlantingSeasonsPage: React.FC = () => {
   const [profilesLoaded, setProfilesLoaded] = useState(false);
   const [varieties, setVarieties] = useState<CropVariety[]>([]);
   const [farmingSeasons, setFarmingSeasons] = useState<FarmingSeason[]>([]);
+  const [loadingBatches, setLoadingBatches] = useState(true);
   const [plantingBatches, setPlantingBatches] = useState<PlantingSeason[]>([]);
   const [schedules, setSchedules] = useState<ControlSchedule[]>([]);
   const [actuators, setActuators] = useState<Actuator[]>([]);
@@ -59,6 +66,12 @@ export const PlantingSeasonsPage: React.FC = () => {
   const [editingMasterSeason, setEditingMasterSeason] = useState<FarmingSeason | null>(null);
   const [isZoneHistoryModalOpen, setIsZoneHistoryModalOpen] = useState(false);
   const [isScheduleModalOpen, setIsScheduleModalOpen] = useState(false);
+  const [historySeason, setHistorySeason] = useState<PlantingSeason | null>(null);
+  const [activitySeason, setActivitySeason] = useState<PlantingSeason | null>(null);
+  const [harvestSeason, setHarvestSeason] = useState<PlantingSeason | null>(null);
+  const [actuatorStatus, setActuatorStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [savingSchedule, setSavingSchedule] = useState(false);
+  const [scheduleError, setScheduleError] = useState('');
   const [isExportingSeasonExcel, setIsExportingSeasonExcel] = useState(false);
 
   // Notifications
@@ -97,124 +110,105 @@ export const PlantingSeasonsPage: React.FC = () => {
   const [scheduleForm, setScheduleForm] = useState({
     name: '',
     actuatorId: '',
-    startTime: '', durationMinutes: 0, daysOfWeek: [] as string[],
-    growthStageName: '',
-    targetSoilMoisture: 0,
+    startTime: '',
+    durationMinutes: 1,
   });
+  const irrigationActuators = actuators.filter(a => a.zoneId === selectedSeason?.zoneId && a.isIrrigationActuator);
+  const scheduleMaxMinutes = Math.min(30, irrigationActuators.find(a => a.actuatorId === scheduleForm.actuatorId)?.maxDurationMinutes ?? 30);
 
-  // Load all master data and batches
-  const loadData = async () => {
+  const loadData = async (loadProfiles = false) => {
+    const [fetchedFarms, fetchedZones, fetchedBatches, fetchedCrops, fetchedVarieties, fetchedSeasons] = await Promise.all([
+      farmService.getFarms().catch(() => []) as Promise<Farm[]>,
+      zoneService.getZones() as Promise<Zone[]>,
+      seasonService.getAllPlantingBatches() as Promise<PlantingSeason[]>,
+      cropService.getCrops().catch(() => []) as Promise<Crop[]>,
+      cropService.getAllVarieties().catch(() => []) as Promise<CropVariety[]>,
+      farmingSeasonService.getSeasons().catch(() => []) as Promise<FarmingSeason[]>,
+    ]);
+
+    const farmsById = new Map(fetchedFarms.map(farm => [farm.farmId, farm.name]));
+    const zonesWithMeta = fetchedZones
+      .filter(zone => farmsById.has(zone.farmId))
+      .map(zone => ({ ...zone, farmName: farmsById.get(zone.farmId) }));
+    const zonesById = new Map(zonesWithMeta.map(zone => [zone.zoneId, zone]));
+    const batches = fetchedBatches.flatMap(batch => {
+      const zone = zonesById.get(batch.zoneId);
+      return zone ? [{ ...batch, farmId: zone.farmId, farmName: zone.farmName, zoneName: batch.zoneName || zone.name }] : [];
+    });
+
+    setFarms(fetchedFarms);
+    setCrops(fetchedCrops);
+    setVarieties(fetchedVarieties);
+    setFarmingSeasons(fetchedSeasons);
+    setZones(zonesWithMeta);
+
+    if (loadProfiles) {
+      // Hồ sơ chỉ phục vụ lập đợt trồng. Danh sách mùa vụ không phải chờ nhóm yêu cầu này.
+      void Promise.all(fetchedCrops.map(async crop => {
+        const profiles = await cropService.getGrowthProfiles(crop.cropId).catch(() => []);
+        return [crop.cropId, Array.isArray(profiles) ? profiles : []] as const;
+      })).then(entries => {
+        setCropProfiles(Object.fromEntries(entries));
+        setProfilesLoaded(true);
+      });
+    }
+
+    const firstFarm = fetchedFarms[0];
+    if (firstFarm) {
+      const firstCrop = fetchedCrops[0];
+      const firstSeason = fetchedSeasons[0];
+      const firstVariety = fetchedVarieties.find(variety => variety.cropId === firstCrop?.cropId);
+      setNewBatchForm(prev => prev.farmId ? prev : ({
+        ...prev,
+        farmId: firstFarm.farmId,
+        zoneId: zonesWithMeta.find(zone => zone.farmId === firstFarm.farmId)?.zoneId || '',
+        farmingSeasonId: firstSeason?.id || '',
+        cropId: firstCrop?.cropId || '',
+        varietyId: firstVariety?.varietyId || '',
+        name: firstCrop ? `[${firstVariety?.name || firstCrop.name}] Đợt 1 - ${firstSeason?.name || 'Vụ 2026'}` : 'Đợt trồng mới',
+      }));
+    }
+
     try {
-      const [fetchedFarms, fetchedCrops, fetchedVarieties, fetchedSeasons] = await Promise.all([
-        farmService.getFarms().catch(() => []),
-        cropService.getCrops().catch(() => []),
-        cropService.getAllVarieties().catch(() => []),
-        farmingSeasonService.getSeasons().catch(() => []),
-      ]);
-
-      setFarms(fetchedFarms);
-      setCrops(fetchedCrops);
-      // Không có hồ sơ (hoặc không tải được) thì cây đó không được chọn: không dùng hồ sơ mặc định thay thế.
-      const profileEntries = await Promise.all(
-        (fetchedCrops as Crop[]).map(async c => {
-          try {
-            const profiles = await cropService.getGrowthProfiles(c.cropId);
-            return [c.cropId, Array.isArray(profiles) ? profiles : []] as const;
-          } catch {
-            return [c.cropId, []] as const;
-          }
-        })
-      );
-      setCropProfiles(Object.fromEntries(profileEntries));
-      setProfilesLoaded(true);
-      setVarieties(fetchedVarieties);
-      setFarmingSeasons(fetchedSeasons);
-
-      // Load zones per farm/field
-      const fieldsByFarm = await Promise.all(fetchedFarms.map(async (farm: any) => ({
-        farmId: farm.farmId,
-        farmName: farm.name,
-        fields: await fieldService.getFields(farm.farmId).catch(() => []),
-      })));
-
-      const zonesWithMeta: Zone[] = [];
-      for (const fbf of fieldsByFarm) {
-        for (const f of fbf.fields) {
-          const zList = await zoneService.getZones(f.fieldId).catch(() => []);
-          for (const z of zList) {
-            zonesWithMeta.push({
-              ...z,
-              farmId: fbf.farmId,
-              farmName: fbf.farmName,
-            });
-          }
-        }
-      }
-      setZones(zonesWithMeta);
-
-      // Load planting seasons / batches across zones
-      const batchesList: PlantingSeason[] = [];
-      const schedulesList: ControlSchedule[] = [];
-      const actuatorsMap = new Map<string, Actuator>();
-
-      for (const z of zonesWithMeta) {
-        const [zBatches, zScheds, zActs] = await Promise.all([
-          seasonService.getSeasons(z.zoneId).catch(() => []),
-          controlService.getSchedules(z.zoneId).catch(() => []),
-          controlService.getActuators(z.zoneId).catch(() => []),
-        ]);
-
-        for (const b of zBatches) {
-          batchesList.push({
-            ...b,
-            zoneName: b.zoneName || z.name,
-            farmId: b.farmId || z.farmId,
-            farmName: z.farmName,
-          });
-        }
-        for (const s of zScheds) {
-          schedulesList.push({ ...s, zoneName: z.name });
-        }
-        for (const a of zActs) {
-          actuatorsMap.set(a.actuatorId, a);
-        }
-      }
-
-      setPlantingBatches(batchesList);
-      setSchedules(schedulesList);
-      setActuators(Array.from(actuatorsMap.values()));
-
-      // Initialize form defaults if empty
-      if (fetchedFarms.length > 0 && !newBatchForm.farmId) {
-        const firstFarm = fetchedFarms[0];
-        const farmZones = zonesWithMeta.filter(z => z.farmId === firstFarm.farmId);
-        const firstCrop = fetchedCrops[0];
-        const firstSeason = fetchedSeasons[0];
-        const cropVars = (fetchedVarieties as CropVariety[]).filter((v: CropVariety) => v.cropId === firstCrop?.cropId);
-
-        setNewBatchForm(prev => ({
-          ...prev,
-          farmId: firstFarm.farmId,
-          zoneId: farmZones[0]?.zoneId || '',
-          farmingSeasonId: firstSeason?.id || '',
-          cropId: firstCrop?.cropId || '',
-          varietyId: cropVars[0]?.varietyId || '',
-          name: firstCrop ? `[${cropVars[0]?.name || firstCrop.name}] Đợt 1 - ${firstSeason?.name || 'Vụ 2026'}` : 'Đợt trồng mới',
-        }));
-      }
+      const scheduledZones = [...new Set(batches.map(batch => batch.zoneId))];
+      const zoneSchedules = await Promise.all(scheduledZones.map(zoneId => controlService.getSchedules(zoneId).catch(() => [])));
+      setSchedules(zoneSchedules.flat());
+      setPlantingBatches(batches);
     } catch (err) {
-      console.error('Failed to load season data:', err);
+      setErrorMessage(extractApiError(err));
+    } finally {
+      setLoadingBatches(false);
     }
   };
 
   useEffect(() => {
-    loadData();
+    void loadData(true);
   }, []);
+
+  const scheduleZoneId = isScheduleModalOpen ? selectedSeason?.zoneId : undefined;
+  useEffect(() => {
+    if (!scheduleZoneId) return;
+    const controller = new AbortController();
+    controlService.getActuators(scheduleZoneId, controller.signal)
+      .then((items: Actuator[]) => {
+        if (controller.signal.aborted) return;
+        const available = items.filter(a => a.zoneId === scheduleZoneId && a.isIrrigationActuator);
+        setActuators(available);
+        setScheduleForm(form => ({ ...form, actuatorId: available[0]?.actuatorId ?? '' }));
+        setActuatorStatus('ready');
+      })
+      .catch(err => {
+        if (controller.signal.aborted) return;
+        setScheduleError(extractApiError(err));
+        setActuatorStatus('error');
+      });
+    return () => controller.abort();
+  }, [scheduleZoneId]);
 
   // Đến từ nút “Tạo vụ mùa” của Zone: mở sẵn form với Zone đó và cây của Zone (nếu có).
   useEffect(() => {
     const zid = searchParams.get('zoneId');
-    if (!zid || zones.length === 0) return;
+    if (!zid || !profilesLoaded || zones.length === 0) return;
     const z = zones.find(x => x.zoneId === zid);
     if (!z) return;
     setActiveTab('PLANTING_CROPS');
@@ -222,7 +216,7 @@ export const PlantingSeasonsPage: React.FC = () => {
     if (z.cropId) handleCropChange(z.cropId);
     setIsNewBatchModalOpen(true);
     setSearchParams({}, { replace: true });
-  }, [zones, searchParams]);
+  }, [zones, searchParams, profilesLoaded]);
 
   // Cascade dropdown: Available zones based on selected farm in form
   const availableZonesForForm = useMemo(() => {
@@ -413,10 +407,6 @@ export const PlantingSeasonsPage: React.FC = () => {
         expectedEndDate: newBatchForm.expectedEndDate,
       });
 
-      const chosenVar = varieties.find(v => v.varietyId === seasonVarietyId);
-
-      // Construct view item
-      await loadData();
       setIsNewBatchModalOpen(false);
       setSuccessToast(`Đã lập thành công đợt trồng mới tại ${chosenZone?.name || 'khu vực đã chọn'}!`);
       setTimeout(() => setSuccessToast(null), 4000);
@@ -481,40 +471,48 @@ export const PlantingSeasonsPage: React.FC = () => {
   // Setup Schedule Modal
   const handleOpenSetupSchedule = (season: PlantingSeason) => {
     setSelectedSeason(season);
-    const zoneActuators = actuators.filter(a => a.zoneId === season.zoneId);
+    setActuatorStatus("loading");
+    setActuators([]);
+    setScheduleError('');
     setScheduleForm({
-      name: `Lịch tưới [${season.name}] - ${season.currentGrowthStageName || 'Sinh trưởng'}`,
-      actuatorId: zoneActuators[0]?.actuatorId || actuators[0]?.actuatorId || '',
+      name: `Lịch tưới ${season.name}`.slice(0, 200),
+      actuatorId: '',
       startTime: '',
-      durationMinutes: 0,
-      daysOfWeek: [],
-      growthStageName: season.currentGrowthStageName || 'Sinh trưởng (Vegetative)',
-      targetSoilMoisture: 0,
+      durationMinutes: 1,
     });
     setIsScheduleModalOpen(true);
   };
 
   // Save Schedule
-  const handleSaveSeasonSchedule = async (e: React.FormEvent) => {
+  const handleSaveSeasonSchedule = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!selectedSeason) return;
-
-    await controlService.createSeasonSchedule(selectedSeason.zoneId, {
-      name: scheduleForm.name,
-      zoneId: selectedSeason.zoneId,
-      actuatorId: scheduleForm.actuatorId,
-      startTime: scheduleForm.startTime,
-      durationMinutes: Number(scheduleForm.durationMinutes),
-      daysOfWeek: scheduleForm.daysOfWeek,
-      plantingSeasonId: selectedSeason.plantingSeasonId,
-      seasonName: selectedSeason.name,
-      growthStageName: scheduleForm.growthStageName,
-    });
-
-    setIsScheduleModalOpen(false);
-    setSuccessToast(`Đã cấu hình Lịch tưới Mùa vụ mới cho [${selectedSeason.name}]!`);
-    loadData();
-    setTimeout(() => setSuccessToast(null), 3500);
+    if (!selectedSeason || !scheduleForm.actuatorId || savingSchedule) return;
+    setScheduleError('');
+    const startTime = new FormData(e.currentTarget).get('startTime');
+    if (typeof startTime !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(startTime)) {
+      setScheduleError('Chọn giờ tưới hợp lệ.');
+      return;
+    }
+    setScheduleForm(form => ({ ...form, startTime }));
+    setSavingSchedule(true);
+    try {
+      const [hour, minute] = startTime.split(':').map(Number);
+      const created = await controlService.createPlantingSeasonSchedule(selectedSeason.zoneId, {
+        name: scheduleForm.name.trim(),
+        actuatorId: scheduleForm.actuatorId,
+        plantingSeasonId: selectedSeason.plantingSeasonId,
+        cronExpression: `${minute} ${hour} * * *`,
+        durationSeconds: scheduleForm.durationMinutes * 60,
+      });
+      setIsScheduleModalOpen(false);
+      setSuccessToast(`Đã lưu lịch tưới. Lần chạy tiếp theo ${formatIrrigationTime(created.nextRunAtUtc, created.timeZone)}.`);
+      setSchedules(existing => [...existing, created]);
+      setTimeout(() => setSuccessToast(null), 3500);
+    } catch (error) {
+      setScheduleError(extractApiError(error));
+    } finally {
+      setSavingSchedule(false);
+    }
   };
 
   // Open VietGAP Log Modal
@@ -697,7 +695,9 @@ export const PlantingSeasonsPage: React.FC = () => {
           </div>
 
           {/* List of Planting Batches */}
-          {filteredBatches.length === 0 ? (
+          {loadingBatches ? (
+            <p role="status" className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-600">Đang tải đợt trồng…</p>
+          ) : filteredBatches.length === 0 ? (
             <div className="p-12 bg-white border border-dashed border-slate-300 rounded-2xl text-center space-y-3">
               <Sprout size={36} className="text-slate-300 mx-auto" />
               <div className="font-bold text-slate-700 text-sm">Chưa tìm thấy đợt trồng nào phù hợp</div>
@@ -711,7 +711,7 @@ export const PlantingSeasonsPage: React.FC = () => {
           ) : (
             <div className="space-y-4">
               {filteredBatches.map(b => {
-                const batchSchedules = schedules.filter(sch => sch.plantingSeasonId === b.plantingSeasonId || sch.zoneId === b.zoneId);
+                const batchSchedules = schedules.filter(sch => sch.plantingSeasonId === b.plantingSeasonId);
 
                 return (
                   <div key={b.plantingSeasonId} className="p-6 bg-white border border-slate-200 rounded-2xl shadow-xs space-y-4 hover:border-emerald-300 transition-all">
@@ -790,7 +790,7 @@ export const PlantingSeasonsPage: React.FC = () => {
                       </div>
                       <div className="text-right">
                         <span className="text-slate-500 block text-[10px]">Sản lượng thực tế</span>
-                        <strong className="text-emerald-700 font-bold">{b.actualYieldKg ? `${b.actualYieldKg} kg` : 'Chưa chốt thu hoạch'}</strong>
+                        <strong className="text-emerald-700 font-bold">{b.actualYieldKg != null ? `${b.actualYieldKg} kg` : 'Chưa chốt thu hoạch'}</strong>
                       </div>
                     </div>
 
@@ -801,22 +801,42 @@ export const PlantingSeasonsPage: React.FC = () => {
                           <Droplets size={14} className="text-emerald-700" /> Canh tác và thu hoạch
                         </h4>
                         <div className="flex items-center gap-2 flex-wrap">
-                          <Button size="sm" variant="primary" onClick={() => handleOpenSetupSchedule(b)}>
-                            <Clock size={13} className="mr-1.5" /> Lịch tưới
+                          <Button size="sm" variant="outline" onClick={() => setActivitySeason(b)}>
+                            <History size={13} className="mr-1.5" /> Nhật ký hoạt động
                           </Button>
+                          <Button size="sm" variant="outline" onClick={() => setHistorySeason(b)}>
+                            <History size={13} className="mr-1.5" /> Lịch sử tưới
+                          </Button>
+                          <Button size="sm" variant="outline" onClick={() => navigate(`/owner/tasks?farmId=${encodeURIComponent(b.farmId)}&plantingSeasonId=${encodeURIComponent(b.plantingSeasonId)}`)}>
+                            <ClipboardList size={13} className="mr-1.5" /> Công việc
+                          </Button>
+                          {(b.status === 'ACTIVE' || b.status === 'Completed' || b.status === 'COMPLETED') && (
+                            <Button size="sm" variant="outline" onClick={() => setHarvestSeason(b)}>
+                              <Package size={13} className="mr-1.5" /> Sản lượng
+                            </Button>
+                          )}
+                          {b.status === 'ACTIVE' && (
+                            <Button size="sm" variant="primary" onClick={() => handleOpenSetupSchedule(b)}>
+                              <Clock size={13} className="mr-1.5" /> Lịch tưới
+                            </Button>
+                          )}
                         </div>
                       </div>
 
                       {batchSchedules.length > 0 && (
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-2 pt-1">
                           {batchSchedules.map(sch => (
-                            <div key={sch.scheduleId} className="p-2.5 bg-white border border-slate-200 rounded-lg text-xs flex items-center justify-between">
+                            <div key={sch.scheduleId} className="p-2.5 bg-white border border-slate-200 rounded-lg text-xs space-y-1">
                               <span className="font-semibold text-slate-800 flex items-center gap-1">
                                 <Clock size={12} className="text-emerald-600" /> {sch.name}
                               </span>
-                              <span className="text-[10px] font-mono text-slate-500">
-                                {sch.startTime} ({sch.durationMinutes}p)
-                              </span>
+                              <p className="text-slate-600">
+                                {sch.startTime} hằng ngày · {sch.durationSeconds != null && sch.durationSeconds % 60 !== 0
+                                  ? `${sch.durationSeconds} giây`
+                                  : `${sch.durationMinutes} phút`}
+                                {sch.isActive && sch.nextRunAtUtc && ` · Lượt tiếp theo ${formatIrrigationTime(sch.nextRunAtUtc, sch.timeZone)}`}
+                                {!sch.isActive && ' · Đã tạm ngưng'}
+                              </p>
                             </div>
                           ))}
                         </div>
@@ -989,7 +1009,15 @@ export const PlantingSeasonsPage: React.FC = () => {
       {/* ══════════════════════════════════════════════════════════════════════════ */}
       {/* MODAL 1: LẬP ĐỢT TRỒNG MỚI (ITEM 9 & 10 CASCADE DROPDOWN) */}
       {/* ══════════════════════════════════════════════════════════════════════════ */}
-      <SeasonZonesModal season={zonesOfSeason} onClose={() => setZonesOfSeason(null)} onOpenZone={() => navigate('/owner/farms')} />
+      <SeasonZonesModal
+        season={zonesOfSeason}
+        zones={zones}
+        onClose={() => setZonesOfSeason(null)}
+        onOpenZone={(zoneId) => {
+          setZonesOfSeason(null);
+          navigate('/owner/farms', { state: { zoneId } });
+        }}
+      />
       <BulkSeasonModal
         season={bulkSeason}
         zones={zones}
@@ -1376,84 +1404,62 @@ export const PlantingSeasonsPage: React.FC = () => {
       {/* ══════════════════════════════════════════════════════════════════════════ */}
       {/* MODAL 4: SETUP SEASON IRRIGATION SCHEDULE */}
       {/* ══════════════════════════════════════════════════════════════════════════ */}
-      <Modal isOpen={isScheduleModalOpen} onClose={() => setIsScheduleModalOpen(false)} title={`Lịch tưới Mùa vụ: "${selectedSeason?.name || ''}"`}>
+      <Modal isOpen={isScheduleModalOpen} onClose={() => { if (!savingSchedule) setIsScheduleModalOpen(false); }} title={`Lịch tưới · ${selectedSeason?.name ?? ''}`}>
         {selectedSeason && (
-          <form onSubmit={handleSaveSeasonSchedule} className="space-y-4 text-xs">
-            <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
-              <div className="font-bold text-slate-900">{selectedSeason.name}</div>
-              <div className="text-slate-500">{selectedSeason.zoneName} • Giai đoạn: <strong className="text-emerald-700">{selectedSeason.currentGrowthStageName || 'Sinh trưởng'}</strong></div>
-            </div>
-
-            <div>
-              <label className="block text-slate-700 font-bold mb-1">Tên Lịch tưới Mùa vụ *</label>
-              <Input
-                required
-                value={scheduleForm.name}
-                onChange={e => setScheduleForm({ ...scheduleForm, name: e.target.value })}
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-slate-700 font-bold mb-1">Giai đoạn Sinh trưởng *</label>
-                <select
-                  value={scheduleForm.growthStageName}
-                  onChange={e => setScheduleForm({ ...scheduleForm, growthStageName: e.target.value })}
-                  className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 focus:ring-1 focus:ring-emerald-500"
-                >
-                  <option value="Cây non (Seedling)">Cây non (Seedling)</option>
-                  <option value="Sinh trưởng (Vegetative)">Sinh trưởng (Vegetative)</option>
-                  <option value="Ra hoa (Flowering)">Ra hoa (Flowering)</option>
-                  <option value="Nuôi trái (Fruit Development)">Nuôi trái (Fruit Development)</option>
+          <form onSubmit={handleSaveSeasonSchedule} className="space-y-4 text-sm" aria-busy={savingSchedule || actuatorStatus === "loading"}>
+            <p className="text-slate-600">{selectedSeason.zoneName} · Lặp hằng ngày theo giờ trang trại.</p>
+            <fieldset disabled={savingSchedule || actuatorStatus !== "ready"} className="space-y-3">
+              <label className="block">
+                <span className="mb-1 block font-medium text-slate-700">Tên lịch tưới</span>
+                <Input required maxLength={200} value={scheduleForm.name} onChange={e => setScheduleForm({ ...scheduleForm, name: e.target.value })} />
+              </label>
+              <label className="block">
+                <span className="mb-1 block font-medium text-slate-700">Thiết bị tưới</span>
+                <select required value={scheduleForm.actuatorId} onChange={e => setScheduleForm({ ...scheduleForm, actuatorId: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900">
+                  <option value="">Chọn thiết bị tưới</option>
+                  {irrigationActuators.map(a => <option key={a.actuatorId} value={a.actuatorId}>{a.name}</option>)}
                 </select>
+              </label>
+              {actuatorStatus === "loading" && <p role="status" className="text-slate-600">Đang tải thiết bị tưới…</p>}
+              {actuatorStatus === "ready" && irrigationActuators.length === 0 && <p role="status" className="text-amber-800">Khu vực này chưa có thiết bị được cấu hình để tưới.</p>}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label>
+                  <span className="mb-1 block font-medium text-slate-700">Giờ tưới</span>
+                  <Input name="startTime" type="time" required value={scheduleForm.startTime} onChange={e => setScheduleForm({ ...scheduleForm, startTime: e.target.value })} />
+                </label>
+                <label>
+                  <span className="mb-1 block font-medium text-slate-700">Thời lượng tưới (phút)</span>
+                  <Input type="number" min={1} max={scheduleMaxMinutes} required value={scheduleForm.durationMinutes}
+                    onChange={e => setScheduleForm({ ...scheduleForm, durationMinutes: Number(e.target.value) })} />
+                </label>
               </div>
-
-              <div>
-                <label className="block text-slate-700 font-bold mb-1">Chọn Thiết bị Chấp hành (Rơ-le) *</label>
-                <select
-                  value={scheduleForm.actuatorId}
-                  onChange={e => setScheduleForm({ ...scheduleForm, actuatorId: e.target.value })}
-                  className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 focus:ring-1 focus:ring-emerald-500"
-                >
-                  <option value="">-- Chọn Rơ-le tưới --</option>
-                  {actuators.map(a => (
-                    <option key={a.actuatorId} value={a.actuatorId}>{a.name} ({a.actuatorType})</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-slate-700 font-bold mb-1">Giờ Bật Tưới *</label>
-                <Input
-                  type="time"
-                  required
-                  value={scheduleForm.startTime}
-                  onChange={e => setScheduleForm({ ...scheduleForm, startTime: e.target.value })}
-                />
-              </div>
-              <div>
-                <label className="block text-slate-700 font-bold mb-1">Thời Lượng Tưới (phút) *</label>
-                <Input
-                  type="number"
-                  min={1}
-                  max={120}
-                  required
-                  value={scheduleForm.durationMinutes}
-                  onChange={e => setScheduleForm({ ...scheduleForm, durationMinutes: Number(e.target.value) })}
-                />
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-              <Button variant="ghost" type="button" onClick={() => setIsScheduleModalOpen(false)}>Hủy</Button>
-              <Button variant="primary" type="submit" className="bg-[#119653] text-white">Lưu Lịch Tưới</Button>
+            </fieldset>
+            {scheduleError && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-rose-800">{scheduleError}</p>}
+            <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+              <Button variant="ghost" type="button" disabled={savingSchedule} onClick={() => setIsScheduleModalOpen(false)}>Hủy</Button>
+              <Button variant="primary" type="submit" disabled={savingSchedule || actuatorStatus !== "ready" || !scheduleForm.actuatorId}>
+                {savingSchedule ? 'Đang lưu…' : 'Lưu lịch tưới'}
+              </Button>
             </div>
           </form>
         )}
       </Modal>
-
+      {historySeason && <SeasonIrrigationHistoryModal season={historySeason} onClose={() => setHistorySeason(null)} />}
+      {activitySeason && <SeasonActivityModal season={activitySeason} onClose={() => setActivitySeason(null)} />}
+      {harvestSeason && (
+        <SeasonHarvestModal
+          isOpen
+          onClose={() => setHarvestSeason(null)}
+          zoneId={harvestSeason.zoneId}
+          seasonId={harvestSeason.plantingSeasonId}
+          seasonName={harvestSeason.name}
+          startDate={harvestSeason.startDate}
+          zoneName={harvestSeason.zoneName || harvestSeason.name}
+          canCloseSeason
+          onChanged={() => { void loadData(false); }}
+        />
+      )}
 
       {/* Nhật ký và vật tư đã loại bỏ: chưa có dữ liệu nghiệp vụ thật. */}
       {/*

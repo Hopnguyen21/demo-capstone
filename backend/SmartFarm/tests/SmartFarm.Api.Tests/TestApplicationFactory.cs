@@ -26,6 +26,12 @@ internal sealed class TestApplicationFactory : WebApplicationFactory<Program>
     internal FakeQuestionIntentClassifier IntentClassifier { get; } = new();
     internal FakeAiWeatherProvider AiWeatherProvider { get; } = new();
     internal FakeDocumentValidator DocumentValidator { get; } = new();
+    /// <summary>
+    /// Tắt worker tự động (tick 5 giây theo giờ thật) cho test tự gọi đồng bộ lịch / chuyển giai đoạn với giờ giả lập,
+    /// để worker không chạy chen giữa các bước và đưa dữ liệu về theo "hôm nay" thật.
+    /// </summary>
+    internal bool RunAutomationWorker { get; init; } = true;
+    internal bool RunKnowledgeWorker { get; init; } = true;
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -63,6 +69,18 @@ internal sealed class TestApplicationFactory : WebApplicationFactory<Program>
             services.AddSingleton<IRainForecastProvider>(RainProvider);
             services.AddSingleton<IAiAdvisoryProvider>(AiProvider);
             services.AddSingleton<IAiWeatherProvider>(AiWeatherProvider);
+            if (!RunAutomationWorker)
+            {
+                foreach (var worker in services.Where(d => d.ServiceType == typeof(Microsoft.Extensions.Hosting.IHostedService)
+                    && d.ImplementationType == typeof(SmartFarm.Api.HostedServices.ControlAutomationWorker)).ToList())
+                    services.Remove(worker);
+            }
+            if (!RunKnowledgeWorker)
+            {
+                foreach (var worker in services.Where(d => d.ServiceType == typeof(Microsoft.Extensions.Hosting.IHostedService)
+                    && d.ImplementationType == typeof(SmartFarm.Api.HostedServices.KnowledgeEmbeddingWorker)).ToList())
+                    services.Remove(worker);
+            }
             services.RemoveAll<IDocumentSufficiencyValidator>();
             services.AddSingleton<IDocumentSufficiencyValidator>(DocumentValidator);
             // Test không bao giờ gọi AI thật (kể cả khi appsettings có key): AI rà soát/OCR coi như chưa cấu hình.

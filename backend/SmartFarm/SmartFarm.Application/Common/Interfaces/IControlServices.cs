@@ -38,9 +38,10 @@ public interface IControlService
     Task<int> DispatchPendingAiCommandsAsync(CancellationToken ct);
     Task<ActuatorStatusView> GetStatusAsync(Guid userId, Guid tenantId, Guid zoneId, Guid actuatorId, CancellationToken ct);
     Task<ActuatorCommandView> CancelAsync(Guid userId, Guid tenantId, Guid zoneId, Guid commandId, string reason, CancellationToken ct);
+    Task<SeasonIrrigationHistoryView> SeasonIrrigationHistoryAsync(Guid userId, Guid tenantId, Guid zoneId, Guid seasonId, DateTime fromUtc, DateTime toUtc, int limit, CancellationToken ct);
     Task<CommandHistoryView> HistoryAsync(Guid userId, Guid tenantId, Guid zoneId, DateTime fromUtc, DateTime toUtc, int limit, CancellationToken ct);
     Task<ActuatorCommandView> ApplyFeedbackAsync(ActuatorFeedbackEnvelope feedback, CancellationToken ct);
     Task<int> ExpireTimedOutAsync(DateTime nowUtc, CancellationToken ct);
     Task<int> ProcessDueSchedulesAsync(DateTime nowUtc, CancellationToken ct);
-    Task<int> EvaluateRulesAsync(Guid zoneId, CancellationToken ct);
+    Task<int> EvaluateRulesAsync(Guid zoneId, CancellationToken ct, Guid? targetDeviceId = null, IReadOnlySet<EnvironmentalParameterCode>? sampledParameters = null);
 }

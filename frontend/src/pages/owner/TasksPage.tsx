@@ -2,11 +2,12 @@ import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '@/app/providers/AuthContext';
-import { supportService, userService } from '../../services';
+import { seasonService, supportService, userService } from '../../services';
 import { extractApiError } from '../../services/api';
 import { Button, Modal, Input } from '../../components/ui/BaseUI';
-import { ClipboardList, Plus, Calendar, MapPin, CheckCircle2, AlertTriangle, UserPlus, X, Camera, Maximize2, ChevronLeft, ChevronRight } from 'lucide-react';
-import { Employee, FarmTaskDetail, FarmTaskAssignment, TaskAssignmentStatus } from '../../types';
+import { ClipboardList, Plus, Calendar, MapPin, Sprout, CheckCircle2, AlertTriangle, UserPlus, X, Camera, Maximize2, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Employee, FarmTaskDetail, FarmTaskAssignment, FarmTaskType, TaskAssignmentStatus } from '../../types';
+import { farmTaskTypes } from '../../utils/taskTypes';
 
 const STATUS_LABEL: Record<TaskAssignmentStatus, { text: string; style: string }> = {
   Pending: { text: 'Chờ nhận việc', style: 'bg-amber-50 text-amber-800 border-amber-200' },
@@ -79,11 +80,18 @@ const FarmerMultiSelect: React.FC<{
 
 export const TasksPage: React.FC = () => {
   const { selectedFarmId, zones: allZones, farms, setSelectedFarmId } = useAuth();
-  // Công việc, nhân công và Zone đều theo Farm đang chọn.
-  const zones = (allZones as any[]).filter((z: any) => z.farmId === selectedFarmId);
-  const farmId = selectedFarmId;
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const focusTaskId = searchParams.get('taskId');
+  // Mở từ thẻ vụ trồng: ?farmId=&plantingSeasonId= chỉ hiện công việc của vụ đó.
+  const linkFarmId = searchParams.get('farmId');
+  const seasonFilter = searchParams.get('plantingSeasonId');
+  const appliedLinkFarmId = useRef<string | null>(null);
+  // Ưu tiên farmId từ liên kết ngay ở lần render đầu trước khi AuthContext kịp đồng bộ selectedFarmId,
+  // tránh gọi API với (selectedFarmId cũ + plantingSeasonId mới) gây lỗi 404.
+  const waitingLinkSync = Boolean(linkFarmId && appliedLinkFarmId.current !== linkFarmId);
+  const farmId = waitingLinkSync && linkFarmId ? linkFarmId : selectedFarmId;
+  // Công việc, nhân công và Zone đều theo Farm đang chọn.
+  const zones = (allZones as any[]).filter((z: any) => z.farmId === farmId);
   const focusRef = useRef<HTMLDivElement | null>(null);
 
   const [tasks, setTasks] = useState<FarmTaskDetail[]>([]);
@@ -97,7 +105,10 @@ export const TasksPage: React.FC = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [form, setForm] = useState({ title: '', description: '', zoneId: '', dueDate: defaultDueDate(), farmerIds: [] as string[] });
+  const [form, setForm] = useState({ title: '', taskType: 'Other' as FarmTaskType, description: '', zoneId: '', plantingSeasonId: '', dueDate: defaultDueDate(), farmerIds: [] as string[] });
+  // Vụ trồng còn mở (Planned/InProgress) của Zone đang chọn trong form giao việc.
+  const [zoneSeasons, setZoneSeasons] = useState<{ id: string; name: string; active: boolean }[]>([]);
+  const [filteredSeasonMeta, setFilteredSeasonMeta] = useState<{ id: string; name: string; zoneId: string } | null>(null);
 
   const [addingFor, setAddingFor] = useState<string | null>(null);
   const [addIds, setAddIds] = useState<string[]>([]);
@@ -121,25 +132,87 @@ export const TasksPage: React.FC = () => {
     setTimeout(() => setToast(null), 5000);
   };
 
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
     if (!farmId) return;
+    const seq = ++loadSeq.current;
     setLoading(true);
     try {
-      const [taskList, members] = await Promise.all([supportService.getTasks(farmId), userService.getFarmers()]);
+      const [taskList, members, batches] = await Promise.all([
+        supportService.getTasks(farmId, seasonFilter || undefined),
+        userService.getFarmers(),
+        seasonFilter ? seasonService.getAllPlantingBatches({ farmId }) : Promise.resolve([])
+      ]);
+      if (seq !== loadSeq.current) return;
       setTasks(Array.isArray(taskList) ? taskList : []);
       // Chỉ nhân công thuộc Farm đang chọn.
       setFarmers(Array.isArray(members) ? members.filter((m: any) => (m.assignedFarms ?? []).includes(farmId)) : []);
+      if (seasonFilter && Array.isArray(batches)) {
+        const matched = batches.find((b: any) => (b.plantingSeasonId || b.seasonId) === seasonFilter);
+        setFilteredSeasonMeta(matched ? { id: seasonFilter, name: matched.name, zoneId: matched.zoneId } : null);
+      } else {
+        setFilteredSeasonMeta(null);
+      }
       setLoadError(null);
     } catch (err) {
+      if (seq !== loadSeq.current) return;
       setLoadError(extractApiError(err));
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
-  }, [farmId]);
+  }, [farmId, seasonFilter]);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  // Đồng bộ farmId từ liên kết vào AuthContext; nếu người dùng chủ động đổi Farm khác ở topbar thì xóa bộ lọc mùa vụ cũ.
+  useEffect(() => {
+    if (!linkFarmId) {
+      appliedLinkFarmId.current = null;
+      return;
+    }
+    if (appliedLinkFarmId.current !== linkFarmId) {
+      appliedLinkFarmId.current = linkFarmId;
+      if (linkFarmId !== selectedFarmId) setSelectedFarmId(linkFarmId);
+      return;
+    }
+    if (selectedFarmId && selectedFarmId !== linkFarmId) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('farmId');
+      next.delete('plantingSeasonId');
+      setSearchParams(next, { replace: true });
+    }
+  }, [linkFarmId, selectedFarmId, setSelectedFarmId, searchParams, setSearchParams]);
+
+  const changeFarm = (nextFarmId: string) => {
+    setSelectedFarmId(nextFarmId);
+    // Bộ lọc vụ trồng thuộc nông trại cũ nên bỏ khi đổi nông trại.
+    if (linkFarmId || seasonFilter) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('farmId');
+      next.delete('plantingSeasonId');
+      setSearchParams(next);
+    }
+  };
+
+  useEffect(() => {
+    if (!isModalOpen || !form.zoneId) { setZoneSeasons([]); return; }
+    let cancelled = false;
+    seasonService.getSeasons(form.zoneId)
+      .then((list: any[]) => {
+        if (cancelled) return;
+        const open = list
+          .filter(s => ['ACTIVE', 'Planned', 'PLANNED'].includes(s.status))
+          .map(s => ({ id: s.plantingSeasonId as string, name: s.name as string, active: s.status === 'ACTIVE' }));
+        setZoneSeasons(open);
+        // Mặc định gắn vụ đang canh tác (hoặc vụ được lọc) của Zone; người dùng vẫn có thể chọn "việc chung".
+        setForm(prev => prev.zoneId !== form.zoneId || open.some(s => s.id === prev.plantingSeasonId) ? prev
+          : { ...prev, plantingSeasonId: open.find(s => s.id === seasonFilter)?.id ?? open.find(s => s.active)?.id ?? '' });
+      })
+      .catch(() => { if (!cancelled) setZoneSeasons([]); });
+    return () => { cancelled = true; };
+  }, [isModalOpen, form.zoneId, seasonFilter]);
 
   useEffect(() => {
     if (zones.length > 0 && !zones.some((z: any) => z.zoneId === form.zoneId)) setForm(prev => ({ ...prev, zoneId: zones[0].zoneId }));
@@ -168,10 +241,12 @@ export const TasksPage: React.FC = () => {
         title: form.title.trim(),
         description: form.description.trim() || undefined,
         dueAtUtc,
-        farmerIds: form.farmerIds
+        farmerIds: form.farmerIds,
+        plantingSeasonId: form.plantingSeasonId || undefined,
+        taskType: form.taskType
       });
       setIsModalOpen(false);
-      setForm({ title: '', description: '', zoneId: form.zoneId, dueDate: defaultDueDate(), farmerIds: [] });
+      setForm({ title: '', taskType: 'Other', description: '', zoneId: form.zoneId, plantingSeasonId: '', dueDate: defaultDueDate(), farmerIds: [] });
       await load();
       window.dispatchEvent(new Event('notification-refresh'));
       showToast('success', `Đã giao công việc cho ${form.farmerIds.length} nhân công và gửi thông báo.`);
@@ -183,13 +258,15 @@ export const TasksPage: React.FC = () => {
     }
   };
 
-  const approve = async (task: FarmTaskDetail, assignment: FarmTaskAssignment) => {
+  const approve = async (task: FarmTaskDetail, assignment: FarmTaskAssignment): Promise<boolean> => {
     setBusyKey(`${task.id}:${assignment.farmerId}`);
     try {
       replaceTask(await supportService.updateTask(farmId, task.id, { action: 'Approve', farmerId: assignment.farmerId }));
       showToast('success', `Đã duyệt kết quả của ${assignment.farmerName}.`);
+      return true;
     } catch (err) {
       showToast('error', extractApiError(err));
+      return false;
     } finally {
       setBusyKey(null);
     }
@@ -224,7 +301,9 @@ export const TasksPage: React.FC = () => {
     }
   };
 
-  const visible = tasks.filter(t => {
+  const seasonTasks = seasonFilter ? tasks.filter(t => t.plantingSeasonId === seasonFilter) : tasks;
+  const seasonFilterName = seasonTasks.find(t => t.plantingSeasonName)?.plantingSeasonName ?? filteredSeasonMeta?.name;
+  const visible = seasonTasks.filter(t => {
     const rule = FILTERS.find(f => f.key === filter)!;
     return filter === 'ALL' || rule.match(t.status) || t.assignments.some(a => rule.match(a.status));
   });
@@ -237,7 +316,13 @@ export const TasksPage: React.FC = () => {
             <ClipboardList className="text-[#119653]" size={22} /> Phân công công việc
           </h1>
         </div>
-        <Button onClick={() => { setFormError(null); setIsModalOpen(true); }} disabled={!farmId}>
+        <Button onClick={() => {
+          setFormError(null);
+          if (filteredSeasonMeta && zones.some((z: any) => z.zoneId === filteredSeasonMeta.zoneId)) {
+            setForm(prev => ({ ...prev, zoneId: filteredSeasonMeta.zoneId, plantingSeasonId: filteredSeasonMeta.id }));
+          }
+          setIsModalOpen(true);
+        }} disabled={!farmId}>
           <Plus size={16} className="mr-1.5" /> Giao công việc mới
         </Button>
       </PageHeader>
@@ -249,13 +334,19 @@ export const TasksPage: React.FC = () => {
       )}
       <div className="flex flex-wrap items-center gap-3 p-3 bg-white border border-slate-200 rounded-2xl text-xs">
         <label className="font-bold text-slate-700">Nông trại:</label>
-        <select value={selectedFarmId} onChange={e => setSelectedFarmId(e.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium">
+        <select value={selectedFarmId} onChange={e => changeFarm(e.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium">
           <option value="">-- Chọn nông trại --</option>
           {(farms as any[]).map((x: any) => <option key={x.farmId} value={x.farmId}>{x.name}</option>)}
         </select>
         {farmId && <span className="text-slate-500">{tasks.length} công việc • {farmers.length} nhân công • {zones.length} Zone</span>}
       </div>
 
+      {seasonFilter && (
+        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900 flex items-center justify-between gap-2">
+          <span className="flex items-center gap-1.5"><Sprout size={14} /> Đang xem công việc của vụ <strong>{seasonFilterName ?? 'đã chọn'}</strong> ({seasonTasks.length} công việc)</span>
+          <button type="button" onClick={() => { const next = new URLSearchParams(searchParams); next.delete('plantingSeasonId'); next.delete('farmId'); setSearchParams(next); }} className="font-semibold underline">Xem tất cả công việc</button>
+        </div>
+      )}
       {!farmId && <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">Hãy chọn một nông trại.</div>}
       {loadError && <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800">Không tải được công việc: {loadError}</div>}
 
@@ -297,18 +388,24 @@ export const TasksPage: React.FC = () => {
                 <div className="space-y-1">
                   <div className="flex items-center gap-2 flex-wrap">
                     <h3 className="text-sm font-bold text-slate-900">{task.title}</h3>
+                    {task.taskType && task.taskType !== 'Other' && (
+                      <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">{farmTaskTypes[task.taskType]}</span>
+                    )}
                     <StatusChip status={task.status} />
                   </div>
                   {task.description && <p className="text-xs text-slate-600">{task.description}</p>}
                   <div className="text-[11px] text-slate-500 flex items-center gap-4 flex-wrap">
                     <span className="flex items-center gap-1"><MapPin size={12} className="text-emerald-700" /> {zoneName}</span>
+                    <span className="flex items-center gap-1"><Sprout size={12} className="text-emerald-700" /> {task.plantingSeasonName ?? 'Việc chung của Zone'}</span>
                     <span className="flex items-center gap-1"><Calendar size={12} /> Hạn: <strong className="text-slate-800">{formatDateTime(task.dueAtUtc)}</strong></span>
                     <span>{activeAssignments.length} nhân công</span>
                   </div>
                 </div>
-                <Button size="sm" variant="outline" onClick={() => { setAddingFor(addingFor === task.id ? null : task.id); setAddIds([]); }}>
-                  <UserPlus size={13} className="mr-1.5" /> Giao thêm
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" variant="outline" onClick={() => { setAddingFor(addingFor === task.id ? null : task.id); setAddIds([]); }}>
+                    <UserPlus size={13} className="mr-1.5" /> Giao thêm
+                  </Button>
+                </div>
               </div>
 
               {/* Tiến độ từng nhân công */}
@@ -415,6 +512,17 @@ export const TasksPage: React.FC = () => {
             <Input required value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} placeholder="Tỉa cành và buộc dây giàn cà chua" />
           </div>
           <div>
+            <label className="block text-slate-700 font-bold mb-1">Loại công việc</label>
+            <select
+              value={form.taskType}
+              onChange={e => setForm({ ...form, taskType: e.target.value as FarmTaskType })}
+              className="w-full border border-slate-300 rounded-lg p-2 text-xs"
+            >
+              {Object.entries(farmTaskTypes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+            <p className="mt-1 text-[11px] text-slate-500">Dùng để phân loại và lọc công việc trong nhật ký mùa vụ.</p>
+          </div>
+          <div>
             <label className="block text-slate-700 font-bold mb-1">Mô tả</label>
             <textarea value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} rows={2} className="w-full border border-slate-300 rounded-lg p-2 text-xs" />
           </div>
@@ -423,11 +531,23 @@ export const TasksPage: React.FC = () => {
               <label className="block text-slate-700 font-bold mb-1">Zone *</label>
               <select
                 value={form.zoneId}
-                onChange={e => setForm({ ...form, zoneId: e.target.value, farmerIds: [] })}
+                onChange={e => setForm({ ...form, zoneId: e.target.value, plantingSeasonId: '', farmerIds: [] })}
                 className="w-full border border-slate-300 rounded-lg p-2 text-xs bg-white"
               >
                 {zones.map((z: any) => <option key={z.zoneId} value={z.zoneId}>{z.name}</option>)}
               </select>
+            </div>
+            <div className="col-span-2">
+              <label className="block text-slate-700 font-bold mb-1">Vụ trồng</label>
+              <select
+                value={form.plantingSeasonId}
+                onChange={e => setForm({ ...form, plantingSeasonId: e.target.value })}
+                className="w-full border border-slate-300 rounded-lg p-2 text-xs bg-white"
+              >
+                <option value="">Tự động (vụ đang canh tác của Zone, nếu có)</option>
+                {zoneSeasons.map(s => <option key={s.id} value={s.id}>{s.name}{s.active ? ' · đang canh tác' : ' · kế hoạch'}</option>)}
+              </select>
+              <p className="text-[11px] text-slate-500 mt-1">Việc gắn vụ sẽ hiện trong lịch sử của vụ đó và phải xong trước khi kết thúc vụ. Chỉ chọn được vụ kế hoạch hoặc đang canh tác của Zone này.</p>
             </div>
             <div>
               <label className="block text-slate-700 font-bold mb-1">Hạn hoàn thành *</label>
@@ -552,8 +672,7 @@ export const TasksPage: React.FC = () => {
                     disabled={busyKey === `${inspectingPhoto.task.id}:${inspectingPhoto.assignment.farmerId}`}
                     onClick={async () => {
                       const { task, assignment } = inspectingPhoto;
-                      await approve(task, assignment);
-                      setInspectingPhoto(null);
+                      if (await approve(task, assignment)) setInspectingPhoto(null);
                     }}
                     className="bg-[#119653] hover:bg-[#0e7a43] text-white font-bold"
                   >

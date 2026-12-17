@@ -63,6 +63,7 @@ public sealed class FarmTask : AuditableEntity
     public Guid ZoneId { get; set; }
     public Zone Zone { get; set; } = null!;
     public string Title { get; set; } = string.Empty;
+    public FarmTaskType TaskType { get; set; } = FarmTaskType.Other;
     public string? Description { get; set; }
     public string? Requirements { get; set; }
     public DateTime DueAtUtc { get; set; }

@@ -162,6 +162,10 @@ export interface FarmTaskDetail {
   dueAtUtc: string;
   status: TaskAssignmentStatus;
   createdAtUtc: string;
+  /** Vụ trồng mà công việc phục vụ; null = việc chung của Zone. */
+  plantingSeasonId?: string | null;
+  plantingSeasonName?: string | null;
+  taskType?: FarmTaskType;
   assignments: FarmTaskAssignment[];
   history: { id: string; eventType: string; fromStatus?: string | null; toStatus: string; actorUserId: string; subjectFarmerId?: string | null; notes?: string | null; createdAtUtc: string }[];
 }
@@ -365,6 +369,7 @@ export interface Sensor {
 }
 
 export interface Actuator {
+  isIrrigationActuator?: boolean;
   maxDurationMinutes?: number;
   emergencyLocked?: boolean;
   automationHoldUntilUtc?: string;
@@ -432,6 +437,8 @@ export interface Alert {
 }
 
 export interface ControlSchedule {
+  nextRunAtUtc?: string;
+  timeZone?: string;
   scheduleId: string;
   zoneId: string;
   zoneName?: string;
@@ -442,11 +449,122 @@ export interface ControlSchedule {
   endTime?: string;  // HH:mm
   daysOfWeek: string[]; // ['MON', 'WED', 'FRI']
   actionType: 'TURN_ON' | 'TURN_OFF';
+  durationSeconds?: number;
   durationMinutes?: number;
   isActive: boolean;
   plantingSeasonId?: string;
+  plantingSeasonName?: string | null;
   seasonName?: string;
   growthStageName?: string;
+}
+
+export interface SeasonScheduleRequest {
+  name: string;
+  actuatorId: string;
+  plantingSeasonId: string;
+  cronExpression: string;
+  durationSeconds: number;
+}
+
+export interface SeasonIrrigationRun {
+  commandId: string;
+  actuatorId: string;
+  actuatorType: string;
+  relayChannel: number;
+  triggerSource: 'Schedule' | 'Manual' | 'AutoRule' | 'AI_APPROVED' | 'AiApproved' | string;
+  scheduledAtUtc: string | null;
+  queuedAtUtc: string;
+  confirmedStartedAtUtc: string | null;
+  confirmedStoppedAtUtc: string | null;
+  durationSeconds: number;
+  status: 'Pending' | 'Sent' | 'Acknowledged' | 'Failed' | 'TimedOut' | 'Cancelled';
+  errorCode: string | null;
+  errorMessage: string | null;
+}
+
+export type FarmTaskType = 'Fertilizing' | 'Spraying' | 'Weeding' | 'Planting' | 'Pruning' | 'Harvesting' | 'Other';
+export type MaterialTypeName = 'Seed' | 'Fertilizer' | 'Pesticide' | 'GrowingMedium' | 'Tool' | 'Other';
+
+/** Một đợt thu hoạch của vụ (GET/POST/PUT/DELETE .../planting-seasons/{id}/harvests). */
+export interface SeasonHarvestBatch {
+  batchId: string;
+  harvestDate: string;
+  quantityKg: number;
+  qualityGrade?: string | null;
+  notes?: string | null;
+  farmTaskId?: string | null;
+  farmTaskTitle?: string | null;
+  recordedByUserId: string;
+  recordedByName?: string | null;
+  createdAtUtc: string;
+  updatedAtUtc?: string | null;
+  canEdit: boolean;
+}
+
+export interface SeasonHarvestView {
+  seasonId: string;
+  seasonStatus: string;
+  totalKg?: number | null;
+  batchCount: number;
+  canAdd: boolean;
+  byQuality: { qualityGrade?: string | null; quantityKg: number; batchCount: number }[];
+  batches: SeasonHarvestBatch[];
+}
+
+export interface SaveSeasonHarvestInput {
+  harvestDate: string;
+  quantityKg: number;
+  qualityGrade?: string;
+  notes?: string;
+  farmTaskId?: string;
+}
+
+export interface SeasonMaterialUsage {
+  inventoryItemId: string;
+  itemName: string;
+  materialType: MaterialTypeName;
+  unit: string;
+  totalQuantity: number;
+  issueCount: number;
+}
+
+export type SeasonActivityCategory =
+  | 'Irrigation' | 'Task' | 'Material' | 'Alert' | 'Harvest' | 'Control' | 'Growth' | 'IrrigationPlan';
+
+export interface SeasonActivityEntry {
+  id: string;
+  sourceId: string;
+  category: SeasonActivityCategory;
+  kind: string;
+  occurredAtUtc: string;
+  title: string | null;
+  detail: string | null;
+  status: string | null;
+  errorCode: string | null;
+  quantity: number | null;
+  unit: string | null;
+  confirmedStartedAtUtc: string | null;
+  confirmedStoppedAtUtc: string | null;
+  durationSeconds?: number | null;
+  triggerSource?: string | null;
+  taskType?: FarmTaskType | null;
+  assigneeName?: string | null;
+  actorName?: string | null;
+}
+
+export interface SeasonActivity {
+  seasonId: string;
+  timeZone: string;
+  entries: SeasonActivityEntry[];
+  hasMore: boolean;
+  legacyYieldKg: number | null;
+  materialUsage?: SeasonMaterialUsage[] | null;
+}
+
+export interface SeasonIrrigationHistory {
+  plantingSeasonId: string;
+  timeZone: string;
+  runs: SeasonIrrigationRun[];
 }
 
 export interface AutomationRule {
@@ -735,6 +853,8 @@ export interface ExpiringContractAlert {
   farmName: string;
   zoneId: string;
   zoneName: string;
+  plantingSeasonId?: string | null;
+  plantingSeasonName?: string | null;
   cropType?: string;
   endDate: string;
   daysRemaining: number;
@@ -780,6 +900,8 @@ export interface ControlExecutionLog {
   actuatorType: 'PUMP' | 'VALVE' | 'FAN' | 'GROW_LIGHT';
   zoneId: string;
   zoneName: string;
+  plantingSeasonId?: string | null;
+  plantingSeasonName?: string | null;
   action: 'TURN_ON' | 'TURN_OFF';
   durationMinutes?: number;
   triggerSource: 'MANUAL' | 'SCHEDULE' | 'AUTO_RULE' | 'AI_APPROVED';
@@ -802,6 +924,8 @@ export interface ControlExecutionLog {
 export interface EnvironmentalTargetConfig {
   zoneId: string;
   zoneName: string;
+  plantingSeasonId?: string | null;
+  plantingSeasonName?: string | null;
   targetSoilMoisture: number; // %
   minSoilMoisture: number;
   maxSoilMoisture: number;

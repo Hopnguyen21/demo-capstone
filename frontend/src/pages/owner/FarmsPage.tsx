@@ -21,6 +21,9 @@ import { CF3ControlSection } from '../../components/control/CF3ControlSection';
 import { GatewayConfigModal } from '../../components/control/GatewayConfigModal';
 import { OpenMeteoWeatherWidget } from '../../components/weather/OpenMeteoWeatherWidget';
 import { ZoneContractDetailsModal } from '../../components/contracts/ZoneContractDetailsModal';
+import { SeasonHarvestModal } from '../../components/seasons/SeasonHarvestModal';
+import { YIELD_QUALITY_GRADES } from '../../utils/harvest';
+import type { SeasonHarvestView } from '../../types';
 import { ZoneContractRenewModal } from '../../components/contracts/ZoneContractRenewModal';
 import { DeviceDepreciationModal } from '../../components/contracts/DeviceDepreciationModal';
 import { HoneycombEstimator } from '../../components/estimation/HoneycombEstimator';
@@ -40,6 +43,52 @@ const normalizeDeviceStatus = (value: any) => {
   return 'OFFLINE';
 };
 
+
+/** Phân loại chất lượng: không có trường riêng ở backend, được lưu trong ghi chú dạng "<phân loại> - <ghi chú>" (web và mobile cùng quy ước). */
+// Zone → danh sách id Farmer được giao, dựng từ assignedZones của từng Farmer.
+const buildZoneAssignmentMap = (farmers: any[]): Record<string, string[]> => {
+  const map: Record<string, string[]> = {};
+  (farmers ?? []).forEach((farmer: any) => {
+    const empId = farmer.employeeId || farmer.userId;
+    (Array.isArray(farmer.assignedZones) ? farmer.assignedZones : []).forEach((zid: string) => {
+      if (!zid) return;
+      (map[zid] ??= []).includes(empId) || map[zid].push(empId);
+    });
+  });
+  return map;
+};
+
+const splitHarvestNotes = (saved?: string | null): { qualityGrade: string; notes: string } => {
+  const text = (saved || '').trim();
+  for (const grade of YIELD_QUALITY_GRADES) {
+    if (text === grade) return { qualityGrade: grade, notes: '' };
+    if (text.startsWith(`${grade} - `)) return { qualityGrade: grade, notes: text.slice(grade.length + 3) };
+  }
+  return { qualityGrade: '', notes: text };
+};
+const isActiveSeasonStatus = (status?: string | null) => status === 'ACTIVE' || status === 'InProgress' || status === 'IN_PROGRESS';
+/** Vụ hiển thị cho Zone: đang canh tác → dự kiến → vụ đã kết thúc gần nhất. Vụ đã hủy không hiển thị. */
+const pickDisplaySeason = (seasons: any[]): any | undefined => {
+  const live = seasons.filter(s => s && s.status !== 'Cancelled');
+  const byRecent = (a: any, b: any) => String(b.actualEndDate || b.startDate || '').localeCompare(String(a.actualEndDate || a.startDate || ''));
+  return live.find(s => isActiveSeasonStatus(s.status))
+    || live.filter(s => s.status === 'Planned').sort(byRecent)[0]
+    || live.filter(s => s.status === 'Completed').sort(byRecent)[0];
+};
+/** Chỉ dùng dữ liệu thật của vụ; trường chưa có thì để trống (không điền số/ghi chú mẫu). */
+const toYieldInfo = (season: any, fallbackCrop?: string) => {
+  const { qualityGrade, notes } = splitHarvestNotes(season.closeNotes);
+  return {
+    seasonId: season.plantingSeasonId || season.seasonId,
+    seasonName: season.name || season.seasonName || undefined,
+    actualYieldKg: season.actualYieldKg ?? undefined,
+    harvestDate: season.actualEndDate || undefined,
+    cropName: season.cropName || fallbackCrop || '',
+    notes,
+    qualityGrade,
+    status: isActiveSeasonStatus(season.status) ? 'ACTIVE' : (season.status || ''),
+  };
+};
 
 const isHarvestStage = (stageName?: string | null, yieldStatus?: string | null): boolean => {
   if (yieldStatus === 'Completed') return true;
@@ -74,15 +123,16 @@ export const FarmsPage: React.FC = () => {
   const [zoneActiveTab, setZoneActiveTab] = useState<'OVERVIEW' | 'CONTRACTS' | 'DEPRECIATION' | 'CF3' | 'ESTIMATION'>('OVERVIEW');
 
   // Assigned Employee mapping per Zone: { [zoneId: string]: employeeId }
-  const [assignedEmployeeIdMap, setAssignedEmployeeIdMap] = useState<Record<string, string>>({});
+  // Zone → danh sách Farmer được giao (một Zone có thể có nhiều Farmer).
+  const [assignedEmployeeIdMap, setAssignedEmployeeIdMap] = useState<Record<string, string[]>>({});
   const [isAssigningEmployee, setIsAssigningEmployee] = useState(false);
   const [assignNotification, setAssignNotification] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Yield state for Zones: { [zoneId: string]: YieldData }
   const [zoneYieldMap, setZoneYieldMap] = useState<Record<string, {
     seasonId?: string;
+    seasonName?: string;
     actualYieldKg?: number;
-    expectedYieldKg?: number;
     harvestDate?: string;
     cropName?: string;
     notes?: string;
@@ -90,12 +140,6 @@ export const FarmsPage: React.FC = () => {
     status?: string;
   }>>({});
   const [showYieldModal, setShowYieldModal] = useState(false);
-  const [isSubmittingYield, setIsSubmittingYield] = useState(false);
-  const [yieldKgInput, setYieldKgInput] = useState<string>('1250');
-  const [yieldDateInput, setYieldDateInput] = useState<string>(new Date().toISOString().split('T')[0]);
-  const [yieldNotesInput, setYieldNotesInput] = useState<string>('Nông sản VietGAP loại 1 đạt chuẩn xuất khẩu');
-  const [yieldQualityInput, setYieldQualityInput] = useState<string>('Loại 1 (Xuất khẩu / Siêu thị cao cấp)');
-  const [yieldMarkCompleted, setYieldMarkCompleted] = useState<boolean>(false);
   const [createdZoneSuccessData, setCreatedZoneSuccessData] = useState<{
     zoneName: string;
     areaM2: number;
@@ -104,6 +148,8 @@ export const FarmsPage: React.FC = () => {
     farmName: string;
     pointCount: number;
     zoneId?: string;
+    /** Zone đã tạo nhưng vụ trồng tạo kèm thì chưa: lý do để báo cho chủ trang trại. */
+    seasonProblem?: string;
   } | null>(null);
 
   const loadData = async () => {
@@ -137,37 +183,18 @@ export const FarmsPage: React.FC = () => {
       if (Array.isArray(srsData)) setServiceRequests(srsData);
       if (Array.isArray(cropData)) setCropCatalog(cropData);
       if (Array.isArray(batchesData) && batchesData.length > 0) {
+        const byZone: Record<string, any[]> = {};
+        batchesData.forEach((b: any) => { if (b.zoneId) (byZone[b.zoneId] ||= []).push(b); });
         const yMap: Record<string, any> = {};
-        batchesData.forEach((b: any) => {
-          const zid = b.zoneId;
-          if (zid && (!yMap[zid] || b.status === 'ACTIVE' || b.status === 'InProgress')) {
-            yMap[zid] = {
-              seasonId: b.plantingSeasonId || b.seasonId,
-              actualYieldKg: b.actualYieldKg ?? 1250,
-              expectedYieldKg: 2000,
-              harvestDate: b.actualEndDate || b.expectedEndDate || new Date().toISOString().split('T')[0],
-              cropName: b.cropName || b.varietyName || 'Cây trồng vụ mùa',
-              notes: b.closeNotes || 'Nông sản VietGAP loại 1 đạt chuẩn xuất khẩu',
-              qualityGrade: 'Loại 1 (Xuất khẩu / Siêu thị cao cấp)',
-              status: b.status || 'ACTIVE',
-            };
-          }
+        Object.entries(byZone).forEach(([zid, list]) => {
+          const season = pickDisplaySeason(list);
+          if (season) yMap[zid] = toYieldInfo(season);
         });
-        setZoneYieldMap(prev => ({ ...yMap, ...prev }));
+        setZoneYieldMap(prev => ({ ...prev, ...yMap }));
       }
       if (Array.isArray(farmerList)) {
         setEmployees(farmerList);
-        // Build assignedEmployeeIdMap from real farmer assignedZones
-        const map: Record<string, string> = {};
-        farmerList.forEach((farmer: any) => {
-          const empId = farmer.employeeId || farmer.userId;
-          if (Array.isArray(farmer.assignedZones)) {
-            farmer.assignedZones.forEach((zid: string) => {
-              if (zid) map[zid] = empId;
-            });
-          }
-        });
-        setAssignedEmployeeIdMap(map);
+        setAssignedEmployeeIdMap(buildZoneAssignmentMap(farmerList));
       }
     } catch (err) {
       console.error('Failed to load farms data:', err);
@@ -289,35 +316,13 @@ export const FarmsPage: React.FC = () => {
     if (selectedZone) {
       const zid = selectedZone.zoneId || (selectedZone as any).id;
       seasonService.getSeasons(zid).then(seasons => {
-        if (Array.isArray(seasons) && seasons.length > 0) {
-          const activeSeason = seasons.find((s: any) => s.status === 'ACTIVE' || s.status === 'InProgress') || seasons[0];
-          setZoneYieldMap(prev => ({
-            ...prev,
-            [zid]: {
-              seasonId: activeSeason.plantingSeasonId || activeSeason.seasonId,
-              actualYieldKg: activeSeason.actualYieldKg ?? prev[zid]?.actualYieldKg ?? 1250,
-              expectedYieldKg: 2000,
-              harvestDate: activeSeason.actualEndDate || prev[zid]?.harvestDate || new Date().toISOString().split('T')[0],
-              cropName: activeSeason.cropName || selectedZone.currentCrop || '',
-              notes: activeSeason.closeNotes || prev[zid]?.notes || 'Nông sản VietGAP loại 1 đạt chuẩn xuất khẩu',
-              qualityGrade: prev[zid]?.qualityGrade || 'Loại 1 (Xuất khẩu / Siêu thị cao cấp)',
-              status: activeSeason.status || 'ACTIVE',
-            }
-          }));
-        } else {
-          setZoneYieldMap(prev => ({
-            ...prev,
-            [zid]: prev[zid] || {
-              actualYieldKg: 1250,
-              expectedYieldKg: 2000,
-              harvestDate: new Date().toISOString().split('T')[0],
-              cropName: selectedZone.currentCrop || '',
-              notes: 'Ghi nhận sản lượng vụ mùa VietGAP',
-              qualityGrade: 'Loại 1 (Xuất khẩu / Siêu thị cao cấp)',
-              status: 'ACTIVE',
-            }
-          }));
-        }
+        const season = Array.isArray(seasons) ? pickDisplaySeason(seasons) : undefined;
+        setZoneYieldMap(prev => {
+          const next = { ...prev };
+          if (season) next[zid] = toYieldInfo(season, selectedZone.currentCrop || '');
+          else delete next[zid]; // Zone chưa có vụ: không hiển thị số liệu sản lượng nào
+          return next;
+        });
       }).catch(err => {
         console.warn('Could not load seasons for zone:', err);
       });
@@ -530,68 +535,34 @@ export const FarmsPage: React.FC = () => {
     alert(`✅ Đã thêm hồ sơ khấu hao thiết bị [${newDep.deviceName}] thành công!`);
   };
 
-  const handleAssignEmployee = async (zoneId: string, newEmployeeId: string) => {
-    const currentAssignedId = assignedEmployeeIdMap[zoneId] ?? '';
-    if (currentAssignedId === newEmployeeId) return;
-
+  // Giao hoặc bỏ giao một Farmer cho Zone; chỉ thay danh sách quyền của đúng Farmer đó, các Farmer khác của Zone giữ nguyên.
+  const handleSetZoneFarmer = async (zoneId: string, farmerId: string, assign: boolean) => {
+    if (!farmerId) return;
+    const farmer = employees.find(e => (e.employeeId || e.userId) === farmerId);
+    if (!farmer) return;
     setIsAssigningEmployee(true);
-    // Optimistic UI update
-    setAssignedEmployeeIdMap(prev => ({
-      ...prev,
-      [zoneId]: newEmployeeId,
-    }));
-
     // Quyền Zone chỉ hợp lệ trong Farm của Zone này: bỏ các quyền cũ ngoài Farm (dữ liệu lệch) để API không từ chối cả danh sách.
     const zoneFarmId = zones.find(z => z.zoneId === zoneId)?.farmId ?? selectedZone?.farmId;
     const farmZoneIds = new Set(zones.filter(z => z.farmId === zoneFarmId).map(z => z.zoneId));
+    const existing = (farmer.zoneAccess ?? []).filter((a: any) => farmZoneIds.has(a.zoneId));
+    // Thêm quyền vào Zone nhưng KHÔNG tự cấp quyền điều khiển thiết bị (quyền riêng, cấp ở trang Quản lý nhân công).
+    const access = assign
+      ? (existing.some((a: any) => a.zoneId === zoneId) ? existing : [...existing, { zoneId, canControl: false }])
+      : existing.filter((a: any) => a.zoneId !== zoneId);
     try {
-      // 1. If an employee was previously assigned, remove zoneId from their assignedZones
-      if (currentAssignedId) {
-        const prevFarmer = employees.find(e => (e.employeeId || e.userId) === currentAssignedId);
-        if (prevFarmer) {
-          // Giữ nguyên quyền điều khiển của các Zone khác; chỉ bỏ Zone này.
-          const access = (prevFarmer.zoneAccess ?? []).filter((a: any) => a.zoneId !== zoneId && farmZoneIds.has(a.zoneId));
-          await userService.updateFarmerZones(prevFarmer.employeeId || prevFarmer.userId, access);
-        }
-      }
-
-      // 2. If a new employee is chosen, add zoneId to their assignedZones
-      if (newEmployeeId) {
-        const newFarmer = employees.find(e => (e.employeeId || e.userId) === newEmployeeId);
-        if (newFarmer) {
-          // Thêm quyền truy cập Zone này nhưng KHÔNG tự cấp quyền điều khiển thiết bị (quyền riêng, cấp ở trang Quản lý nhân công).
-          const existing = (newFarmer.zoneAccess ?? []).filter((a: any) => farmZoneIds.has(a.zoneId));
-          const access = existing.some((a: any) => a.zoneId === zoneId) ? existing : [...existing, { zoneId, canControl: false }];
-          await userService.updateFarmerZones(newFarmer.employeeId || newFarmer.userId, access);
-        }
-      }
-
-      // 3. Re-fetch farmers from API to sync all state
+      await userService.updateFarmerZones(farmerId, access);
       const freshFarmers = await userService.getFarmers();
       setEmployees(freshFarmers);
-      const newMap: Record<string, string> = {};
-      freshFarmers.forEach((farmer: any) => {
-        const empId = farmer.employeeId || farmer.userId;
-        if (Array.isArray(farmer.assignedZones)) {
-          farmer.assignedZones.forEach((zid: string) => {
-            if (zid) newMap[zid] = empId;
-          });
-        }
-      });
-      setAssignedEmployeeIdMap(newMap);
-
-      const assignedEmpObj = employees.find(e => (e.employeeId || e.userId) === newEmployeeId);
+      setAssignedEmployeeIdMap(buildZoneAssignmentMap(freshFarmers));
       setAssignNotification({
         type: 'success',
-        message: newEmployeeId
-          ? `Đã phân công nhân viên [${assignedEmpObj?.fullName || 'Nông dân'}] phụ trách Zone này thành công!`
-          : 'Đã hủy phân công phụ trách Zone (về trạng thái Trống).'
+        message: assign
+          ? `Đã phân công [${farmer.fullName || 'Nông dân'}] phụ trách Zone này.`
+          : `Đã bỏ phân công [${farmer.fullName || 'Nông dân'}] khỏi Zone này.`
       });
       setTimeout(() => setAssignNotification(null), 4000);
     } catch (err: any) {
-      console.error('Failed to assign farmer to zone:', err);
-      // Revert optimistic update
-      setAssignedEmployeeIdMap(prev => ({ ...prev, [zoneId]: currentAssignedId }));
+      console.error('Failed to update farmer zone access:', err);
       setAssignNotification({
         type: 'error',
         message: 'Lỗi cập nhật phân công nhân viên: ' + (extractApiError(err) || err.response?.data?.detail || err.message || 'Vui lòng thử lại!')
@@ -602,85 +573,56 @@ export const FarmsPage: React.FC = () => {
     }
   };
 
+  // Phân loại chất lượng nằm ở các đợt thu hoạch: tải khi chọn Zone (vụ ghi theo cách cũ vẫn dùng ghi chú kết thúc vụ).
+  const selectedYieldSeasonId = selectedZone ? zoneYieldMap[selectedZone.zoneId]?.seasonId : undefined;
+  useEffect(() => {
+    if (!selectedZone || !selectedYieldSeasonId) return;
+    const zid = selectedZone.zoneId;
+    let cancelled = false;
+    seasonService.getHarvests(zid, selectedYieldSeasonId)
+      .then(view => {
+        const grade = view.byQuality.find(q => q.qualityGrade)?.qualityGrade;
+        if (!cancelled && grade) setZoneYieldMap(prev => ({ ...prev, [zid]: { ...prev[zid], qualityGrade: grade } }));
+      })
+      .catch(() => { /* Không tải được: giữ phân loại đang hiển thị. */ });
+    return () => { cancelled = true; };
+  }, [selectedZone?.zoneId, selectedYieldSeasonId]);
+
   const handleOpenYieldModal = () => {
     if (!selectedZone) return;
-    const currentYield = zoneYieldMap[selectedZone.zoneId];
-    if (currentYield) {
-      setYieldKgInput(String(currentYield.actualYieldKg ?? 1250));
-      setYieldDateInput(currentYield.harvestDate || new Date().toISOString().split('T')[0]);
-      setYieldNotesInput(currentYield.notes || '');
-      setYieldQualityInput(currentYield.qualityGrade || 'Loại 1 (Xuất khẩu / Siêu thị cao cấp)');
-    } else {
-      setYieldKgInput('1250');
-      setYieldDateInput(new Date().toISOString().split('T')[0]);
-      setYieldNotesInput('Nông sản VietGAP loại 1 đạt chuẩn xuất khẩu');
-      setYieldQualityInput('Loại 1 (Xuất khẩu / Siêu thị cao cấp)');
+    if (!zoneYieldMap[selectedZone.zoneId]?.seasonId) {
+      alert('Zone chưa có vụ trồng nên chưa thể ghi sản lượng. Hãy tạo vụ trồng cho Zone trước.');
+      return;
     }
     setShowYieldModal(true);
   };
 
-  const handleSaveYield = async () => {
-    if (!selectedZone) return;
-    const numYield = parseFloat(yieldKgInput);
-    if (isNaN(numYield) || numYield < 0) {
-      alert('Vui lòng nhập sản lượng hợp lệ (kg) lớn hơn hoặc bằng 0!');
-      return;
-    }
-
-    setIsSubmittingYield(true);
-    const zid = selectedZone.zoneId || (selectedZone as any).id;
-    const currentYield = zoneYieldMap[zid];
-    const seasonId = currentYield?.seasonId;
-
-    try {
-      if (seasonId) {
-        await seasonService.recordYield(zid, seasonId, {
-          actualYieldKg: numYield,
-          actualEndDate: yieldDateInput,
-          notes: `${yieldQualityInput} - ${yieldNotesInput}`,
-          markCompleted: yieldMarkCompleted,
-        });
-      }
-
-      setZoneYieldMap(prev => ({
-        ...prev,
-        [zid]: {
-          ...prev[zid],
-          seasonId: seasonId,
-          actualYieldKg: numYield,
-          harvestDate: yieldDateInput,
-          notes: yieldNotesInput,
-          qualityGrade: yieldQualityInput,
-          status: yieldMarkCompleted ? 'Completed' : 'ACTIVE',
-        }
-      }));
-
-      setShowYieldModal(false);
-      alert(`Đã ghi nhận sản lượng ${numYield.toLocaleString()} kg cho Zone "${selectedZone.name}" thành công!`);
-    } catch (err: any) {
-      console.warn('API error when recording yield, saved locally:', err);
-      // Fallback: save locally
-      setZoneYieldMap(prev => ({
-        ...prev,
-        [zid]: {
-          ...prev[zid],
-          actualYieldKg: numYield,
-          harvestDate: yieldDateInput,
-          notes: yieldNotesInput,
-          qualityGrade: yieldQualityInput,
-          status: yieldMarkCompleted ? 'Completed' : 'ACTIVE',
-        }
-      }));
-      setShowYieldModal(false);
-      alert(`Đã lưu sản lượng ${numYield.toLocaleString()} kg cho Zone "${selectedZone.name}" thành công!`);
-    } finally {
-      setIsSubmittingYield(false);
-    }
+  /** Sau mỗi thay đổi đợt thu hoạch: thẻ sản lượng của Zone hiển thị theo số liệu máy chủ trả về. */
+  const handleHarvestChanged = (zid: string, view: SeasonHarvestView, closed: boolean) => {
+    setZoneYieldMap(prev => ({
+      ...prev,
+      [zid]: {
+        ...prev[zid],
+        actualYieldKg: view.totalKg ?? undefined,
+        harvestDate: view.batches[0]?.harvestDate,
+        qualityGrade: view.byQuality.find(q => q.qualityGrade)?.qualityGrade || '',
+        status: closed ? 'Completed' : prev[zid]?.status,
+      },
+    }));
   };
 
   // Modals for adding Field or Zone directly within current level
   const [showAddFieldModal, setShowAddFieldModal] = useState(false);
   const [showAddZoneModal, setShowAddZoneModal] = useState(false);
+  // Sửa / lưu trữ Trang trại và Lô đất (PUT/DELETE /api/v1/farms/{id}, /api/v1/fields/{id}).
+  const [editFarmForm, setEditFarmForm] = useState<{
+    farmId: string; name: string; locationText: string; totalAreaM2: string;
+    latitude?: number | null; longitude?: number | null; timeZone: string;
+  } | null>(null);
+  const [editFieldForm, setEditFieldForm] = useState<{
+    fieldId: string; name: string; soilType: string; latitude?: number | null; longitude?: number | null;
+  } | null>(null);
+  const [isSavingStructure, setIsSavingStructure] = useState(false);
   const [isSubmittingField, setIsSubmittingField] = useState(false);
   const [isSubmittingZone, setIsSubmittingZone] = useState(false);
 
@@ -721,7 +663,7 @@ export const FarmsPage: React.FC = () => {
 
   const farmAvailableArea = React.useMemo(() => {
     if (!selectedFarm) return 0;
-    return Math.max(0, (Number(selectedFarm.totalAreaM2) || 25000) - currentFarmAllocated);
+    return Math.max(0, (Number(selectedFarm.totalAreaM2) || 0) - currentFarmAllocated);
   }, [selectedFarm, currentFarmAllocated]);
 
   const fieldAvailableArea = React.useMemo(() => {
@@ -732,7 +674,7 @@ export const FarmsPage: React.FC = () => {
     const currentZoneAllocated = zones
       .filter(z => z.fieldId === selectedField.fieldId)
       .reduce((sum, z) => sum + (Number(z.areaM2) || 0), 0);
-    return Math.max(0, (Number(selectedField.areaM2) || 5000) - currentZoneAllocated);
+    return Math.max(0, (Number(selectedField.areaM2) || 0) - currentZoneAllocated);
   }, [selectedField, zones]);
 
   // Zone GIS editing state
@@ -909,6 +851,119 @@ export const FarmsPage: React.FC = () => {
   }, [selectedZone]);
 
   // Reset drill-down
+  const openEditFarm = async () => {
+    if (!selectedFarm) return;
+    try {
+      // Lấy chi tiết để giữ nguyên múi giờ và tọa độ khi lưu (danh sách không trả các trường này đầy đủ).
+      const detail = await farmService.getFarmById(selectedFarm.farmId);
+      setEditFarmForm({
+        farmId: selectedFarm.farmId,
+        name: detail?.name ?? selectedFarm.name,
+        locationText: detail?.locationText ?? selectedFarm.locationText ?? '',
+        totalAreaM2: String(detail?.totalAreaM2 ?? selectedFarm.totalAreaM2 ?? ''),
+        latitude: detail?.latitude ?? selectedFarm.latitude ?? null,
+        longitude: detail?.longitude ?? selectedFarm.longitude ?? null,
+        timeZone: detail?.timeZone || 'Asia/Ho_Chi_Minh',
+      });
+    } catch (err: any) {
+      alert('Không tải được thông tin Trang trại: ' + (extractApiError(err) || err.message));
+    }
+  };
+
+  const handleSaveFarm = async () => {
+    if (!editFarmForm) return;
+    const name = editFarmForm.name.trim();
+    const totalAreaM2 = Number(editFarmForm.totalAreaM2);
+    if (name.length < 2) { alert('Tên Trang trại phải có ít nhất 2 ký tự.'); return; }
+    if (!Number.isFinite(totalAreaM2) || totalAreaM2 <= 0) { alert('Diện tích Trang trại phải lớn hơn 0.'); return; }
+    if (totalAreaM2 < currentFarmAllocated) {
+      alert(`Diện tích Trang trại không được nhỏ hơn tổng diện tích các Lô đất (${currentFarmAllocated.toLocaleString()} m²).`);
+      return;
+    }
+    setIsSavingStructure(true);
+    try {
+      const updated = await farmService.updateFarm(editFarmForm.farmId, {
+        name,
+        locationText: editFarmForm.locationText.trim() || null,
+        latitude: editFarmForm.latitude ?? null,
+        longitude: editFarmForm.longitude ?? null,
+        totalAreaM2,
+        timeZone: editFarmForm.timeZone,
+      });
+      await loadData();
+      setSelectedFarm(prev => prev ? {
+        ...prev,
+        name: updated?.name ?? name,
+        locationText: updated?.locationText ?? (editFarmForm.locationText.trim() || undefined),
+        totalAreaM2: updated?.totalAreaM2 ?? totalAreaM2,
+      } : prev);
+      setEditFarmForm(null);
+    } catch (err: any) {
+      alert('Chưa lưu được Trang trại: ' + (extractApiError(err) || err.message));
+    } finally {
+      setIsSavingStructure(false);
+    }
+  };
+
+  const handleArchiveFarm = async () => {
+    if (!selectedFarm) return;
+    if (!confirm(`Lưu trữ Trang trại "${selectedFarm.name}"? Toàn bộ Lô đất và Zone bên trong cũng sẽ được lưu trữ, lịch tưới và luật tự động sẽ ngừng. Dữ liệu lịch sử vẫn được giữ lại.`)) return;
+    try {
+      await farmService.archiveFarm(selectedFarm.farmId);
+      handleResetToFarms();
+      await loadData();
+    } catch (err: any) {
+      alert('Không thể lưu trữ Trang trại: ' + (extractApiError(err) || err.message));
+    }
+  };
+
+  const openEditField = () => {
+    if (!selectedField) return;
+    setEditFieldForm({
+      fieldId: selectedField.fieldId,
+      name: selectedField.name,
+      soilType: selectedField.soilType ?? '',
+      latitude: selectedField.latitude ?? null,
+      longitude: selectedField.longitude ?? null,
+    });
+  };
+
+  const handleSaveField = async () => {
+    if (!editFieldForm) return;
+    const name = editFieldForm.name.trim();
+    if (name.length < 2) { alert('Tên Lô đất phải có ít nhất 2 ký tự.'); return; }
+    setIsSavingStructure(true);
+    try {
+      // Không gửi ranh giới: API giữ nguyên ranh giới hiện có.
+      const updated = await fieldService.updateField(editFieldForm.fieldId, {
+        name,
+        soilType: editFieldForm.soilType.trim() || null,
+        latitude: editFieldForm.latitude ?? null,
+        longitude: editFieldForm.longitude ?? null,
+      });
+      await loadData();
+      setSelectedField(prev => prev ? { ...prev, name: updated?.name ?? name, soilType: updated?.soilType ?? (editFieldForm.soilType.trim() || undefined) } : prev);
+      setEditFieldForm(null);
+    } catch (err: any) {
+      alert('Chưa lưu được Lô đất: ' + (extractApiError(err) || err.message));
+    } finally {
+      setIsSavingStructure(false);
+    }
+  };
+
+  const handleArchiveField = async () => {
+    if (!selectedField) return;
+    if (!confirm(`Lưu trữ Lô đất "${selectedField.name}"? Các Zone bên trong cũng sẽ được lưu trữ, lịch tưới và luật tự động sẽ ngừng. Dữ liệu lịch sử vẫn được giữ lại.`)) return;
+    try {
+      await fieldService.archiveField(selectedField.fieldId);
+      setSelectedZone(null);
+      setSelectedField(null);
+      await loadData();
+    } catch (err: any) {
+      alert('Không thể lưu trữ Lô đất: ' + (extractApiError(err) || err.message));
+    }
+  };
+
   const handleResetToFarms = () => {
     setSelectedFarm(null);
     setSelectedField(null);
@@ -980,7 +1035,11 @@ export const FarmsPage: React.FC = () => {
       return;
     }
 
-    const computedArea = Number(newFieldArea) || 5000;
+    const computedArea = Number(newFieldArea);
+    if (!Number.isFinite(computedArea) || computedArea <= 0) {
+      alert('Vui lòng nhập diện tích Lô đất (m²) lớn hơn 0, hoặc vẽ ranh giới trên bản đồ để tự tính.');
+      return;
+    }
     if (farmAvailableArea <= 0) {
       alert(`Trang trại "${selectedFarm.name}" đã hết diện tích trống (còn 0 m²). Không thể tạo thêm Lô đất mới!`);
       return;
@@ -1075,7 +1134,15 @@ export const FarmsPage: React.FC = () => {
       return;
     }
 
-    const computedArea = Number(newZoneArea) || 1000;
+    const computedArea = Number(newZoneArea);
+    if (!Number.isFinite(computedArea) || computedArea <= 0) {
+      alert('Vui lòng nhập diện tích Zone (m²) lớn hơn 0, hoặc vẽ ranh giới trên bản đồ để tự tính.');
+      return;
+    }
+    if (computedArea > fieldAvailableArea) {
+      alert(`Diện tích Zone (${computedArea.toLocaleString()} m²) vượt quá diện tích còn trống của Lô đất (${fieldAvailableArea.toLocaleString()} m²). Vui lòng điều chỉnh lại.`);
+      return;
+    }
     setIsSubmittingZone(true);
     try {
       let geoJson = toGeoJsonPolygon(zonePolygon);
@@ -1098,27 +1165,37 @@ export const FarmsPage: React.FC = () => {
         polygonGeoJson: geoJson,
       });
 
-      // Chỉ tự tạo vụ mùa khi cây được chọn trực tiếp từ danh mục DB.
+      // Chỉ tự tạo vụ mùa khi cây được chọn trực tiếp từ danh mục DB. Tạo vụ lỗi không hủy Zone, nhưng phải báo rõ.
+      let seasonProblem: string | undefined;
       if (createdRes?.zoneId && selectedCatalogCrop) {
         try {
           const matchedCrop = selectedCatalogCrop;
           if (matchedCrop) {
             const profiles = await cropService.getGrowthProfiles(matchedCrop.cropId);
-            const profile = (Array.isArray(profiles) ? profiles : [])[0];
-            if (profile) {
+            const list = Array.isArray(profiles) ? profiles : [];
+            const profile = list.find((p: any) => !p?.varietyId) ?? list[0];
+            const profileId = profile?.profileId || profile?.growthProfileId || profile?.id;
+            if (!profile || !profileId) {
+              seasonProblem = `Cây ${matchedCrop.name} chưa có hồ sơ canh tác nên chưa tạo được vụ trồng.`;
+            } else {
               const today = new Date().toISOString().split('T')[0];
               const endD = new Date(Date.now() + 90 * 24 * 3600 * 1000).toISOString().split('T')[0];
               await seasonService.createSeason(createdRes.zoneId, {
                 cropId: matchedCrop.cropId,
-                growthProfileId: profile.growthProfileId || profile.id,
+                varietyId: profile.varietyId || undefined,
+                growthProfileId: profileId,
                 name: `Vụ ${matchedCrop.name} ${new Date().getFullYear()}`,
                 startDate: today,
                 expectedEndDate: endD,
-              }).catch(e => console.warn('Auto create planting season notice:', e));
+              }).catch(e => {
+                console.warn('Auto create planting season notice:', e);
+                seasonProblem = `Chưa tạo được vụ trồng: ${extractApiError(e) || e?.message || 'lỗi không xác định'}`;
+              });
             }
           }
-        } catch (seasonErr) {
+        } catch (seasonErr: any) {
           console.warn('Could not auto create season for new zone:', seasonErr);
+          seasonProblem = `Chưa tạo được vụ trồng: ${extractApiError(seasonErr) || seasonErr?.message || 'lỗi không xác định'}`;
         }
       }
 
@@ -1132,6 +1209,7 @@ export const FarmsPage: React.FC = () => {
         farmName: selectedFarm?.name || 'Trang trại',
         pointCount: zonePolygon.length >= 3 ? zonePolygon.length : 4,
         zoneId: createdRes?.zoneId,
+        seasonProblem,
       });
       setNewZoneName('');
       setNewZoneCropSelection('');
@@ -1413,6 +1491,12 @@ export const FarmsPage: React.FC = () => {
                 <Button size="sm" variant="outline" className="text-white border-white/30 bg-white/10 hover:bg-white/20 backdrop-blur-xs font-medium" onClick={handleResetToFarms}>
                   <ArrowLeft size={14} className="mr-1" /> Về danh sách Trang trại
                 </Button>
+                <Button size="sm" variant="outline" className="text-white border-white/30 bg-white/10 hover:bg-white/20 backdrop-blur-xs font-medium" onClick={openEditFarm}>
+                  <Edit3 size={14} className="mr-1" /> Sửa Trang trại
+                </Button>
+                <Button size="sm" variant="outline" className="text-white border-white/30 bg-white/10 hover:bg-red-500/40 backdrop-blur-xs font-medium" onClick={handleArchiveFarm}>
+                  <Trash2 size={14} className="mr-1" /> Lưu trữ
+                </Button>
                 <Button size="sm" onClick={() => setShowAddFieldModal(true)} className="bg-white text-[#119653] hover:bg-emerald-50 font-bold shadow-sm">
                   <Plus size={14} className="mr-1" /> Thêm Lô đất (Field) Mới
                 </Button>
@@ -1505,6 +1589,12 @@ export const FarmsPage: React.FC = () => {
               <div className="flex items-center gap-2 flex-wrap">
                 <Button size="sm" variant="outline" className="text-white border-white/30 bg-white/10 hover:bg-white/20 backdrop-blur-xs font-medium" onClick={() => setSelectedField(null)}>
                   <ArrowLeft size={14} className="mr-1" /> Trở lại Lô đất
+                </Button>
+                <Button size="sm" variant="outline" className="text-white border-white/30 bg-white/10 hover:bg-white/20 backdrop-blur-xs font-medium" onClick={openEditField}>
+                  <Edit3 size={14} className="mr-1" /> Sửa Lô đất
+                </Button>
+                <Button size="sm" variant="outline" className="text-white border-white/30 bg-white/10 hover:bg-red-500/40 backdrop-blur-xs font-medium" onClick={handleArchiveField}>
+                  <Trash2 size={14} className="mr-1" /> Lưu trữ
                 </Button>
                 <Button size="sm" onClick={() => setShowAddZoneModal(true)} className="bg-white text-[#119653] hover:bg-emerald-50 font-bold shadow-sm">
                   <Plus size={14} className="mr-1" /> Thêm Zone Mới
@@ -2234,7 +2324,7 @@ export const FarmsPage: React.FC = () => {
                           </div>
                         </div>
                         <span className="text-[10px] px-2.5 py-1 rounded-full bg-white/20 text-white font-bold border border-white/30 uppercase tracking-wider font-mono">
-                          {zoneYieldMap[selectedZone.zoneId]?.status === 'Completed' ? 'Đã thu hoạch' : 'Vụ đang canh tác'}
+                          {zoneYieldMap[selectedZone.zoneId]?.status === 'Completed' ? 'Đã thu hoạch' : zoneYieldMap[selectedZone.zoneId]?.status === 'Planned' ? 'Vụ dự kiến' : 'Vụ đang canh tác'}
                         </span>
                       </div>
 
@@ -2242,18 +2332,24 @@ export const FarmsPage: React.FC = () => {
                       <div className="grid grid-cols-2 gap-3 pt-1">
                         <div className="p-3 bg-white/15 border border-white/25 rounded-xl space-y-0.5">
                           <div className="text-[11px] text-emerald-100 font-medium">Sản lượng thực tế:</div>
-                          <div className="text-xl font-black text-white font-mono">
-                            {(zoneYieldMap[selectedZone.zoneId]?.actualYieldKg ?? 0).toLocaleString()} <span className="text-xs font-normal text-emerald-100">kg</span>
-                          </div>
-                          <div className="text-[10px] text-emerald-100">
-                            ≈ {((zoneYieldMap[selectedZone.zoneId]?.actualYieldKg ?? 0) / 1000).toFixed(2)} tấn
-                          </div>
+                          {zoneYieldMap[selectedZone.zoneId]?.actualYieldKg != null ? (
+                            <>
+                              <div className="text-xl font-black text-white font-mono">
+                                {zoneYieldMap[selectedZone.zoneId]!.actualYieldKg!.toLocaleString()} <span className="text-xs font-normal text-emerald-100">kg</span>
+                              </div>
+                              <div className="text-[10px] text-emerald-100">
+                                ≈ {(zoneYieldMap[selectedZone.zoneId]!.actualYieldKg! / 1000).toFixed(2)} tấn
+                              </div>
+                            </>
+                          ) : (
+                            <div className="text-sm font-bold text-white">Chưa ghi nhận</div>
+                          )}
                         </div>
 
                         <div className="p-3 bg-white/15 border border-white/25 rounded-xl space-y-0.5">
                           <div className="text-[11px] text-emerald-100 font-medium">Năng suất bình quân:</div>
                           <div className="text-xl font-black text-white font-mono">
-                            {selectedZone.areaM2 ? (((zoneYieldMap[selectedZone.zoneId]?.actualYieldKg ?? 0) / Number(selectedZone.areaM2)).toFixed(2)) : '0'} <span className="text-xs font-normal text-emerald-100">kg/m²</span>
+                            {selectedZone.areaM2 && zoneYieldMap[selectedZone.zoneId]?.actualYieldKg != null ? ((zoneYieldMap[selectedZone.zoneId]!.actualYieldKg! / Number(selectedZone.areaM2)).toFixed(2)) : '—'} <span className="text-xs font-normal text-emerald-100">kg/m²</span>
                           </div>
                           <div className="text-[10px] text-emerald-100">
                             Trên diện tích {Number(selectedZone.areaM2).toLocaleString()} m²
@@ -2265,11 +2361,11 @@ export const FarmsPage: React.FC = () => {
                       <div className="p-2.5 bg-black/15 rounded-xl border border-white/20 text-[11px] space-y-1 text-emerald-50">
                         <div className="flex justify-between">
                           <span className="text-emerald-100">Phân loại chất lượng:</span>
-                          <span className="font-semibold text-white">{zoneYieldMap[selectedZone.zoneId]?.qualityGrade || 'Loại 1 (Xuất khẩu)'}</span>
+                          <span className="font-semibold text-white">{zoneYieldMap[selectedZone.zoneId]?.qualityGrade || 'Chưa phân loại'}</span>
                         </div>
                         <div className="flex justify-between">
                           <span className="text-emerald-100">Ngày ghi nhận:</span>
-                          <span className="font-mono text-emerald-50">{zoneYieldMap[selectedZone.zoneId]?.harvestDate || new Date().toISOString().split('T')[0]}</span>
+                          <span className="font-mono text-emerald-50">{zoneYieldMap[selectedZone.zoneId]?.harvestDate || '—'}</span>
                         </div>
                         {zoneYieldMap[selectedZone.zoneId]?.notes && (
                           <div className="text-[10px] text-emerald-100 pt-1 border-t border-white/10">
@@ -2309,82 +2405,83 @@ export const FarmsPage: React.FC = () => {
                     )}
 
                     <div className="space-y-2">
-                      <select
-                        className="w-full bg-white border border-slate-300 rounded-xl p-2.5 text-xs text-slate-900 font-medium focus:outline-none focus:border-[#119653] shadow-xs cursor-pointer disabled:opacity-50"
-                        value={assignedEmployeeIdMap[selectedZone.zoneId] ?? ''}
-                        onChange={e => handleAssignEmployee(selectedZone.zoneId, e.target.value)}
-                        disabled={isAssigningEmployee}
-                      >
-                        <option value="">-- Trống (Chưa phân công nhân viên) --</option>
-                        {/* Chỉ liệt kê nhân công thuộc đúng Farm của Zone này (API từ chối Zone ngoài Farm của Farmer). */}
-                        {employees
-                          .filter(emp => (emp.assignedFarms ?? []).includes(selectedZone.farmId))
-                          .map(emp => (
-                            <option key={emp.employeeId || emp.userId} value={emp.employeeId || emp.userId}>
-                              👤 {emp.fullName} ({emp.position || emp.role}) - {emp.phone}
-                            </option>
-                          ))}
-                      </select>
-                      {!employees.some(emp => (emp.assignedFarms ?? []).includes(selectedZone.farmId)) && (
-                        <p className="text-[11px] text-amber-700">Farm này chưa có nhân công. Hãy mời Farmer vào Farm (Farmer chấp nhận lời mời) rồi quay lại phân công.</p>
-                      )}
-
-                      {/* Render Employee Card or Unassigned Info Card */}
                       {(() => {
-                        const empId = assignedEmployeeIdMap[selectedZone.zoneId] ?? '';
-                        const assignedEmp = employees.find(e => (e.employeeId || e.userId) === empId);
+                        const assignedIds = assignedEmployeeIdMap[selectedZone.zoneId] ?? [];
+                        // Chỉ liệt kê nhân công thuộc đúng Farm của Zone này (API từ chối Zone ngoài Farm của Farmer).
+                        const farmFarmers = employees.filter(emp => (emp.assignedFarms ?? []).includes(selectedZone.farmId));
+                        const assignable = farmFarmers.filter(emp => !assignedIds.includes(emp.employeeId || emp.userId));
+                        const assignedFarmers = employees.filter(emp => assignedIds.includes(emp.employeeId || emp.userId));
+                        return (
+                          <>
+                            <select
+                              className="w-full bg-white border border-slate-300 rounded-xl p-2.5 text-xs text-slate-900 font-medium focus:outline-none focus:border-[#119653] shadow-xs cursor-pointer disabled:opacity-50"
+                              value=""
+                              onChange={e => handleSetZoneFarmer(selectedZone.zoneId, e.target.value, true)}
+                              disabled={isAssigningEmployee || assignable.length === 0}
+                            >
+                              <option value="">
+                                {assignable.length === 0 && farmFarmers.length > 0 ? '-- Mọi nhân công của Farm đã được giao Zone này --' : '-- Thêm nhân viên phụ trách --'}
+                              </option>
+                              {assignable.map(emp => (
+                                <option key={emp.employeeId || emp.userId} value={emp.employeeId || emp.userId}>
+                                  👤 {emp.fullName} ({emp.position || emp.role}){emp.phone ? ` - ${emp.phone}` : ''}
+                                </option>
+                              ))}
+                            </select>
+                            {farmFarmers.length === 0 && (
+                              <p className="text-[11px] text-amber-700">Farm này chưa có nhân công. Hãy mời Farmer vào Farm (Farmer chấp nhận lời mời) rồi quay lại phân công.</p>
+                            )}
 
-                        if (assignedEmp) {
-                          return (
-                            <div className="p-3.5 bg-emerald-50/70 border border-emerald-200 rounded-xl flex items-start justify-between gap-3 animate-in fade-in">
-                              <div className="flex items-center gap-3">
-                                <div className="w-10 h-10 rounded-full bg-[#119653] text-white flex items-center justify-center font-bold text-xs shadow-xs shrink-0 border border-emerald-400">
-                                  {assignedEmp.fullName.split(' ').map((n: string) => n[0]).join('').slice(0, 2)}
+                            {assignedFarmers.length > 0 ? assignedFarmers.map(assignedEmp => {
+                              const empId = assignedEmp.employeeId || assignedEmp.userId;
+                              const canControl = (assignedEmp.zoneAccess ?? []).some((a: any) => a.zoneId === selectedZone.zoneId && a.canControl);
+                              return (
+                                <div key={empId} className="p-3.5 bg-emerald-50/70 border border-emerald-200 rounded-xl flex items-start justify-between gap-3 animate-in fade-in">
+                                  <div className="flex items-center gap-3">
+                                    <div className="w-10 h-10 rounded-full bg-[#119653] text-white flex items-center justify-center font-bold text-xs shadow-xs shrink-0 border border-emerald-400">
+                                      {(assignedEmp.fullName || '?').split(' ').map((n: string) => n[0]).join('').slice(0, 2)}
+                                    </div>
+                                    <div>
+                                      <div className="font-bold text-slate-900 text-xs flex items-center gap-1.5 flex-wrap">
+                                        {assignedEmp.fullName}
+                                        <span className="px-1.5 py-0.5 text-[10px] bg-emerald-200 text-emerald-900 rounded font-bold">Đang phụ trách</span>
+                                        <span className={`px-1.5 py-0.5 text-[10px] rounded font-bold ${canControl ? 'bg-sky-100 text-sky-900' : 'bg-slate-200 text-slate-700'}`}>
+                                          {canControl ? 'Được điều khiển thiết bị' : 'Chỉ xem'}
+                                        </span>
+                                      </div>
+                                      <div className="text-[11px] text-slate-600 mt-0.5">
+                                        Chức vụ: <strong>{assignedEmp.position || 'Nông dân'}</strong>{assignedEmp.phone ? <> • SĐT: <strong>{assignedEmp.phone}</strong></> : null}
+                                      </div>
+                                      <div className="text-[10px] text-slate-500 mt-0.5">Email: {assignedEmp.email}</div>
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSetZoneFarmer(selectedZone.zoneId, empId, false)}
+                                    disabled={isAssigningEmployee}
+                                    className="text-[10px] text-rose-600 hover:text-rose-800 font-bold hover:underline shrink-0 flex items-center gap-1 bg-white px-2 py-1 rounded border border-rose-200 shadow-2xs cursor-pointer"
+                                    title="Bỏ phân công nhân viên này khỏi Zone"
+                                  >
+                                    <UserX size={12} /> Bỏ phân công
+                                  </button>
+                                </div>
+                              );
+                            }) : (
+                              <div className="p-3.5 bg-slate-50 border border-slate-200 border-dashed rounded-xl flex items-center gap-3 text-slate-600 animate-in fade-in">
+                                <div className="w-9 h-9 rounded-full bg-slate-200 text-slate-500 flex items-center justify-center shrink-0 border border-slate-300">
+                                  <UserX size={18} />
                                 </div>
                                 <div>
-                                  <div className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
-                                    {assignedEmp.fullName}
-                                    <span className="px-1.5 py-0.5 text-[10px] bg-emerald-200 text-emerald-900 rounded font-bold">
-                                      Đang phụ trách
-                                    </span>
+                                  <div className="font-bold text-slate-700 text-xs flex items-center gap-1.5">
+                                    Trạng thái: <span className="px-2 py-0.5 bg-amber-100 text-amber-900 rounded text-[10px] font-bold border border-amber-200">Trống</span>
                                   </div>
-                                  <div className="text-[11px] text-slate-600 mt-0.5">
-                                    Chức vụ: <strong>{assignedEmp.position}</strong> • SĐT: <strong>{assignedEmp.phone}</strong>
-                                  </div>
-                                  <div className="text-[10px] text-slate-500 mt-0.5">
-                                    Email: {assignedEmp.email}
+                                  <div className="text-[11px] text-slate-500 mt-0.5">
+                                    Chưa phân công nhân viên cho Zone này. Chọn nhân viên ở trên để giao; quyền điều khiển thiết bị cấp ở trang Quản lý nhân công.
                                   </div>
                                 </div>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => handleAssignEmployee(selectedZone.zoneId, '')}
-                                disabled={isAssigningEmployee}
-                                className="text-[10px] text-rose-600 hover:text-rose-800 font-bold hover:underline shrink-0 flex items-center gap-1 bg-white px-2 py-1 rounded border border-rose-200 shadow-2xs cursor-pointer"
-                                title="Bỏ phân công (Trở về Trống)"
-                              >
-                                <UserX size={12} /> Bỏ phân công
-                              </button>
-                            </div>
-                          );
-                        }
-
-                        return (
-                          <div className="p-3.5 bg-slate-50 border border-slate-200 border-dashed rounded-xl flex items-center justify-between text-slate-600 animate-in fade-in">
-                            <div className="flex items-center gap-3">
-                              <div className="w-9 h-9 rounded-full bg-slate-200 text-slate-500 flex items-center justify-center shrink-0 border border-slate-300">
-                                <UserX size={18} />
-                              </div>
-                              <div>
-                                <div className="font-bold text-slate-700 text-xs flex items-center gap-1.5">
-                                  Trạng thái: <span className="px-2 py-0.5 bg-amber-100 text-amber-900 rounded text-[10px] font-bold border border-amber-200">Trống</span>
-                                </div>
-                                <div className="text-[11px] text-slate-500 mt-0.5">
-                                  Chưa phân công nhân viên quản lý Zone này. Chọn nhân viên từ danh sách ở trên để cấp quyền điều khiển.
-                                </div>
-                              </div>
-                            </div>
-                          </div>
+                            )}
+                          </>
                         );
                       })()}
                     </div>
@@ -3141,6 +3238,54 @@ export const FarmsPage: React.FC = () => {
         />
       )}
 
+      <Modal isOpen={!!editFarmForm} title="Sửa thông tin Trang trại" onClose={() => setEditFarmForm(null)}>
+        {editFarmForm && (
+          <div className="space-y-4 text-xs">
+            <div>
+              <label className="block text-slate-700 font-bold mb-1">Tên Trang trại *</label>
+              <Input value={editFarmForm.name} maxLength={200} onChange={e => setEditFarmForm({ ...editFarmForm, name: e.target.value })} />
+            </div>
+            <div>
+              <label className="block text-slate-700 font-bold mb-1">Địa chỉ</label>
+              <Input value={editFarmForm.locationText} maxLength={500} onChange={e => setEditFarmForm({ ...editFarmForm, locationText: e.target.value })} />
+            </div>
+            <div>
+              <label className="block text-slate-700 font-bold mb-1">Tổng diện tích (m²) *</label>
+              <Input type="number" min={1} value={editFarmForm.totalAreaM2} onChange={e => setEditFarmForm({ ...editFarmForm, totalAreaM2: e.target.value })} />
+              <p className="text-[11px] text-slate-500 mt-1">Các Lô đất đang dùng {currentFarmAllocated.toLocaleString()} m²; không thể đặt nhỏ hơn mức này.</p>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button size="sm" variant="outline" onClick={() => setEditFarmForm(null)}>Hủy</Button>
+              <Button size="sm" onClick={handleSaveFarm} disabled={isSavingStructure}>
+                <Save size={14} className="mr-1" /> {isSavingStructure ? 'Đang lưu...' : 'Lưu thay đổi'}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <Modal isOpen={!!editFieldForm} title="Sửa thông tin Lô đất" onClose={() => setEditFieldForm(null)}>
+        {editFieldForm && (
+          <div className="space-y-4 text-xs">
+            <div>
+              <label className="block text-slate-700 font-bold mb-1">Tên Lô đất *</label>
+              <Input value={editFieldForm.name} maxLength={200} onChange={e => setEditFieldForm({ ...editFieldForm, name: e.target.value })} />
+            </div>
+            <div>
+              <label className="block text-slate-700 font-bold mb-1">Loại đất</label>
+              <Input value={editFieldForm.soilType} maxLength={100} placeholder="Ví dụ: Đất bazan, đất thịt pha cát" onChange={e => setEditFieldForm({ ...editFieldForm, soilType: e.target.value })} />
+            </div>
+            <p className="text-[11px] text-slate-500">Diện tích và ranh giới Lô đất giữ nguyên.</p>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button size="sm" variant="outline" onClick={() => setEditFieldForm(null)}>Hủy</Button>
+              <Button size="sm" onClick={handleSaveField} disabled={isSavingStructure}>
+                <Save size={14} className="mr-1" /> {isSavingStructure ? 'Đang lưu...' : 'Lưu thay đổi'}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
       <Modal isOpen={showAddFieldModal} title={`Thêm Phân khu Lô đất Mới vào "${selectedFarm?.name || 'Trang trại'}"`} onClose={() => setShowAddFieldModal(false)}>
         <div className="space-y-4 text-xs">
           <div className={`p-3 rounded-xl text-xs flex justify-between items-center ${farmAvailableArea <= 0 ? 'bg-red-50 border border-red-200 text-red-900' : 'bg-sky-50 border border-sky-200 text-sky-900'
@@ -3410,6 +3555,14 @@ export const FarmsPage: React.FC = () => {
               </div>
             </div>
 
+            {createdZoneSuccessData.seasonProblem && (
+              <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
+                <p className="font-semibold">⚠ Zone đã được tạo nhưng chưa có vụ trồng</p>
+                <p className="mt-1">{createdZoneSuccessData.seasonProblem}</p>
+                <p className="mt-1">Mở chi tiết Zone → Vụ trồng để tạo vụ, sau đó mới đồng bộ được lịch tưới theo vụ.</p>
+              </div>
+            )}
+
             {/* Action buttons */}
             <div className="flex items-center justify-end gap-2 pt-2">
               <Button
@@ -3641,106 +3794,20 @@ export const FarmsPage: React.FC = () => {
         </div>
       </Modal>
 
-      {/* Modal Input Crop Yield for Selected Zone */}
-      <Modal
-        isOpen={showYieldModal}
-        title={`Ghi nhận Sản lượng Canh tác & Thu hoạch cho Zone "${selectedZone?.name || 'Zone'}"`}
-        onClose={() => setShowYieldModal(false)}
-      >
-        <div className="space-y-4 text-xs">
-          <div className="p-3.5 bg-gradient-to-r from-emerald-50 to-teal-50 border border-emerald-200 rounded-xl space-y-1 text-slate-700">
-            <div className="flex items-center gap-1.5 font-bold text-emerald-900 text-xs">
-              <Sprout size={16} className="text-emerald-700" />
-              <span>Zone: {selectedZone?.name} • Cây trồng: {zoneCropLabel(selectedZone)}</span>
-            </div>
-            <div className="text-[11px] text-slate-500">
-              Diện tích canh tác quy hoạch: <strong>{Number(selectedZone?.areaM2 || 0).toLocaleString()} m²</strong>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-slate-700 font-bold mb-1">
-              Khối lượng Sản lượng Thu hoạch thực tế (kg) *
-            </label>
-            <Input
-              type="number"
-              min="0"
-              step="1"
-              value={yieldKgInput}
-              onChange={e => setYieldKgInput(e.target.value)}
-              placeholder="VD: 1250"
-            />
-            <div className="flex justify-between text-[11px] text-slate-500 mt-1">
-              <span>≈ {((parseFloat(yieldKgInput) || 0) / 1000).toFixed(2)} Tấn</span>
-              <span>
-                Năng suất: {selectedZone?.areaM2 ? (((parseFloat(yieldKgInput) || 0) / Number(selectedZone.areaM2)).toFixed(2)) : '0'} kg/m²
-              </span>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-slate-700 font-bold mb-1">Ngày ghi nhận / Thu hoạch</label>
-            <Input
-              type="date"
-              value={yieldDateInput}
-              onChange={e => setYieldDateInput(e.target.value)}
-            />
-          </div>
-
-          <div>
-            <label className="block text-slate-700 font-bold mb-1">Phân loại & Tiêu chuẩn Chất lượng</label>
-            <select
-              className="w-full bg-white border border-slate-300 rounded-lg p-2.5 text-slate-900 focus:outline-none focus:border-[#119653] text-xs cursor-pointer"
-              value={yieldQualityInput}
-              onChange={e => setYieldQualityInput(e.target.value)}
-            >
-              <option value="Loại 1 (Xuất khẩu / Siêu thị cao cấp)">🌟 Loại 1 (Xuất khẩu / Chuỗi siêu thị cao cấp)</option>
-              <option value="Loại 2 (Thương phẩm nội địa / Chợ đầu mối)">🥬 Loại 2 (Thương phẩm thị trường nội địa)</option>
-              <option value="Loại 3 (Nhà máy chế biến / Đóng hộp)">🏭 Loại 3 (Nhà máy chế biến / Đóng hộp)</option>
-              <option value="Đạt chuẩn VietGAP / GlobalGAP">✅ Đạt chứng chỉ VietGAP / GlobalGAP</option>
-              <option value="Hữu cơ Organic">🌿 Canh tác Hữu cơ Organic</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-slate-700 font-bold mb-1">Ghi chú Thu hoạch & Đánh giá Chất lượng</label>
-            <textarea
-              rows={3}
-              className="w-full bg-white border border-slate-300 rounded-lg p-2.5 text-slate-900 focus:outline-none focus:border-[#119653] text-xs resize-none"
-              value={yieldNotesInput}
-              onChange={e => setYieldNotesInput(e.target.value)}
-              placeholder="Ghi chú về độ ngọt Brix, ngoại hình, trọng lượng quả trung bình hoặc đối tác thu mua..."
-            />
-          </div>
-
-          <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between">
-            <div>
-              <div className="font-bold text-slate-800 text-xs">Đánh dấu Hoàn tất Vụ mùa</div>
-              <div className="text-[11px] text-slate-500">Kết thúc chu kỳ sinh trưởng và lưu trữ hồ sơ vụ canh tác này</div>
-            </div>
-            <input
-              type="checkbox"
-              checked={yieldMarkCompleted}
-              onChange={e => setYieldMarkCompleted(e.target.checked)}
-              className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
-            />
-          </div>
-
-          <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
-            <Button variant="outline" onClick={() => setShowYieldModal(false)} disabled={isSubmittingYield}>
-              Hủy
-            </Button>
-            <Button
-              onClick={handleSaveYield}
-              disabled={isSubmittingYield}
-              className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
-            >
-              <Save size={14} className="mr-1.5" />
-              {isSubmittingYield ? 'Đang lưu vào hệ thống...' : 'Lưu Sản Lượng Vụ Mùa'}
-            </Button>
-          </div>
-        </div>
-      </Modal>
+      {/* Sản lượng theo đợt thu hoạch của vụ đang hiển thị cho Zone */}
+      {selectedZone && zoneYieldMap[selectedZone.zoneId]?.seasonId && (
+        <SeasonHarvestModal
+          isOpen={showYieldModal}
+          onClose={() => setShowYieldModal(false)}
+          zoneId={selectedZone.zoneId}
+          seasonId={zoneYieldMap[selectedZone.zoneId]!.seasonId!}
+          seasonName={zoneYieldMap[selectedZone.zoneId]?.seasonName}
+          zoneName={selectedZone.name}
+          areaM2={Number(selectedZone.areaM2) || null}
+          canCloseSeason
+          onChanged={(view, closed) => handleHarvestChanged(selectedZone.zoneId, view, closed)}
+        />
+      )}
 
       {/* Contract & Depreciation Modals (Feedback Requirements A.2, B.3, B.5, B.6, B.7) */}
       <ZoneContractDetailsModal

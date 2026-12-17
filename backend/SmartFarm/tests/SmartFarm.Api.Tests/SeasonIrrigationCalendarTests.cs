@@ -71,9 +71,10 @@ public sealed class SeasonIrrigationCalendarTests
         var profile = await GetAsync(owner, seed.ZoneAId, season);
         Assert.Equal("Profile", profile.GetProperty("days")[0].GetProperty("source").GetString());
         Assert.Equal("05:30", profile.GetProperty("days")[0].GetProperty("sessions")[0].GetProperty("startTime").GetString());
-        // Giai đoạn 2 chưa có ca riêng => vẫn là lịch mẫu của cây; ngày ngoài giai đoạn của profile => không có nguồn.
+        // Giai đoạn 2 chưa có ca riêng => vẫn là lịch mẫu của cây; ngày quá tổng số ngày của profile => vẫn theo giai đoạn cuối.
         Assert.Equal("Crop", profile.GetProperty("days")[20].GetProperty("source").GetString());
-        Assert.Equal("None", profile.GetProperty("days")[60].GetProperty("source").GetString());
+        Assert.Equal("Crop", profile.GetProperty("days")[60].GetProperty("source").GetString());
+        Assert.Equal(profile.GetProperty("days")[20].GetProperty("stageId").GetString(), profile.GetProperty("days")[60].GetProperty("stageId").GetString());
     }
 
     // ── Ghi / khôi phục ──
@@ -301,7 +302,11 @@ public sealed class SeasonIrrigationCalendarTests
         using var scope = factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
         Assert.True(await db.ControlSchedules.AnyAsync(x => x.Id == manual && x.IsActive), "lịch thủ công không được xóa/ghi đè");
-        Assert.Equal(1, await db.ControlSchedules.CountAsync(x => x.ZoneId == seed.ZoneAId && x.Name.StartsWith("[AutoSync]")));
+        // Lịch đồng bộ cũ được lưu trữ (không xóa) và ghi sự kiện; chỉ còn một lịch đồng bộ hiệu lực.
+        Assert.Equal(1, await db.ControlSchedules.CountAsync(x => x.ZoneId == seed.ZoneAId && x.Name.StartsWith("[AutoSync]") && x.ArchivedAtUtc == null));
+        var retired = await db.ControlSchedules.Where(x => x.ZoneId == seed.ZoneAId && x.Name.StartsWith("[AutoSync]") && x.ArchivedAtUtc != null).Select(x => x.Id).ToListAsync();
+        Assert.NotEmpty(retired);
+        Assert.All(retired, id => Assert.True(db.SeasonActivityIndexes.Any(e => e.Kind == SeasonActivityKinds.ScheduleEvent && e.ScheduleId == id && e.EventType == ControlScheduleEventType.ScheduleArchived.ToString())));
 
         // Khôi phục ngày hôm nay => đồng bộ lại quay về lịch theo giai đoạn/profile (ở đây là lịch mẫu của cây).
         await owner.DeleteAsync(Url(seed.ZoneAId, season) + "/days/6");
@@ -311,9 +316,156 @@ public sealed class SeasonIrrigationCalendarTests
     }
 
     [Fact]
-    public async Task Sync_refuses_a_today_override_without_enabled_sessions_instead_of_inventing_a_schedule()
+    public async Task Daily_sync_follows_each_days_plan_until_the_owner_takes_over_the_synced_schedules()
     {
-        using var factory = new TestApplicationFactory(); var seed = await factory.SeedAsync();
+        using var factory = new TestApplicationFactory { RunAutomationWorker = false }; var seed = await factory.SeedAsync();
+        var season = await AddSeasonAsync(factory, seed.ZoneAId);
+        await SetCropPlanAsync(factory, CropPlan);
+        var pump = await AddPumpAsync(factory, seed.ZoneAId);
+        using var owner = factory.CreateClient(); await LoginAsync(owner, "owner-a@example.com");
+        await owner.PutAsJsonAsync($"/api/v1/zones/{seed.ZoneAId}", new { name = "Zone A", growthProfileId = SystemProfile });
+        var manual = await AddScheduleAsync(factory, seed.ZoneAId, pump, "Lịch thủ công của tôi");
+        // Ngày 7 (ngày mai) được tùy chỉnh khác hẳn ngày 6.
+        (await owner.PutAsJsonAsync(Url(seed.ZoneAId, season), new { days = new[] { new { dayNumber = 7, sessions = new[] { Session("Ngày mai", "05:45", 240) } } } })).EnsureSuccessStatusCode();
+        var synced = JsonDocument.Parse(await (await owner.PostAsJsonAsync($"/api/v1/zones/{seed.ZoneAId}/schedules/sync-from-profile", new { actuatorId = pump })).Content.ReadAsStringAsync()).RootElement;
+        var today = synced.GetProperty("schedules").EnumerateArray().Select(x => $"{x.GetProperty("cronExpression").GetString()}|{x.GetProperty("durationSeconds").GetInt32()}").OrderBy(x => x).ToList();
+        Assert.NotEmpty(today);
+        Assert.True((await GetAsync(owner, seed.ZoneAId, season)).GetProperty("autoSyncEnabled").GetBoolean());
+
+        async Task<List<string>> Active()
+        {
+            using var scope = factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+            return (await db.ControlSchedules.Where(x => x.ZoneId == seed.ZoneAId && x.Name.StartsWith("[AutoSync]") && x.ArchivedAtUtc == null).ToListAsync())
+                .Select(x => $"{x.CronExpression}|{x.DurationSeconds}").OrderBy(x => x).ToList();
+        }
+        async Task<int> DailySync(DateTime nowUtc)
+        {
+            using var scope = factory.Services.CreateScope();
+            return await scope.ServiceProvider.GetRequiredService<SmartFarm.Application.Features.Platform.IScheduleSyncService>().SyncSeasonDailyPlansAsync(nowUtc, default);
+        }
+
+        // Cùng ngày: đã khớp kế hoạch, không thay gì.
+        Assert.Equal(0, await DailySync(DateTime.UtcNow));
+        // Sang ngày 7: lịch tự đổi theo ngày tùy chỉnh; chạy lại trong ngày không đổi nữa.
+        Assert.Equal(1, await DailySync(DateTime.UtcNow.AddDays(1)));
+        Assert.Equal(new[] { "45 5 * * *|240" }, await Active());
+        Assert.Equal(0, await DailySync(DateTime.UtcNow.AddDays(1)));
+        // Sang ngày 8: quay lại lịch theo kế hoạch chuẩn.
+        Assert.Equal(1, await DailySync(DateTime.UtcNow.AddDays(2)));
+        Assert.Equal(today, await Active());
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+            Assert.True(await db.ControlSchedules.AnyAsync(x => x.Id == manual && x.IsActive && x.ArchivedAtUtc == null), "lịch thủ công không bị đụng tới");
+            var reasons = await db.SeasonActivityIndexes.Where(x => x.Kind == SeasonActivityKinds.ScheduleEvent && x.ScopeId == season && x.ActorUserId == null).Select(x => x.Detail).ToListAsync();
+            Assert.Contains("Thay bằng lịch ngày 7 theo kế hoạch của vụ.", reasons);
+            Assert.Contains("Thay bằng lịch ngày 8 theo kế hoạch của vụ.", reasons);
+        }
+
+        // Owner tự lưu trữ một lịch đồng bộ: tắt tự đồng bộ, hệ thống không tạo lại.
+        Guid synced8;
+        using (var scope = factory.Services.CreateScope())
+            synced8 = await scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>().ControlSchedules
+                .Where(x => x.ZoneId == seed.ZoneAId && x.Name.StartsWith("[AutoSync]") && x.ArchivedAtUtc == null).Select(x => x.Id).FirstAsync();
+        Assert.Equal(HttpStatusCode.NoContent, (await owner.DeleteAsync($"/api/v1/zones/{seed.ZoneAId}/schedules/{synced8}")).StatusCode);
+        Assert.False((await GetAsync(owner, seed.ZoneAId, season)).GetProperty("autoSyncEnabled").GetBoolean());
+        var remaining = await Active();
+        Assert.Equal(0, await DailySync(DateTime.UtcNow.AddDays(1)));
+        Assert.Equal(remaining, await Active());
+
+        // Đồng bộ theo giai đoạn cố định cũng giữ tự đồng bộ ở trạng thái tắt.
+        (await owner.PostAsJsonAsync($"/api/v1/zones/{seed.ZoneAId}/schedules/sync-from-profile", new { actuatorId = pump })).EnsureSuccessStatusCode();
+        Assert.True((await GetAsync(owner, seed.ZoneAId, season)).GetProperty("autoSyncEnabled").GetBoolean());
+        (await owner.PostAsJsonAsync($"/api/v1/zones/{seed.ZoneAId}/schedules/sync-from-profile", new { actuatorId = pump, growthStageId = Stage1 })).EnsureSuccessStatusCode();
+        Assert.False((await GetAsync(owner, seed.ZoneAId, season)).GetProperty("autoSyncEnabled").GetBoolean());
+
+        // Thiết bị tưới không còn trong Zone: hệ thống tự tắt đồng bộ và ghi vào lịch sử mùa vụ (không có người thực hiện).
+        (await owner.PostAsJsonAsync($"/api/v1/zones/{seed.ZoneAId}/schedules/sync-from-profile", new { actuatorId = pump })).EnsureSuccessStatusCode();
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+            var s = await db.PlantingSeasons.SingleAsync(x => x.Id == season);
+            s.IrrigationAutoSyncActuatorId = Guid.NewGuid();
+            await db.SaveChangesAsync();
+        }
+        await DailySync(DateTime.UtcNow.AddDays(1));
+        Assert.False((await GetAsync(owner, seed.ZoneAId, season)).GetProperty("autoSyncEnabled").GetBoolean());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var stops = await scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>().SeasonActivityIndexes
+                .Where(x => x.Kind == SeasonActivityKinds.PlanEvent && x.ScopeId == season && x.EventType == SeasonIrrigationPlanEventType.AutoSyncStopped.ToString()).ToListAsync();
+            Assert.Contains(stops, x => x.ActorUserId == null);
+            Assert.Contains(stops, x => x.ActorUserId != null); // lần Owner lưu trữ lịch đồng bộ ở trên
+        }
+        var activity = JsonDocument.Parse(await owner.GetStringAsync($"/api/v1/zones/{seed.ZoneAId}/planting-seasons/{season}/activity")).RootElement;
+        Assert.Contains(activity.GetProperty("entries").EnumerateArray(), x => x.GetProperty("kind").GetString() == "AutoSyncStopped");
+    }
+
+    [Fact]
+    public async Task Season_stage_advances_by_day_number_but_respects_a_later_manual_choice()
+    {
+        using var factory = new TestApplicationFactory { RunAutomationWorker = false }; var seed = await factory.SeedAsync();
+        var season = await AddSeasonAsync(factory, seed.ZoneAId);
+        var vegetative = Guid.Parse("10000000-0000-0000-0000-000000000005");
+        using (var scope = factory.Services.CreateScope())
+        {
+            // Hôm nay là NGÀY 26 của vụ (giai đoạn đầu dài 20 ngày).
+            var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+            var s = await db.PlantingSeasons.SingleAsync(x => x.Id == season);
+            s.StartDate = s.StartDate.AddDays(-20); s.ExpectedEndDate = s.ExpectedEndDate.AddDays(-20);
+            // Ngưỡng áp dụng = mặc định của giai đoạn đầu, riêng nhiệt độ được Owner tự chỉnh.
+            foreach (var r in await db.EnvironmentalRequirements.Where(x => x.GrowthStageId == Stage1).ToListAsync())
+                db.SeasonAppliedRequirements.Add(new SeasonAppliedRequirement { PlantingSeasonId = s.Id, ParameterCode = r.ParameterCode, MinValue = r.ParameterCode == EnvironmentalParameterCode.Temperature ? 18 : r.MinValue, MaxValue = r.MaxValue, TargetValue = r.TargetValue, Unit = r.Unit });
+            await db.SaveChangesAsync();
+        }
+        using var owner = factory.CreateClient(); await LoginAsync(owner, "owner-a@example.com");
+        async Task<int> Advance(DateTime nowUtc)
+        {
+            using var scope = factory.Services.CreateScope();
+            return await scope.ServiceProvider.GetRequiredService<SmartFarm.Application.Common.Interfaces.ICropGrowthService>().AdvanceSeasonStagesByDayAsync(nowUtc, default);
+        }
+        async Task<(Guid Stage, decimal? SoilMin)> Current()
+        {
+            using var scope = factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+            var s = await db.PlantingSeasons.Include(x => x.AppliedRequirements).SingleAsync(x => x.Id == season);
+            return (s.CurrentGrowthStageId, s.AppliedRequirements.Single(x => x.ParameterCode == EnvironmentalParameterCode.SoilMoisture).MinValue);
+        }
+
+        // Ngày 6: vẫn trong giai đoạn đầu (20 ngày) => không đổi.
+        Assert.Equal(0, await Advance(DateTime.UtcNow.AddDays(-20)));
+        // Ngày 26: thuộc giai đoạn 2 => tự chuyển, thay ngưỡng, ghi mốc không có người thực hiện; chạy lại không chuyển nữa.
+        Assert.Equal(1, await Advance(DateTime.UtcNow));
+        Assert.Equal((vegetative, 60m), await Current());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var temp = await scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>().SeasonAppliedRequirements
+                .SingleAsync(x => x.PlantingSeasonId == season && x.ParameterCode == EnvironmentalParameterCode.Temperature);
+            Assert.Equal(18m, temp.MinValue); // ngưỡng Owner tự chỉnh được giữ
+        }
+        Assert.Equal(0, await Advance(DateTime.UtcNow));
+        using (var scope = factory.Services.CreateScope())
+        {
+            var transition = await scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>().SeasonStageTransitions.SingleAsync(x => x.PlantingSeasonId == season);
+            Assert.Null(transition.ChangedByUserId);
+            Assert.StartsWith("Tự chuyển theo kế hoạch: ngày 26", transition.Notes);
+            Assert.EndsWith("Giữ ngưỡng đã tự chỉnh: nhiệt độ.", transition.Notes);
+        }
+        var activity = JsonDocument.Parse(await owner.GetStringAsync($"/api/v1/zones/{seed.ZoneAId}/planting-seasons/{season}/activity?category=Growth")).RootElement;
+        Assert.Contains(activity.GetProperty("entries").EnumerateArray(), x => x.GetProperty("kind").GetString() == "StageChanged" && x.GetProperty("title").GetString() == "Seedling → Vegetative");
+
+        // Owner chuyển tay về giai đoạn 1 sau mốc: hệ thống không tự chuyển ngược lại lựa chọn đó.
+        (await owner.PutAsJsonAsync($"/api/v1/zones/{seed.ZoneAId}/planting-seasons/{season}/stage", new { growthStageId = Stage1, notes = "Cây còn yếu" })).EnsureSuccessStatusCode();
+        Assert.Equal(0, await Advance(DateTime.UtcNow.AddHours(1)));
+        Assert.Equal(Stage1, (await Current()).Stage);
+    }
+
+    [Fact]
+    public async Task Sync_on_a_no_irrigation_day_turns_on_auto_sync_without_inventing_a_schedule_for_today()
+    {
+        using var factory = new TestApplicationFactory { RunAutomationWorker = false }; var seed = await factory.SeedAsync();
         var season = await AddSeasonAsync(factory, seed.ZoneAId);
         await SetCropPlanAsync(factory, CropPlan);
         var pump = await AddPumpAsync(factory, seed.ZoneAId);
@@ -323,8 +475,45 @@ public sealed class SeasonIrrigationCalendarTests
 
         var response = await owner.PostAsJsonAsync($"/api/v1/zones/{seed.ZoneAId}/schedules/sync-from-profile", new { actuatorId = pump });
 
-        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
-        Assert.Contains("không tưới", await response.Content.ReadAsStringAsync());
+        // Hôm nay (ngày 6) không tưới: không tạo lịch nào, nhưng tự đồng bộ vẫn bật để các ngày sau có lịch theo kế hoạch.
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var result = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        Assert.Empty(result.GetProperty("schedules").EnumerateArray());
+        Assert.True((await GetAsync(owner, seed.ZoneAId, season)).GetProperty("autoSyncEnabled").GetBoolean());
+        using (var scope = factory.Services.CreateScope())
+        {
+            Assert.Equal(1, await scope.ServiceProvider.GetRequiredService<SmartFarm.Application.Features.Platform.IScheduleSyncService>().SyncSeasonDailyPlansAsync(DateTime.UtcNow.AddDays(1), default));
+            Assert.True(await scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>().ControlSchedules
+                .AnyAsync(x => x.ZoneId == seed.ZoneAId && x.Name.StartsWith("[AutoSync]") && x.ArchivedAtUtc == null && x.ActuatorId == pump));
+        }
+    }
+
+    [Fact]
+    public async Task Daily_sync_keeps_irrigating_with_the_last_stage_when_the_season_runs_past_its_expected_end()
+    {
+        using var factory = new TestApplicationFactory { RunAutomationWorker = false }; var seed = await factory.SeedAsync();
+        var season = await AddSeasonAsync(factory, seed.ZoneAId);
+        await SetCropPlanAsync(factory, CropPlan);
+        var pump = await AddPumpAsync(factory, seed.ZoneAId);
+        using var owner = factory.CreateClient(); await LoginAsync(owner, "owner-a@example.com");
+        await owner.PutAsJsonAsync($"/api/v1/zones/{seed.ZoneAId}", new { name = "Zone A", growthProfileId = SystemProfile });
+        (await owner.PostAsJsonAsync($"/api/v1/zones/{seed.ZoneAId}/schedules/sync-from-profile", new { actuatorId = pump })).EnsureSuccessStatusCode();
+
+        async Task<List<string>> Active()
+        {
+            using var scope = factory.Services.CreateScope();
+            return (await scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>().ControlSchedules
+                .Where(x => x.ZoneId == seed.ZoneAId && x.Name.StartsWith("[AutoSync]") && x.ArchivedAtUtc == null).ToListAsync())
+                .Select(x => $"{x.CronExpression}|{x.DurationSeconds}").OrderBy(x => x).ToList();
+        }
+        var lastStageDay = await Active();
+        Assert.NotEmpty(lastStageDay);
+
+        // Vụ 66 ngày; ngày 6 hôm nay. 70 ngày sau (ngày 76) vụ vẫn đang canh tác: lịch tưới không bị xóa hết mà vẫn theo giai đoạn cuối.
+        using (var scope = factory.Services.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<SmartFarm.Application.Features.Platform.IScheduleSyncService>().SyncSeasonDailyPlansAsync(DateTime.UtcNow.AddDays(70), default);
+        Assert.NotEmpty(await Active());
+        Assert.True((await GetAsync(owner, seed.ZoneAId, season)).GetProperty("autoSyncEnabled").GetBoolean());
     }
 
     // ── Hỗ trợ ──

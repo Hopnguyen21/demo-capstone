@@ -19,9 +19,11 @@ internal sealed class BillConfiguration : IEntityTypeConfiguration<Bill>
         b.Property(x => x.PaymentMethod).HasMaxLength(100);
         b.Property(x => x.Notes).HasMaxLength(2000);
 
+        b.HasOne<Tenant>().WithMany().HasForeignKey(x => x.TenantId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne(x => x.Contract).WithMany().HasForeignKey(x => x.ContractId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne(x => x.CreatedByUser).WithMany().HasForeignKey(x => x.CreatedByUserId).OnDelete(DeleteBehavior.Restrict);
         b.HasIndex(x => new { x.TenantId, x.BillCode }).IsUnique();
+        b.HasIndex(x => new { x.TenantId, x.Status, x.DueDate });
         b.HasIndex(x => x.ContractId);
     }
 }

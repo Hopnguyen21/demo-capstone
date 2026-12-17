@@ -52,6 +52,7 @@ internal sealed class AgricultureDocumentConfiguration : IEntityTypeConfiguratio
         b.HasIndex(x => x.ContentHash);
         b.HasIndex(x => x.PreviousVersionId);
         b.Property(x => x.TenantId).HasColumnName("tenant_id");
+        b.HasOne<Tenant>().WithMany().HasForeignKey(x => x.TenantId).OnDelete(DeleteBehavior.Restrict);
 
         b.HasIndex(x => x.Category);
         b.HasIndex(x => new { x.TenantId, x.IsPublic });

@@ -46,6 +46,21 @@ public sealed class IoTDeploymentTests
     }
 
     [Fact]
+    public async Task Provisioning_with_an_unassigned_gateway_binds_it_to_the_request_zone()
+    {
+        using var factory = new TestApplicationFactory(); var seed = await factory.SeedAsync(); using var client = factory.CreateClient();
+        // Bỏ bước gán Gateway riêng: lắp Node với Gateway chưa gắn yêu cầu nào phải gắn luôn Gateway vào yêu cầu (và Zone) này,
+        // để Gateway không còn "chưa gán" và không dùng tiếp được cho Zone khác.
+        var setup = await PrepareInstallation(factory, client, seed.ZoneAId, seed.FarmAId, assignGateway: false);
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+        var gatewayId = await db.Devices.Where(x => x.Id == setup.DeviceId).Select(x => x.GatewayId).SingleAsync();
+        var gateway = await db.Gateways.SingleAsync(x => x.Id == gatewayId);
+        Assert.Equal(setup.RequestId, gateway.DeploymentRequestId);
+        Assert.Equal(seed.FarmAId, gateway.FarmId);
+    }
+
+    [Fact]
     public async Task Failed_deployment_creates_maintenance_handoff_and_marks_device()
     {
         using var factory = new TestApplicationFactory(); var seed = await factory.SeedAsync(); using var client = factory.CreateClient(); var setup = await PrepareInstallation(factory, client, seed.ZoneAId, seed.FarmAId);
@@ -151,7 +166,7 @@ public sealed class IoTDeploymentTests
         Assert.Equal(System.Net.HttpStatusCode.OK, (await client.PostAsync($"/api/v1/platform/deployment-requests/{requestId}/accept", null)).StatusCode);
     }
 
-    private static async Task<Setup> PrepareInstallation(TestApplicationFactory factory, HttpClient client, Guid zoneId, Guid farmId)
+    private static async Task<Setup> PrepareInstallation(TestApplicationFactory factory, HttpClient client, Guid zoneId, Guid farmId, bool assignGateway = true)
     {
         await Login(client, "owner-a@example.com"); await CreateSeason(client, zoneId); var create = await client.PostAsJsonAsync($"/api/v1/zones/{zoneId}/deployment-requests", PlanBody()); create.EnsureSuccessStatusCode(); var requestId = await Id(create, "requestId"); (await client.PostAsync($"/api/v1/deployment-requests/{requestId}/submit", null)).EnsureSuccessStatusCode(); await AssignTechnician(factory, requestId); await Login(client, "technician@example.com"); (await client.PostAsync($"/api/v1/platform/deployment-requests/{requestId}/accept", null)).EnsureSuccessStatusCode(); (await client.PostAsJsonAsync($"/api/v1/platform/deployment-requests/{requestId}/survey", new { isFeasible = true, siteConditions = "Power and mounting available", notes = "Plan is feasible" })).EnsureSuccessStatusCode(); (await client.PostAsync($"/api/v1/platform/deployment-requests/{requestId}/confirm", null)).EnsureSuccessStatusCode(); 
         // Bắt đầu lắp đặt chỉ được khi chủ trại đã ký hợp đồng và đóng cọc (cờ trên yêu cầu dịch vụ do bước gửi yêu cầu tạo ra).
@@ -198,6 +213,8 @@ public sealed class IoTDeploymentTests
             var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
             gatewayId = await db.Gateways.Where(x => x.MacAddress == mac).Select(x => x.Id).SingleAsync();
         }
+        // Kích hoạt chỉ tạo Gateway chưa gán; gán cho yêu cầu là bước riêng như giao diện kỹ thuật viên.
+        if (assignGateway) (await client.PutAsJsonAsync($"/api/v1/platform/deployment-requests/{requestId}/gateway", new { gatewayId })).EnsureSuccessStatusCode();
         Guid nodeHardwareItemId;
         Guid firmwareReleaseId;
         using (var scope = factory.Services.CreateScope())

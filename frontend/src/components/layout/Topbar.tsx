@@ -139,10 +139,12 @@ export const Topbar: React.FC<TopbarProps> = ({ onToggleMobileMenu, isMobileMenu
   };
 
   const resolveTargetUrl = (n: NotificationItem): string => {
+    // Phiếu xuất kho mở trang phiếu theo vai trò (thông báo cũ lưu nhầm trang Kho của KTV).
+    if ((n as any).type === 'StockOut') return role === 'PLATFORM_ADMIN' ? '/admin/stock-outs' : '/technician/stock-outs';
     if (n.targetUrl) return n.targetUrl;
     if (n.type === 'Task') return `/farmer/tasks${(n as any).referenceId ? `?taskId=${(n as any).referenceId}` : ''}`;
     if (n.type === 'Service') return `/technician/dashboard${(n as any).referenceId ? `?requestId=${(n as any).referenceId}` : ''}`;
-    if (n.type === 'IoT' || (n as any).type === 'StockOut') return '/technician/inventory';
+    if (n.type === 'IoT') return '/technician/inventory';
     if (n.type === 'Contract') return '/owner/farms';
     return role === 'FARMER' ? '/farmer/tasks' : role === 'PLATFORM_TECHNICIAN' ? '/technician/dashboard' : '/owner/alerts';
   };

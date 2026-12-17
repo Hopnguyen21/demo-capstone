@@ -1,6 +1,6 @@
 import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect } from 'react';
-import { controlService } from '../../services';
+import { controlService, extractApiError } from '../../services';
 import { ControlSchedule, AutomationRule, Actuator } from '../../types';
 import { Calendar, Sliders, Plus, Clock, Cpu, CheckCircle2, Trash2, Power, AlertCircle } from 'lucide-react';
 import { Button, StatusBadge, Modal, Input } from '../../components/ui/BaseUI';
@@ -13,6 +13,7 @@ export const SchedulesAutomationPage: React.FC = () => {
   const [actuators, setActuators] = useState<Actuator[]>([]);
   const [loading, setLoading] = useState(false);
   const [notification, setNotification] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Modals
   const [isScheduleModalOpen, setIsScheduleModalOpen] = useState(false);
@@ -57,7 +58,7 @@ export const SchedulesAutomationPage: React.FC = () => {
       setRules(data.flatMap(item => item.rules));
       setActuators(data.flatMap(item => item.actuators));
     } catch (err) {
-      console.error(err);
+      setErrorMsg(`Không tải được dữ liệu tự động hóa: ${extractApiError(err)}`);
     } finally {
       setLoading(false);
     }
@@ -106,7 +107,7 @@ export const SchedulesAutomationPage: React.FC = () => {
       await loadData();
       setTimeout(() => setNotification(null), 3500);
     } catch (err) {
-      console.error(err);
+      setErrorMsg(`Không tạo được lịch tưới: ${extractApiError(err)}`);
     }
   };
 
@@ -143,19 +144,24 @@ export const SchedulesAutomationPage: React.FC = () => {
       await loadData();
       setTimeout(() => setNotification(null), 3500);
     } catch (err) {
-      console.error(err);
+      setErrorMsg(`Không tạo được luật tự động: ${extractApiError(err)}`);
     }
   };
 
   const handleArchiveSchedule = async (scheduleId: string, zoneId?: string) => {
-    const targetZone = zoneId || zones[0]?.zoneId || '32000000-0000-0000-0000-000000000001';
+    const targetZone = zoneId || zones[0]?.zoneId;
+    if (!targetZone) {
+      setErrorMsg('Không xác định được Zone của lịch cần gỡ bỏ.');
+      return;
+    }
     try {
       await controlService.archiveSchedule(targetZone, scheduleId);
+      setErrorMsg(null);
       setNotification('Đã gỡ bỏ lịch tưới định kỳ!');
       await loadData();
       setTimeout(() => setNotification(null), 3000);
     } catch (err) {
-      console.error(err);
+      setErrorMsg(`Không gỡ bỏ được lịch tưới: ${extractApiError(err)}`);
     }
   };
 
@@ -184,6 +190,16 @@ export const SchedulesAutomationPage: React.FC = () => {
         </div>
       )}
 
+      {errorMsg && (
+        <div role="alert" className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertCircle size={16} className="text-rose-600 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+          <button type="button" onClick={() => setErrorMsg(null)} className="text-rose-600 hover:text-rose-800 font-semibold">Đóng</button>
+        </div>
+      )}
+
       {/* Schedules Section */}
       <div className="p-5 bg-white border border-slate-200 rounded-xl shadow-xs space-y-4">
         <div className="flex items-center justify-between">
@@ -209,7 +225,12 @@ export const SchedulesAutomationPage: React.FC = () => {
                   </button>
                 </div>
               </div>
-              <div className="text-xs text-slate-600">{sch.zoneName || 'Nhà màng'} - {sch.actuatorName || 'Van tưới tự động'}</div>
+              <div className="text-xs text-slate-600 flex flex-wrap items-center gap-2">
+                <span>{sch.zoneName || 'Nhà màng'} - {sch.actuatorName || 'Van tưới tự động'}</span>
+                <span className={sch.plantingSeasonName || sch.seasonName ? 'inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-800 border border-emerald-200' : 'inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600 border border-slate-200'}>
+                  {sch.plantingSeasonName || sch.seasonName ? `Vụ: ${sch.plantingSeasonName || sch.seasonName}` : 'Lịch chung của Zone'}
+                </span>
+              </div>
               <div className="text-xs text-slate-500 flex items-center justify-between pt-2 border-t border-slate-200 font-mono">
                 <span>Khởi chạy: <strong className="text-slate-900">{sch.startTime} ({sch.durationMinutes} phút)</strong></span>
                 <span>Lặp lại: <strong className="text-emerald-700">{Array.isArray(sch.daysOfWeek) && sch.daysOfWeek.length > 0 ? sch.daysOfWeek.join(', ') : 'Hằng ngày'}</strong></span>

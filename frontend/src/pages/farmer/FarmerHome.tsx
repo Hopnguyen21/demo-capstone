@@ -5,8 +5,10 @@ import { useAuth } from '@/app/providers/AuthContext';
 import { alertService, farmerService, supportService, telemetryService, controlService, cloudinaryService } from '../../services';
 import { Alert, Zone } from '../../types';
 import { Button, Modal } from '../../components/ui/BaseUI';
+import { PaginationBar } from '../../components/ui/PaginationBar';
 import { dueLabel, DUE_TONE_CLASS as TONE } from '../../utils/dueLabel';
 import { zoneCropLabel, zoneStageLabel } from '../../utils/zoneCrop';
+import { YIELD_QUALITY_GRADES } from '../../utils/harvest';
 import {
   Sprout, CheckSquare, ShieldAlert, Power, ClipboardList, Gauge,
   AlertTriangle, CheckCircle2, Clock, MapPin, Calendar, Droplets,
@@ -40,19 +42,44 @@ export const FarmerHome: React.FC = () => {
   // Quick Action Modal: Nộp kết quả công việc
   const [completingTask, setCompletingTask] = useState<any | null>(null);
   const [resultNotes, setResultNotes] = useState('');
+  const [harvestKg, setHarvestKg] = useState('');
+  const [harvestGrade, setHarvestGrade] = useState('');
+  const [harvestKgError, setHarvestKgError] = useState<string | null>(null);
   const [taskPhotos, setTaskPhotos] = useState<string[]>([]);
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
   const [isSubmittingTask, setIsSubmittingTask] = useState(false);
+  const [completeError, setCompleteError] = useState<string | null>(null);
+  const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
   const [taskFeedback, setTaskFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Quick Action Modal: Tưới thủ công nhanh
   const [isIrrigationModalOpen, setIsIrrigationModalOpen] = useState(false);
   const [selectedIrrigationZoneId, setSelectedIrrigationZoneId] = useState<string>('');
   const [zoneActuators, setZoneActuators] = useState<any[]>([]);
+  const [isLoadingActuators, setIsLoadingActuators] = useState(false);
   const [selectedActuatorId, setSelectedActuatorId] = useState<string>('');
   const [irrigationMinutes, setIrrigationMinutes] = useState<number>(5);
   const [isActuatorBusy, setIsActuatorBusy] = useState(false);
   const [irrigationSuccessMessage, setIrrigationSuccessMessage] = useState<string | null>(null);
+  const [irrigationError, setIrrigationError] = useState<string | null>(null);
+
+  const closeCompleteModal = () => {
+    if (isSubmittingTask || isUploadingPhoto) return;
+    setCompletingTask(null);
+    setResultNotes('');
+    setHarvestKg('');
+    setHarvestGrade('');
+    setHarvestKgError(null);
+    setCompleteError(null);
+    setTaskPhotos([]);
+  };
+
+  const closeIrrigationModal = () => {
+    if (isActuatorBusy) return;
+    setIsIrrigationModalOpen(false);
+    setIrrigationSuccessMessage(null);
+    setIrrigationError(null);
+  };
 
   const farmId = user?.farmId || selectedFarmId;
   const currentFarm = authFarms.find(f => f.farmId === farmId);
@@ -112,20 +139,41 @@ export const FarmerHome: React.FC = () => {
 
   // Khi mở modal tưới, nạp danh sách thiết bị rơ-le/bơm của Zone được chọn
   useEffect(() => {
+    if (!isIrrigationModalOpen) return;
     const targetZoneId = selectedIrrigationZoneId || (zones.find(z => z.canControl)?.zoneId ?? zones[0]?.zoneId);
-    if (!targetZoneId) return;
+    if (!targetZoneId) {
+      setZoneActuators([]);
+      setSelectedActuatorId('');
+      setIsLoadingActuators(false);
+      return;
+    }
     if (!selectedIrrigationZoneId) setSelectedIrrigationZoneId(targetZoneId);
 
+    let active = true;
+    setIsLoadingActuators(true);
+    setIrrigationError(null);
     controlService.getActuators(targetZoneId).then((acts: any) => {
+      if (!active) return;
       const list = Array.isArray(acts) ? acts : (acts?.value || []);
-      const controllable = list.filter((a: any) => a.actuatorType === 'PUMP' || a.actuatorType === 'VALVE' || a.name?.toLowerCase().includes('bơm') || a.name?.toLowerCase().includes('tưới'));
-      setZoneActuators(controllable.length > 0 ? controllable : list);
-      if (controllable.length > 0 && !selectedActuatorId) {
-        setSelectedActuatorId(controllable[0].actuatorId);
-      } else if (list.length > 0 && !selectedActuatorId) {
-        setSelectedActuatorId(list[0].actuatorId);
+      const candidates = list.filter((a: any) => {
+        const t = String(a.actuatorType || '').toLowerCase();
+        const n = String(a.name || '').toLowerCase();
+        return a.isIrrigationActuator === true ||
+          t.includes('pump') || t.includes('water') || t.includes('valve') || t.includes('mist') || t.includes('sprayer') || t.includes('irrigation') ||
+          n.includes('bơm') || n.includes('tưới') || n.includes('phun sương');
+      });
+      setZoneActuators(candidates);
+      if (candidates.length > 0) {
+        setSelectedActuatorId(prev => candidates.some((a: any) => a.actuatorId === prev) ? prev : candidates[0].actuatorId);
+      } else {
+        setSelectedActuatorId('');
       }
-    }).catch(() => setZoneActuators([]));
+    }).catch(() => {
+      if (active) { setZoneActuators([]); setSelectedActuatorId(''); }
+    }).finally(() => {
+      if (active) setIsLoadingActuators(false);
+    });
+    return () => { active = false; };
   }, [selectedIrrigationZoneId, zones, isIrrigationModalOpen]);
 
   // Phân loại công việc
@@ -145,6 +193,13 @@ export const FarmerHome: React.FC = () => {
     if (taskFilter === 'DONE') return doneTasks;
     return myTasks;
   }, [taskFilter, todoTasks, reviewTasks, doneTasks, myTasks]);
+  const [taskPage, setTaskPage] = useState(1);
+  const taskPageSize = 6;
+  useEffect(() => {
+    setTaskPage(1);
+  }, [taskFilter]);
+  const safeTaskPage = Math.min(taskPage, Math.max(1, Math.ceil(displayedTasks.length / taskPageSize)));
+  const pagedTasks = displayedTasks.slice((safeTaskPage - 1) * taskPageSize, safeTaskPage * taskPageSize);
 
   const openAlerts = useMemo(() => alerts.filter(a => a.status === 'OPEN'), [alerts]);
   const filteredZones = useMemo(() => {
@@ -158,12 +213,17 @@ export const FarmerHome: React.FC = () => {
 
   // Thao tác nhanh với công việc
   const handleQuickTaskAction = async (task: any, action: 'Accept' | 'Start') => {
+    const id = task.taskId || task.id;
+    if (busyTaskId) return;
+    setBusyTaskId(id);
     try {
-      await supportService.updateTask(task.farmId || farmId, task.taskId || task.id, { action });
+      await supportService.updateTask(task.farmId || farmId, id, { action });
       setTaskFeedback({ type: 'success', message: action === 'Accept' ? 'Đã nhận việc thành công!' : 'Đã bắt đầu công việc!' });
       await loadData();
     } catch (err: any) {
       setTaskFeedback({ type: 'error', message: err?.response?.data?.detail || err?.message || 'Có lỗi xảy ra khi cập nhật công việc.' });
+    } finally {
+      setBusyTaskId(null);
     }
   };
 
@@ -203,23 +263,49 @@ export const FarmerHome: React.FC = () => {
     }
   };
 
+  const validateHarvestKg = (raw: string): string | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed.replace(',', '.'));
+    if (!Number.isFinite(n) || n <= 0 || n > 999_999_999) {
+      return 'Số kg phải lớn hơn 0 và tối đa 999.999.999 kg.';
+    }
+    return null;
+  };
+
   const handleCompleteTask = async () => {
     if (!completingTask) return;
+    const isHarvestTask = completingTask.taskType === 'Harvesting' && Boolean(completingTask.plantingSeasonId);
+    let parsedHarvestKg: number | undefined;
+    if (isHarvestTask && harvestKg.trim()) {
+      const err = validateHarvestKg(harvestKg);
+      if (err) {
+        setHarvestKgError(err);
+        return;
+      }
+      parsedHarvestKg = Number(harvestKg.trim().replace(',', '.'));
+    }
     setIsSubmittingTask(true);
+    setCompleteError(null);
     setTaskFeedback(null);
     try {
       await supportService.updateTask(completingTask.farmId || farmId, completingTask.taskId || completingTask.id, {
         action: 'Complete',
         result: resultNotes.trim() || 'Hoàn thành công việc theo quy trình thực địa.',
-        imageUrls: taskPhotos.length > 0 ? taskPhotos : undefined
+        imageUrls: taskPhotos.length > 0 ? taskPhotos : undefined,
+        harvestedKg: parsedHarvestKg,
+        harvestQualityGrade: parsedHarvestKg != null ? (harvestGrade || undefined) : undefined,
       });
       setTaskFeedback({ type: 'success', message: 'Đã nộp kết quả công việc kèm ảnh báo cáo! Chờ chủ trang trại kiểm tra và phê duyệt.' });
       setCompletingTask(null);
       setResultNotes('');
+      setHarvestKg('');
+      setHarvestGrade('');
+      setHarvestKgError(null);
       setTaskPhotos([]);
       await loadData();
     } catch (err: any) {
-      setTaskFeedback({ type: 'error', message: err?.response?.data?.detail || err?.message || 'Không thể nộp kết quả. Vui lòng thử lại.' });
+      setCompleteError(err?.response?.data?.detail || err?.message || 'Không thể nộp kết quả. Vui lòng thử lại.');
     } finally {
       setIsSubmittingTask(false);
     }
@@ -230,6 +316,7 @@ export const FarmerHome: React.FC = () => {
     if (!selectedActuatorId || !selectedIrrigationZoneId) return;
     setIsActuatorBusy(true);
     setIrrigationSuccessMessage(null);
+    setIrrigationError(null);
     try {
       await controlService.toggleActuator(selectedIrrigationZoneId, selectedActuatorId, 'ON', irrigationMinutes);
       setIrrigationSuccessMessage(`Đã bật thiết bị tưới trong ${irrigationMinutes} phút. Hệ thống sẽ tự động ngắt an toàn khi hết giờ.`);
@@ -238,7 +325,7 @@ export const FarmerHome: React.FC = () => {
         setIsIrrigationModalOpen(false);
       }, 2500);
     } catch (err: any) {
-      alert(err?.response?.data?.detail || 'Không thể kích hoạt thiết bị tưới. Vui lòng kiểm tra kết nối trạm.');
+      setIrrigationError(err?.response?.data?.detail || 'Không thể kích hoạt thiết bị tưới. Vui lòng kiểm tra kết nối trạm.');
     } finally {
       setIsActuatorBusy(false);
     }
@@ -493,34 +580,39 @@ export const FarmerHome: React.FC = () => {
               <span>Phát hiện {openAlerts.length} cảnh báo vi phạm ngưỡng vi khí hậu tại nhà màng!</span>
             </div>
             <Button size="sm" variant="danger" onClick={() => navigate('/farmer/alerts')}>
-              Kiểm tra ngay ➔
+              Kiểm tra ngay <ChevronRight size={14} className="ml-1" aria-hidden="true" />
             </Button>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-            {openAlerts.slice(0, 3).map((a, idx) => (
-              <div key={a.alertId || idx} className="p-2.5 bg-white rounded-xl border border-rose-200 text-xs space-y-1">
-                <div className="flex items-center justify-between font-bold text-slate-900">
-                  <span className="truncate">{a.zoneName || 'Khu vực'}</span>
-                  <span className="text-[10px] text-rose-700 px-1.5 py-0.2 bg-rose-100 rounded">
-                    {a.severity || 'Cảnh báo'}
-                  </span>
+            {openAlerts.slice(0, 3).map((a, idx) => {
+              const sevLabel = a.severity === 'CRITICAL' ? 'Nghiêm trọng' : a.severity === 'WARNING' ? 'Cảnh báo' : a.severity === 'INFO' ? 'Thông tin' : 'Cảnh báo';
+              return (
+                <div key={a.alertId || idx} className="p-2.5 bg-white rounded-xl border border-rose-200 text-xs space-y-1">
+                  <div className="flex items-center justify-between gap-2 font-bold text-slate-900">
+                    <span className="truncate">{a.zoneName || 'Khu vực'}</span>
+                    <span className="text-[10px] text-rose-700 px-1.5 py-0.5 bg-rose-100 rounded shrink-0">
+                      {sevLabel}
+                    </span>
+                  </div>
+                  <p className="text-slate-600 line-clamp-1">{a.message || a.title}</p>
                 </div>
-                <p className="text-slate-600 line-clamp-1">{a.message || a.title}</p>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
 
       {/* Feedback Toast */}
       {taskFeedback && (
-        <div className={`p-4 rounded-xl border flex items-center justify-between text-xs font-semibold ${taskFeedback.type === 'success' ? 'bg-emerald-50 text-emerald-900 border-emerald-300' : 'bg-rose-50 text-rose-900 border-rose-300'
+        <div role={taskFeedback.type === 'error' ? 'alert' : 'status'} className={`p-4 rounded-xl border flex items-center justify-between text-xs font-semibold ${taskFeedback.type === 'success' ? 'bg-emerald-50 text-emerald-900 border-emerald-300' : 'bg-rose-50 text-rose-900 border-rose-300'
           }`}>
           <div className="flex items-center gap-2">
-            {taskFeedback.type === 'success' ? <CheckCircle2 size={16} className="text-[#119653]" /> : <AlertTriangle size={16} className="text-rose-600" />}
+            {taskFeedback.type === 'success' ? <CheckCircle2 size={16} className="text-[#119653]" aria-hidden="true" /> : <AlertTriangle size={16} className="text-rose-600" aria-hidden="true" />}
             <span>{taskFeedback.message}</span>
           </div>
-          <button onClick={() => setTaskFeedback(null)} className="text-slate-500 hover:text-slate-800 ml-4 font-bold">×</button>
+          <button type="button" aria-label="Đóng thông báo" onClick={() => setTaskFeedback(null)} className="p-1.5 text-slate-500 hover:text-slate-800 ml-4 rounded-lg hover:bg-black/5">
+            <X size={14} aria-hidden="true" />
+          </button>
         </div>
       )}
 
@@ -528,9 +620,9 @@ export const FarmerHome: React.FC = () => {
       <div className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-6 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
           <div>
-            <div className="flex items-center gap-2">
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#119653] text-white font-mono">
-                TASK WORKSPACE
+            <div className="flex items-center flex-wrap gap-2">
+              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#119653] text-white">
+                VIỆC THỰC ĐỊA
               </span>
               <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
                 <ClipboardList className="text-[#119653]" size={20} /> Công việc Thực địa của Nông dân
@@ -584,8 +676,9 @@ export const FarmerHome: React.FC = () => {
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {displayedTasks.map((t) => {
+          <>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {pagedTasks.map((t) => {
               const due = dueLabel(t.dueAtUtc ?? t.dueDate);
               const statusStr = String(t.status || '').toLowerCase();
               const isOverdue = statusStr === 'overdue' || due.tone === 'late';
@@ -621,6 +714,11 @@ export const FarmerHome: React.FC = () => {
                       <span className="flex items-center gap-1 text-slate-700 font-sans font-semibold">
                         <MapPin size={12} className="text-[#119653]" /> {t.zoneName || 'Khu vực'}
                       </span>
+                      {t.plantingSeasonName && (
+                        <span className="inline-flex items-center gap-1 font-sans text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
+                          <Sprout size={11} /> {t.plantingSeasonName}
+                        </span>
+                      )}
                       {t.createdAtUtc && (
                         <span className="flex items-center gap-1 text-[11px] text-slate-400">
                           <Calendar size={11} /> {new Date(t.createdAtUtc).toLocaleDateString('vi-VN')}
@@ -640,31 +738,44 @@ export const FarmerHome: React.FC = () => {
                       {isOverdue && !isReview && !isApproved && <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-100 text-rose-900 border border-rose-200 ml-1">Quá hạn</span>}
                     </div>
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
                       {isPending && (
-                        <Button size="sm" onClick={() => handleQuickTaskAction(t, 'Accept')}>
-                          <CheckCircle2 size={13} className="mr-1" /> Nhận việc
+                        <Button size="sm" disabled={busyTaskId === (t.taskId || t.id)} onClick={() => handleQuickTaskAction(t, 'Accept')}>
+                          <CheckCircle2 size={13} className="mr-1" aria-hidden="true" /> {busyTaskId === (t.taskId || t.id) ? 'Đang xử lý...' : 'Nhận việc'}
                         </Button>
                       )}
                       {isAccepted && (
-                        <Button size="sm" onClick={() => handleQuickTaskAction(t, 'Start')}>
-                          <Play size={13} className="mr-1" /> Bắt đầu làm
+                        <Button size="sm" disabled={busyTaskId === (t.taskId || t.id)} onClick={() => handleQuickTaskAction(t, 'Start')}>
+                          <Play size={13} className="mr-1" aria-hidden="true" /> {busyTaskId === (t.taskId || t.id) ? 'Đang xử lý...' : 'Bắt đầu làm'}
                         </Button>
                       )}
-                      {(isInProgress || isOverdue) && !isReview && !isApproved && (
-                        <Button size="sm" onClick={() => { setCompletingTask(t); setResultNotes(''); }}>
-                          <Send size={13} className="mr-1" /> Nộp kết quả
+                      {isInProgress && !isReview && !isApproved && (
+                        <Button size="sm" onClick={() => { setCompletingTask(t); setResultNotes(''); setHarvestKg(''); setHarvestGrade(''); setHarvestKgError(null); setCompleteError(null); setTaskPhotos([]); }}>
+                          <Send size={13} className="mr-1" aria-hidden="true" /> Nộp kết quả
                         </Button>
+                      )}
+                      {statusStr === 'overdue' && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 px-2 py-1 rounded-lg">
+                          <Clock size={12} aria-hidden="true" /> Chờ chủ trại gia hạn
+                        </span>
                       )}
                       <Button size="sm" variant="ghost" onClick={() => navigate(`/farmer/tasks?taskId=${t.taskId || t.id}`)}>
-                        Chi tiết ➔
+                        Chi tiết <ChevronRight size={13} className="ml-0.5" aria-hidden="true" />
                       </Button>
                     </div>
                   </div>
                 </div>
               );
             })}
-          </div>
+            </div>
+            <PaginationBar
+              page={safeTaskPage}
+              pageSize={taskPageSize}
+              totalItems={displayedTasks.length}
+              onPageChange={setTaskPage}
+              itemLabel="công việc"
+            />
+          </>
         )}
       </div>
 
@@ -672,9 +783,9 @@ export const FarmerHome: React.FC = () => {
       <div className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-6 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
           <div>
-            <div className="flex items-center gap-2">
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#119653] text-white font-mono">
-                ASSIGNED GREENHOUSES
+            <div className="flex items-center flex-wrap gap-2">
+              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#119653] text-white">
+                KHU VỰC PHỤ TRÁCH
               </span>
               <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
                 <Sprout className="text-[#119653]" size={20} /> Khu vực đất trồng Phân công Kỹ thuật ({zones.length})
@@ -773,16 +884,16 @@ export const FarmerHome: React.FC = () => {
                           <Gauge size={10} className="text-violet-500" /> pH / EC
                         </span>
                         <strong className="text-slate-900 font-bold block text-sm">
-                          {r?.ph ? `${r.ph.value} ${r.ph.unit}` : '6.4 pH'}
+                          {r?.ph ? `${r.ph.value} ${r.ph.unit}` : (r?.loaded ? 'Chưa có số đo' : '...')}
                         </strong>
                       </div>
                     </div>
                   </div>
 
                   {/* Actions */}
-                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
-                    <Button size="sm" variant="outline" onClick={() => navigate(`/farmer/zones`)}>
-                      Bản đồ GIS ➔
+                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
+                    <Button size="sm" variant="outline" onClick={() => navigate(`/farmer/zones?zoneId=${z.zoneId}`)}>
+                      <Sprout size={13} className="mr-1" aria-hidden="true" /> Mùa vụ &amp; Khu vực <ChevronRight size={13} className="ml-0.5" aria-hidden="true" />
                     </Button>
                     {z.canControl && (
                       <Button
@@ -806,23 +917,38 @@ export const FarmerHome: React.FC = () => {
       {/* ─── MODAL 1: NỘP KẾT QUẢ CÔNG VIỆC NHANH ─── */}
       <Modal
         isOpen={Boolean(completingTask)}
-        onClose={() => setCompletingTask(null)}
+        onClose={closeCompleteModal}
+        canClose={!isSubmittingTask && !isUploadingPhoto}
         title="Nộp Kết Quả Công Việc Thực Địa"
       >
         <div className="space-y-4">
+          {completeError && (
+            <div role="alert" className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 font-medium flex items-start gap-2">
+              <AlertTriangle size={15} className="text-rose-600 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{completeError}</span>
+            </div>
+          )}
           <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs space-y-1">
             <h4 className="font-bold text-emerald-950">{completingTask?.title}</h4>
             <p className="text-emerald-800">{completingTask?.description || 'Kiểm tra và thực hiện công việc được giao tại khu vực.'}</p>
-            <div className="text-[11px] text-emerald-700 flex items-center gap-1">
-              <MapPin size={11} /> {completingTask?.zoneName || 'Khu vực'}
+            <div className="text-[11px] text-emerald-700 flex items-center flex-wrap gap-2">
+              <span className="inline-flex items-center gap-1">
+                <MapPin size={11} aria-hidden="true" /> {completingTask?.zoneName || 'Khu vực'}
+              </span>
+              {completingTask?.plantingSeasonName && (
+                <span className="inline-flex items-center gap-1 font-semibold px-2 py-0.5 rounded-full bg-white text-emerald-800 border border-emerald-200">
+                  <Sprout size={11} aria-hidden="true" /> {completingTask.plantingSeasonName}
+                </span>
+              )}
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-slate-800 mb-1">
-              Mô tả kết quả đã làm & Ghi chú thực địa: *
+            <label htmlFor="quick-result-notes" className="block text-xs font-bold text-slate-800 mb-1">
+              Mô tả kết quả đã làm &amp; Ghi chú thực địa (không bắt buộc):
             </label>
             <textarea
+              id="quick-result-notes"
               rows={3}
               value={resultNotes}
               onChange={e => setResultNotes(e.target.value)}
@@ -830,6 +956,68 @@ export const FarmerHome: React.FC = () => {
               className="w-full p-2.5 border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-[#119653] focus:outline-hidden"
             />
           </div>
+
+          {/* Việc thu hoạch gắn mùa vụ: nhập số kg & phân loại để tự tạo đợt thu hoạch cho vụ */}
+          {completingTask?.taskType === 'Harvesting' && Boolean(completingTask?.plantingSeasonId) && (
+            <div className="space-y-2.5 p-3.5 bg-emerald-50/50 border border-emerald-200 rounded-xl">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-emerald-900 inline-flex items-center gap-1.5">
+                  <Sprout size={14} className="text-[#119653]" aria-hidden="true" /> Ghi nhận sản lượng thu hoạch
+                </span>
+                <span className="text-[11px] text-emerald-700">Không bắt buộc nếu chưa cân</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label htmlFor="quick-harvest-kg" className="block text-xs font-semibold text-slate-800 mb-1">
+                    Số kg đã thu hoạch
+                  </label>
+                  <input
+                    id="quick-harvest-kg"
+                    type="number"
+                    inputMode="decimal"
+                    min="0.01"
+                    step="0.01"
+                    value={harvestKg}
+                    aria-invalid={Boolean(harvestKgError)}
+                    aria-describedby={harvestKgError ? 'quick-harvest-kg-err' : 'quick-harvest-kg-help'}
+                    onChange={e => {
+                      setHarvestKg(e.target.value);
+                      if (harvestKgError) setHarvestKgError(validateHarvestKg(e.target.value));
+                    }}
+                    onBlur={e => setHarvestKgError(validateHarvestKg(e.target.value))}
+                    placeholder="VD: 64.5"
+                    className={`w-full p-2 border rounded-lg text-xs bg-white tabular-nums focus:ring-2 focus:outline-hidden ${harvestKgError
+                      ? 'border-rose-400 focus:ring-rose-500'
+                      : 'border-slate-300 focus:ring-[#119653]'
+                      }`}
+                  />
+                  {harvestKgError ? (
+                    <p id="quick-harvest-kg-err" role="alert" className="text-[11px] text-rose-600 font-medium mt-1">
+                      {harvestKgError}
+                    </p>
+                  ) : (
+                    <p id="quick-harvest-kg-help" className="text-[11px] text-slate-500 mt-1">
+                      Tự động tạo đợt thu hoạch cho mùa vụ này.
+                    </p>
+                  )}
+                </div>
+                <div>
+                  <label htmlFor="quick-harvest-grade" className="block text-xs font-semibold text-slate-800 mb-1">
+                    Phân loại chất lượng
+                  </label>
+                  <select
+                    id="quick-harvest-grade"
+                    value={harvestGrade}
+                    onChange={e => setHarvestGrade(e.target.value)}
+                    className="w-full p-2 border border-slate-300 rounded-lg text-xs bg-white focus:ring-2 focus:ring-[#119653] focus:outline-hidden"
+                  >
+                    <option value="">Chưa phân loại</option>
+                    {YIELD_QUALITY_GRADES.map(g => <option key={g} value={g}>{g}</option>)}
+                  </select>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Chụp hình & Tải ảnh báo cáo */}
           <div className="space-y-2">
@@ -871,11 +1059,12 @@ export const FarmerHome: React.FC = () => {
                     <img src={url} alt={`Ảnh ${idx + 1}`} className="w-14 h-14 object-cover" />
                     <button
                       type="button"
+                      aria-label={`Xóa ảnh minh chứng ${idx + 1}`}
                       onClick={() => setTaskPhotos(prev => prev.filter((_, i) => i !== idx))}
-                      className="absolute top-0.5 right-0.5 p-1 bg-rose-600 text-white rounded-full opacity-85 hover:opacity-100 transition-opacity"
+                      className="absolute top-0.5 right-0.5 p-1.5 bg-rose-600 text-white rounded-full opacity-90 hover:opacity-100 transition-opacity"
                       title="Xóa ảnh này"
                     >
-                      <X size={10} />
+                      <X size={11} aria-hidden="true" />
                     </button>
                   </div>
                 ))}
@@ -884,8 +1073,8 @@ export const FarmerHome: React.FC = () => {
           </div>
 
           <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-            <Button variant="ghost" onClick={() => { setCompletingTask(null); setTaskPhotos([]); }}>Hủy bỏ</Button>
-            <Button disabled={isSubmittingTask || isUploadingPhoto} onClick={handleCompleteTask}>
+            <Button variant="ghost" disabled={isSubmittingTask || isUploadingPhoto} onClick={closeCompleteModal}>Hủy bỏ</Button>
+            <Button disabled={isSubmittingTask || isUploadingPhoto || Boolean(harvestKgError)} onClick={handleCompleteTask}>
               {isSubmittingTask ? 'Đang gửi...' : 'Xác nhận Nộp Kết Quả'}
             </Button>
           </div>
@@ -895,23 +1084,31 @@ export const FarmerHome: React.FC = () => {
       {/* ─── MODAL 2: TƯỚI THỦ CÔNG NHANH ─── */}
       <Modal
         isOpen={isIrrigationModalOpen}
-        onClose={() => setIsIrrigationModalOpen(false)}
+        onClose={closeIrrigationModal}
+        canClose={!isActuatorBusy}
         title="Kích Hoạt Tưới Thủ Công An Toàn"
       >
         <div className="space-y-4">
           <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs space-y-1 text-amber-900">
             <div className="flex items-center gap-1.5 font-bold">
-              <ShieldCheck size={14} className="text-amber-700" />
-              <span>Cơ chế bảo vệ máy bơm & cây trồng:</span>
+              <ShieldCheck size={14} className="text-amber-700" aria-hidden="true" />
+              <span>Cơ chế bảo vệ máy bơm &amp; cây trồng:</span>
             </div>
             <p className="text-[11px]">
               Tối đa 15 phút cho mỗi lượt tưới thủ công. Hệ thống IoT sẽ gửi lệnh ngắt tự động sau khi hết thời gian hẹn giờ.
             </p>
           </div>
 
+          {irrigationError && (
+            <div role="alert" className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 font-medium flex items-start gap-2">
+              <AlertTriangle size={15} className="text-rose-600 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{irrigationError}</span>
+            </div>
+          )}
+
           {irrigationSuccessMessage && (
-            <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-xl text-xs text-emerald-900 font-bold flex items-center gap-2">
-              <CheckCircle2 size={16} className="text-[#119653]" />
+            <div role="status" className="p-3 bg-emerald-50 border border-emerald-300 rounded-xl text-xs text-emerald-900 font-bold flex items-center gap-2">
+              <CheckCircle2 size={16} className="text-[#119653]" aria-hidden="true" />
               <span>{irrigationSuccessMessage}</span>
             </div>
           )}
@@ -933,9 +1130,14 @@ export const FarmerHome: React.FC = () => {
 
           <div>
             <label className="block text-xs font-bold text-slate-800 mb-1">Chọn Thiết bị Rơ-le / Bơm:</label>
-            {zoneActuators.length === 0 ? (
-              <p className="text-xs text-slate-500 italic p-2 bg-slate-50 rounded-lg">
-                Đang tìm thiết bị điều khiển trong khu vực này...
+            {isLoadingActuators ? (
+              <div role="status" className="flex items-center gap-2 text-xs text-slate-500 p-2.5 bg-slate-50 rounded-lg">
+                <Loader2 size={14} className="animate-spin text-emerald-600" aria-hidden="true" />
+                <span>Đang tìm thiết bị điều khiển trong khu vực này...</span>
+              </div>
+            ) : zoneActuators.length === 0 ? (
+              <p className="text-xs text-slate-600 p-2.5 bg-slate-50 border border-slate-200 rounded-lg">
+                Khu vực này chưa có thiết bị rơ-le/bơm điều khiển khả dụng.
               </p>
             ) : (
               <select
@@ -962,7 +1164,7 @@ export const FarmerHome: React.FC = () => {
                   key={min}
                   type="button"
                   onClick={() => setIrrigationMinutes(min)}
-                  className={`flex-1 py-1.5 rounded-lg text-xs font-bold border transition-all ${irrigationMinutes === min
+                  className={`flex-1 py-2 rounded-lg text-xs font-bold border transition-all ${irrigationMinutes === min
                       ? 'bg-[#119653] text-white border-[#119653]'
                       : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
                     }`}
@@ -974,7 +1176,7 @@ export const FarmerHome: React.FC = () => {
           </div>
 
           <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-            <Button variant="ghost" onClick={() => setIsIrrigationModalOpen(false)}>Đóng</Button>
+            <Button variant="ghost" disabled={isActuatorBusy} onClick={closeIrrigationModal}>Đóng</Button>
             <Button
               disabled={isActuatorBusy || !selectedActuatorId}
               onClick={handleTriggerIrrigation}

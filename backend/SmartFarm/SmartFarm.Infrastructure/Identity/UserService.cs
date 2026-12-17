@@ -134,6 +134,11 @@ internal sealed class UserService(
         }
 
         user.PasswordHash = passwordHasher.HashPassword(user, command.NewPassword);
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        var activeSessions = await dbContext.RefreshTokens
+            .Where(x => x.AppUserId == userId && x.RevokedAtUtc == null)
+            .ToListAsync(cancellationToken);
+        foreach (var s in activeSessions) s.RevokedAtUtc = now;
         await dbContext.SaveChangesAsync(cancellationToken);
     }
 
@@ -273,7 +278,12 @@ internal sealed class UserService(
         user.Status = command.Status;
         if (command.TenantId.HasValue) user.TenantId = command.TenantId.Value;
         if (command.FarmId.HasValue) user.FarmId = command.FarmId.Value;
-        user.UpdatedAtUtc = timeProvider.GetUtcNow().UtcDateTime;
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        user.UpdatedAtUtc = now;
+        var activeSessions = await dbContext.RefreshTokens
+            .Where(x => x.AppUserId == targetUserId && x.RevokedAtUtc == null)
+            .ToListAsync(cancellationToken);
+        foreach (var s in activeSessions) s.RevokedAtUtc = now;
 
         await dbContext.SaveChangesAsync(cancellationToken);
         return ToDetailView(user);
@@ -333,7 +343,12 @@ internal sealed class UserService(
         user.FailedLoginAttempts = 0;
         user.LockedUntilUtc = null;
         if (user.Status == AccountStatus.Locked) user.Status = AccountStatus.Active;
-        user.UpdatedAtUtc = timeProvider.GetUtcNow().UtcDateTime;
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        user.UpdatedAtUtc = now;
+        var activeSessions = await dbContext.RefreshTokens
+            .Where(x => x.AppUserId == targetUserId && x.RevokedAtUtc == null)
+            .ToListAsync(cancellationToken);
+        foreach (var s in activeSessions) s.RevokedAtUtc = now;
 
         await dbContext.SaveChangesAsync(cancellationToken);
     }

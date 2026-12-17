@@ -186,6 +186,34 @@ public sealed class PlantingSeasonsController(ICropGrowthService service) : Cont
     // API catalog #43
     [HttpGet("api/v1/zones/{zoneId:guid}/planting-seasons/{seasonId:guid}")]
     public async Task<ActionResult<PlantingSeasonView>> Get(Guid zoneId, Guid seasonId, CancellationToken ct) => Ok(await service.GetSeasonAsync(User.GetUserId(), User.GetOptionalTenantId() ?? Guid.Empty, zoneId, seasonId, ct));
+    // API catalog extension SEASON-ACTIVITY-01 (#43).
+    [HttpGet("api/v1/zones/{zoneId:guid}/planting-seasons/{seasonId:guid}/activity"), Authorize(Roles = "FarmOwner,Farmer")]
+    public async Task<ActionResult<SeasonActivityView>> Activity(Guid zoneId, Guid seasonId, CancellationToken ct,
+        [FromQuery] SeasonActivityCategory? category = null, [FromQuery, Range(0, int.MaxValue - 100)] int offset = 0,
+        [FromQuery, Range(1, 100)] int limit = 30, [FromQuery] FarmTaskType? taskType = null,
+        [FromQuery, StringLength(200)] string? excludeCategories = null)
+    {
+        List<SeasonActivityCategory>? excluded = null;
+        if (!string.IsNullOrWhiteSpace(excludeCategories))
+        {
+            excluded = [];
+            foreach (var raw in excludeCategories.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (Enum.TryParse<SeasonActivityCategory>(raw, ignoreCase: true, out var parsed) && Enum.IsDefined(parsed))
+                    excluded.Add(parsed);
+            }
+        }
+        return Ok(await service.GetSeasonActivityAsync(User.GetUserId(), User.GetTenantId(), zoneId, seasonId, category, taskType, offset, limit, ct, excluded));
+    }
+
+    // API catalog extension SEASON-ACTIVITY-PILOT (#43).
+    [HttpGet("api/v1/zones/{zoneId:guid}/planting-seasons/{seasonId:guid}/activity-pilot"), Authorize(Roles = "FarmOwner,Farmer")]
+    public async Task<ActionResult<SeasonActivityView>> ActivityPilot(Guid zoneId, Guid seasonId, CancellationToken ct,
+        [FromQuery] SeasonActivityCategory? category = null, [FromQuery, Range(0, int.MaxValue - 100)] int offset = 0,
+        [FromQuery, Range(1, 100)] int limit = 30, [FromQuery] FarmTaskType? taskType = null,
+        [FromQuery, StringLength(160)] string? cursor = null) =>
+        Ok(await service.GetSeasonActivityPilotAsync(User.GetUserId(), User.GetTenantId(), zoneId, seasonId, category, taskType, offset, limit, cursor, ct));
+
     // API catalog #44
     [HttpPut("api/v1/zones/{zoneId:guid}/planting-seasons/{seasonId:guid}/stage"), Authorize(Roles = "FarmOwner")]
     public async Task<ActionResult<PlantingSeasonView>> Stage(Guid zoneId, Guid seasonId, TransitionStageRequest request, CancellationToken ct) => Ok(await service.TransitionStageAsync(User.GetUserId(), User.GetTenantId(), zoneId, seasonId, new(request.GrowthStageId, request.Notes), ct));
@@ -211,6 +239,23 @@ public sealed class PlantingSeasonsController(ICropGrowthService service) : Cont
     public async Task<ActionResult<SeasonIrrigationCalendarView>> ResetIrrigationDay(Guid zoneId, Guid seasonId, int dayNumber, CancellationToken ct) =>
         Ok(await service.ResetSeasonIrrigationAsync(User.GetUserId(), User.GetTenantId(), zoneId, seasonId, dayNumber, ct));
 
+    // Đợt thu hoạch: tổng sản lượng của vụ = tổng các đợt.
+    [HttpGet("api/v1/zones/{zoneId:guid}/planting-seasons/{seasonId:guid}/harvests"), Authorize(Roles = "FarmOwner,Farmer")]
+    public async Task<ActionResult<SeasonHarvestView>> Harvests(Guid zoneId, Guid seasonId, CancellationToken ct) =>
+        Ok(await service.GetSeasonHarvestsAsync(User.GetUserId(), User.GetTenantId(), zoneId, seasonId, ct));
+
+    [HttpPost("api/v1/zones/{zoneId:guid}/planting-seasons/{seasonId:guid}/harvests"), Authorize(Roles = "FarmOwner,Farmer")]
+    public async Task<ActionResult<SeasonHarvestView>> AddHarvest(Guid zoneId, Guid seasonId, SaveHarvestRequest request, CancellationToken ct) =>
+        Ok(await service.AddSeasonHarvestAsync(User.GetUserId(), User.GetTenantId(), zoneId, seasonId, request.ToCommand(), ct));
+
+    [HttpPut("api/v1/zones/{zoneId:guid}/planting-seasons/{seasonId:guid}/harvests/{batchId:guid}"), Authorize(Roles = "FarmOwner,Farmer")]
+    public async Task<ActionResult<SeasonHarvestView>> UpdateHarvest(Guid zoneId, Guid seasonId, Guid batchId, SaveHarvestRequest request, CancellationToken ct) =>
+        Ok(await service.UpdateSeasonHarvestAsync(User.GetUserId(), User.GetTenantId(), zoneId, seasonId, batchId, request.ToCommand(), ct));
+
+    [HttpDelete("api/v1/zones/{zoneId:guid}/planting-seasons/{seasonId:guid}/harvests/{batchId:guid}"), Authorize(Roles = "FarmOwner,Farmer")]
+    public async Task<ActionResult<SeasonHarvestView>> DeleteHarvest(Guid zoneId, Guid seasonId, Guid batchId, CancellationToken ct) =>
+        Ok(await service.DeleteSeasonHarvestAsync(User.GetUserId(), User.GetTenantId(), zoneId, seasonId, batchId, ct));
+
     // Yield entry endpoint
     [HttpPut("api/v1/zones/{zoneId:guid}/planting-seasons/{seasonId:guid}/yield"), Authorize(Roles = "FarmOwner,Farmer")]
     public async Task<ActionResult<PlantingSeasonView>> RecordYield(Guid zoneId, Guid seasonId, RecordYieldRequest request, CancellationToken ct) => Ok(await service.RecordSeasonYieldAsync(User.GetUserId(), User.GetTenantId(), zoneId, seasonId, new(request.ActualYieldKg, request.ActualEndDate, request.Notes, request.MarkCompleted), ct));
@@ -229,8 +274,17 @@ public sealed class BulkCreateSeasonsRequest
 }
 public sealed class CreateSeasonRequest { public Guid CropId { get; init; } public Guid? VarietyId { get; init; } public Guid GrowthProfileId { get; init; } public Guid? FarmingSeasonId { get; init; } public bool SetZoneCrop { get; init; } [Required, StringLength(200)] public string Name { get; init; } = ""; public DateOnly StartDate { get; init; } public DateOnly ExpectedEndDate { get; init; } internal CreatePlantingSeasonCommand ToCommand() => new(CropId, VarietyId, GrowthProfileId, Name, StartDate, ExpectedEndDate, FarmingSeasonId, SetZoneCrop); }
 public sealed class TransitionStageRequest { public Guid GrowthStageId { get; init; } [StringLength(1000)] public string? Notes { get; init; } }
-public sealed class CloseSeasonRequest { public DateOnly ActualEndDate { get; init; } [Range(typeof(decimal), "0", "999999999")] public decimal? ActualYieldKg { get; init; } [StringLength(1000)] public string? Notes { get; init; } }
-public sealed class RecordYieldRequest { [Range(typeof(decimal), "0", "999999999")] public decimal ActualYieldKg { get; init; } public DateOnly? ActualEndDate { get; init; } [StringLength(1000)] public string? Notes { get; init; } public bool MarkCompleted { get; init; } }
+public sealed class CloseSeasonRequest { public DateOnly ActualEndDate { get; init; } [Range(typeof(decimal), "0", "999999999", ParseLimitsInInvariantCulture = true, ConvertValueInInvariantCulture = true)] public decimal? ActualYieldKg { get; init; } [StringLength(1000)] public string? Notes { get; init; } }
+public sealed class SaveHarvestRequest
+{
+    public DateOnly HarvestDate { get; init; }
+    [Range(typeof(decimal), "0.01", "999999999", ParseLimitsInInvariantCulture = true, ConvertValueInInvariantCulture = true)] public decimal QuantityKg { get; init; }
+    [StringLength(100)] public string? QualityGrade { get; init; }
+    [StringLength(1000)] public string? Notes { get; init; }
+    public Guid? FarmTaskId { get; init; }
+    public SaveSeasonHarvestCommand ToCommand() => new(HarvestDate, QuantityKg, QualityGrade, Notes, FarmTaskId);
+}
+public sealed class RecordYieldRequest { [Range(typeof(decimal), "0", "999999999", ParseLimitsInInvariantCulture = true, ConvertValueInInvariantCulture = true)] public decimal ActualYieldKg { get; init; } public DateOnly? ActualEndDate { get; init; } [StringLength(1000)] public string? Notes { get; init; } public bool MarkCompleted { get; init; } }
 
 public sealed class IrrigationSessionRequest
 {

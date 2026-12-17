@@ -22,11 +22,11 @@ export const SafetyInterlockRulesCard: React.FC<SafetyInterlockRulesCardProps> =
           <div className="flex items-center gap-2">
             <ShieldCheck className="text-emerald-600" size={20} />
             <h3 className="text-base font-bold text-slate-900">
-              Quy tắc An toàn & Khóa liên động Phần cứng (Failsafe & Interlock)
+              Quy tắc An toàn &amp; Khóa liên động Phần cứng
             </h3>
           </div>
           <p className="text-xs text-slate-600 mt-1">
-            {isEmergencyStopActive ? 'Đang khóa vận hành khẩn cấp. Kiểm tra tình trạng thiết bị rồi cho phép hoạt động lại.' : 'Các liên động được kiểm tra ở máy chủ; lịch tưới tuân theo ngưỡng mưa cấu hình.'}
+            {isEmergencyStopActive ? 'Đang khóa vận hành khẩn cấp. Kiểm tra tình trạng thiết bị rồi cho phép hoạt động lại.' : 'Các liên động được kiểm tra ở máy chủ; khi xác suất mưa đạt ngưỡng sẽ gửi thông báo cảnh báo (không chặn tưới).'}
           </p>
         </div>
 
@@ -38,7 +38,7 @@ export const SafetyInterlockRulesCard: React.FC<SafetyInterlockRulesCardProps> =
             </Button>
           ) : (
             <Button variant="danger" size="md" className="font-bold shadow-md" onClick={onEmergencyStopAll}>
-              <AlertOctagon size={16} className="mr-1.5" /> DỪNG KHẨN CẤP (STOP ALL)
+              <AlertOctagon size={16} className="mr-1.5" aria-hidden="true" /> DỪNG KHẨN CẤP TOÀN BỘ
             </Button>
           )}
         </div>
@@ -66,12 +66,12 @@ export const SafetyInterlockRulesCard: React.FC<SafetyInterlockRulesCardProps> =
         <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-[10px] font-mono font-bold px-2 py-0.5 bg-emerald-100 text-emerald-900 rounded border border-emerald-200">
-              TỰ NGẮT FAILSAFE
+              TỰ NGẮT AN TOÀN
             </span>
             <span className="w-2 h-2 rounded-full bg-emerald-500" />
           </div>
           <h4 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-            <Clock size={14} className="text-emerald-600" /> Failsafe Hardware Timer
+            <Clock size={14} className="text-emerald-600" aria-hidden="true" /> Hẹn giờ tự ngắt phần cứng
           </h4>
           <p className="text-[11px] text-slate-600 leading-relaxed">
             Timer phần cứng bắt buộc tối đa 30 phút/lần. Tự ngắt rơ-le an toàn ngay cả khi mất kết nối Internet.
@@ -87,10 +87,10 @@ export const SafetyInterlockRulesCard: React.FC<SafetyInterlockRulesCardProps> =
             <span className="w-2 h-2 rounded-full bg-sky-500" />
           </div>
           <h4 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-            <CloudRain size={14} className="text-sky-600" /> Rain Delay Hoãn Lịch
+            <CloudRain size={14} className="text-sky-600" /> Cảnh báo mưa khi tưới
           </h4>
           <p className="text-[11px] text-slate-600 leading-relaxed">
-            Tự động hoãn các lịch tưới định kỳ nếu dự báo thời tiết có xác suất mưa &ge; {rainPct}% trong 3 giờ tới.
+            Gửi thông báo cảnh báo cho chủ trang trại và nông dân nếu dự báo xác suất mưa &ge; {rainPct}% khi bật bơm tưới (không chặn lệnh tưới).
           </p>
         </div>
 

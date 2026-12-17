@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Data;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
@@ -91,6 +92,18 @@ public class BackupService : IBackupService
     ];
 
     public static readonly string[] RequiredCoreTables = SupportedScopeTables;
+
+    /// <summary>
+    /// Các bảng có trong bản sao mới. Bản sao cũ chỉ được phép bỏ qua bảng chưa có dữ liệu ở đích.
+    /// </summary>
+    public static readonly string[] OptionalScopeTables =
+    [
+        "SeasonHarvestBatches", "DeviceComponents",
+        "SeasonIrrigationPlans", "SeasonIrrigationDays", "SeasonIrrigationSessions",
+        "GrowthStageIrrigationSessions", "SeasonActivityIndexes"
+    ];
+
+    private static bool IsKnownTable(string name) => SupportedScopeTables.Contains(name) || OptionalScopeTables.Contains(name);
 
     private readonly SmartFarmDbContext _dbContext;
     private readonly IConfiguration _configuration;
@@ -332,7 +345,7 @@ public class BackupService : IBackupService
             }
 
             var extraPayloadTables = tablesPayload.EnumerateObject()
-                .Where(p => !SupportedScopeTables.Contains(p.Name))
+                .Where(p => !IsKnownTable(p.Name))
                 .Select(p => p.Name)
                 .ToList();
             if (extraPayloadTables.Count > 0)
@@ -366,6 +379,7 @@ public class BackupService : IBackupService
             var restoredRecordCount = 0;
 
             await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
+            await EnsureLegacyBackupCanRestoreAsync(tablesPayload, ct);
             try
             {
                 restoredRecordCount = await ApplyRestorationPayloadAsync(tablesPayload, admin.Id, restoredTables, ct);
@@ -423,7 +437,7 @@ public class BackupService : IBackupService
         try
         {
             // Gather all operational and domain data, explicitly excluding secrets
-            var snapshot = await ExtractDatabaseSnapshotAsync(ct);
+            var snapshot = await CaptureConsistentSnapshotAsync(ct);
 
             // Serialize data payload to UTF-8 bytes
             var dataJsonBytes = JsonSerializer.SerializeToUtf8Bytes(snapshot.Tables, JsonOpts);
@@ -678,7 +692,7 @@ public class BackupService : IBackupService
 
                 // Check manifest table set against SupportedScopeTables
                 var missingManifestTables = SupportedScopeTables.Where(t => !manifest.TableRecordCounts.ContainsKey(t)).ToList();
-                var extraManifestTables = manifest.TableRecordCounts.Keys.Where(t => !SupportedScopeTables.Contains(t)).ToList();
+                var extraManifestTables = manifest.TableRecordCounts.Keys.Where(t => !IsKnownTable(t)).ToList();
 
                 var warnings = new List<string>();
                 if (missingManifestTables.Count > 0)
@@ -719,7 +733,7 @@ public class BackupService : IBackupService
                 }
 
                 var extraPayloadTables = root.EnumerateObject()
-                    .Where(p => !SupportedScopeTables.Contains(p.Name))
+                    .Where(p => !IsKnownTable(p.Name))
                     .Select(p => p.Name)
                     .ToList();
                 if (extraPayloadTables.Count > 0)
@@ -808,6 +822,38 @@ public class BackupService : IBackupService
         return doc.RootElement.Clone();
     }
 
+    private async Task EnsureLegacyBackupCanRestoreAsync(JsonElement tables, CancellationToken ct)
+    {
+        if (OptionalScopeTables.All(name => tables.TryGetProperty(name, out _))) return;
+
+        if (_dbContext.Database.IsNpgsql())
+        {
+            await _dbContext.Database.ExecuteSqlRawAsync("""
+                LOCK TABLE control_schedule_events, device_components, growth_stage_irrigation_sessions,
+                    season_harvest_batches, season_harvest_records, season_irrigation_plan_events,
+                    season_irrigation_plans, season_irrigation_days, season_irrigation_sessions
+                IN SHARE ROW EXCLUSIVE MODE
+                """, ct);
+        }
+
+        var populatedMissingTables = new List<string>();
+        async Task CheckAsync<T>(string name, DbSet<T> rows) where T : class
+        {
+            if (!tables.TryGetProperty(name, out _) && await rows.AnyAsync(ct)) populatedMissingTables.Add(name);
+        }
+
+        await CheckAsync("SeasonActivityIndexes", _dbContext.SeasonActivityIndexes);
+        await CheckAsync("DeviceComponents", _dbContext.DeviceComponents);
+        await CheckAsync("GrowthStageIrrigationSessions", _dbContext.GrowthStageIrrigationSessions);
+        await CheckAsync("SeasonHarvestBatches", _dbContext.SeasonHarvestBatches);
+        await CheckAsync("SeasonIrrigationPlans", _dbContext.SeasonIrrigationPlans);
+        await CheckAsync("SeasonIrrigationDays", _dbContext.SeasonIrrigationDays);
+        await CheckAsync("SeasonIrrigationSessions", _dbContext.SeasonIrrigationSessions);
+
+        if (populatedMissingTables.Count > 0)
+            throw new RequestValidationException("backup", $"Bản sao không chứa các bảng đang có dữ liệu: {string.Join(", ", populatedMissingTables)}. Chọn bản sao đầy đủ hoặc khôi phục vào cơ sở dữ liệu riêng.");
+    }
+
     protected virtual async Task<int> ApplyRestorationPayloadAsync(
         JsonElement tables,
         Guid currentAdminUserId,
@@ -827,6 +873,7 @@ public class BackupService : IBackupService
         _dbContext.Alerts.RemoveRange(await _dbContext.Alerts.ToListAsync(ct));
         _dbContext.AlertRuleEvaluationStates.RemoveRange(await _dbContext.AlertRuleEvaluationStates.ToListAsync(ct));
         _dbContext.AlertRules.RemoveRange(await _dbContext.AlertRules.ToListAsync(ct));
+        _dbContext.SeasonActivityIndexes.RemoveRange(await _dbContext.SeasonActivityIndexes.ToListAsync(ct));
         _dbContext.ActuatorCommandEvents.RemoveRange(await _dbContext.ActuatorCommandEvents.ToListAsync(ct));
         _dbContext.ActuatorCommands.RemoveRange(await _dbContext.ActuatorCommands.ToListAsync(ct));
         _dbContext.ControlSchedules.RemoveRange(await _dbContext.ControlSchedules.ToListAsync(ct));
@@ -844,6 +891,8 @@ public class BackupService : IBackupService
         _dbContext.DeviceDiagnosticJobs.RemoveRange(await _dbContext.DeviceDiagnosticJobs.ToListAsync(ct));
         _dbContext.DeviceConnectionTests.RemoveRange(await _dbContext.DeviceConnectionTests.ToListAsync(ct));
         _dbContext.DeviceAssignmentHistory.RemoveRange(await _dbContext.DeviceAssignmentHistory.ToListAsync(ct));
+        // Linh kiện phụ của thiết bị tham chiếu thiết bị và vật tư kho (Restrict): xóa trước cả hai.
+        _dbContext.DeviceComponents.RemoveRange(await _dbContext.DeviceComponents.ToListAsync(ct));
         _dbContext.DeviceActuators.RemoveRange(await _dbContext.DeviceActuators.ToListAsync(ct));
         _dbContext.DeviceSensors.RemoveRange(await _dbContext.DeviceSensors.ToListAsync(ct));
         _dbContext.Devices.RemoveRange(await _dbContext.Devices.ToListAsync(ct));
@@ -858,17 +907,31 @@ public class BackupService : IBackupService
         _dbContext.ZoneContracts.RemoveRange(await _dbContext.ZoneContracts.ToListAsync(ct));
         _dbContext.FarmTaskAssignments.RemoveRange(await _dbContext.FarmTaskAssignments.ToListAsync(ct));
         _dbContext.FarmTaskHistory.RemoveRange(await _dbContext.FarmTaskHistory.ToListAsync(ct));
+        // Đợt thu hoạch tham chiếu công việc và vụ: xóa trước cả hai.
+        _dbContext.SeasonHarvestBatches.RemoveRange(await _dbContext.SeasonHarvestBatches.ToListAsync(ct));
         _dbContext.FarmTasks.RemoveRange(await _dbContext.FarmTasks.ToListAsync(ct));
         _dbContext.FarmInvitations.RemoveRange(await _dbContext.FarmInvitations.ToListAsync(ct));
         _dbContext.UserZoneAccesses.RemoveRange(await _dbContext.UserZoneAccesses.ToListAsync(ct));
         _dbContext.SeasonStageTransitions.RemoveRange(await _dbContext.SeasonStageTransitions.ToListAsync(ct));
         _dbContext.SeasonAppliedRequirements.RemoveRange(await _dbContext.SeasonAppliedRequirements.ToListAsync(ct));
+        _dbContext.SeasonIrrigationSessions.RemoveRange(await _dbContext.SeasonIrrigationSessions.ToListAsync(ct));
+        _dbContext.SeasonIrrigationDays.RemoveRange(await _dbContext.SeasonIrrigationDays.ToListAsync(ct));
+        _dbContext.SeasonIrrigationPlans.RemoveRange(await _dbContext.SeasonIrrigationPlans.ToListAsync(ct));
         _dbContext.PlantingSeasons.RemoveRange(await _dbContext.PlantingSeasons.ToListAsync(ct));
         _dbContext.FarmingSeasons.RemoveRange(await _dbContext.FarmingSeasons.ToListAsync(ct));
+        // Các bảng tài chính / kho / hội thoại AI / mã giảm giá có khóa ngoại Restrict tới Tenant/Farm/Zone/AppUser.
+        _dbContext.Bills.RemoveRange(await _dbContext.Bills.ToListAsync(ct));
+        _dbContext.StockInDetails.RemoveRange(await _dbContext.StockInDetails.ToListAsync(ct));
+        _dbContext.StockIns.RemoveRange(await _dbContext.StockIns.ToListAsync(ct));
+        _dbContext.StockOutDetails.RemoveRange(await _dbContext.StockOutDetails.ToListAsync(ct));
+        _dbContext.StockOuts.RemoveRange(await _dbContext.StockOuts.ToListAsync(ct));
+        _dbContext.AiConversations.RemoveRange(await _dbContext.AiConversations.ToListAsync(ct));
+        _dbContext.DiscountCodes.RemoveRange(await _dbContext.DiscountCodes.ToListAsync(ct));
         _dbContext.Zones.RemoveRange(await _dbContext.Zones.ToListAsync(ct));
         _dbContext.Fields.RemoveRange(await _dbContext.Fields.ToListAsync(ct));
         _dbContext.Farms.RemoveRange(await _dbContext.Farms.ToListAsync(ct));
         _dbContext.EnvironmentalRequirements.RemoveRange(await _dbContext.EnvironmentalRequirements.ToListAsync(ct));
+        _dbContext.GrowthStageIrrigationSessions.RemoveRange(await _dbContext.GrowthStageIrrigationSessions.ToListAsync(ct));
         _dbContext.GrowthStages.RemoveRange(await _dbContext.GrowthStages.ToListAsync(ct));
         _dbContext.GrowthProfiles.RemoveRange(await _dbContext.GrowthProfiles.ToListAsync(ct));
         _dbContext.CropVarieties.RemoveRange(await _dbContext.CropVarieties.ToListAsync(ct));
@@ -877,7 +940,11 @@ public class BackupService : IBackupService
         _dbContext.DeviceModelDefinitions.RemoveRange(await _dbContext.DeviceModelDefinitions.ToListAsync(ct));
         _dbContext.PlatformHardwareItems.RemoveRange(await _dbContext.PlatformHardwareItems.ToListAsync(ct));
         _dbContext.PlatformSettings.RemoveRange(await _dbContext.PlatformSettings.ToListAsync(ct));
-        _dbContext.AgricultureKnowledgeChunks.RemoveRange(await _dbContext.AgricultureKnowledgeChunks.ToListAsync(ct));
+        // Chỉ lấy khóa: nạp cả thực thể sẽ đọc cột embedding, lỗi khi cột là text (máy chưa cài pgvector).
+        // Giữ DocumentId để EF biết chunk phụ thuộc tài liệu và xóa chunk trước; thiếu nó EF có thể xóa tài liệu trước,
+        // CSDL cascade xóa luôn chunk, rồi lệnh xóa chunk ảnh hưởng 0 dòng và báo lỗi tương tranh.
+        var chunkKeys = await _dbContext.AgricultureKnowledgeChunks.AsNoTracking().Select(c => new { c.Id, c.DocumentId }).ToListAsync(ct);
+        _dbContext.AgricultureKnowledgeChunks.RemoveRange(chunkKeys.Select(k => new AgricultureKnowledgeChunk { Id = k.Id, DocumentId = k.DocumentId }));
         _dbContext.AgricultureDocuments.RemoveRange(await _dbContext.AgricultureDocuments.ToListAsync(ct));
 
         // Delete users except current admin
@@ -899,10 +966,13 @@ public class BackupService : IBackupService
             if (tenants.Count > 0)
             {
                 await _dbContext.Tenants.AddRangeAsync(tenants, ct);
-                await _dbContext.SaveChangesAsync(ct);
+                await _dbContext.SaveRestoredChangesAsync(ct);
                 totalRestored += tenants.Count;
             }
         }
+
+        // Farmers can reference their farm when the user row is inserted.
+        totalRestored += await RestoreTableAsync(_dbContext.Farms, tables, "Farms", restoredTables, ct);
 
         // Level 1: AppUsers (with password security preservation)
         if (tables.TryGetProperty("AppUsers", out var uProp))
@@ -948,14 +1018,15 @@ public class BackupService : IBackupService
             if (usersToAdd.Count > 0)
             {
                 await _dbContext.AppUsers.AddRangeAsync(usersToAdd, ct);
-                await _dbContext.SaveChangesAsync(ct);
+                await _dbContext.SaveRestoredChangesAsync(ct);
                 restoredTables.Add("AppUsers");
                 totalRestored += usersToAdd.Count;
             }
         }
 
-        // Crops & Profiles
+        // Crops & Varieties before GrowthProfiles (GrowthProfile.VarietyId -> CropVarieties)
         totalRestored += await RestoreTableAsync(_dbContext.Crops, tables, "Crops", restoredTables, ct);
+        totalRestored += await RestoreTableAsync(_dbContext.CropVarieties, tables, "CropVarieties", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.GrowthProfiles, tables, "GrowthProfiles", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.PlatformSettings, tables, "PlatformSettings", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.PlatformHardwareItems, tables, "PlatformHardwareItems", restoredTables, ct);
@@ -963,9 +1034,8 @@ public class BackupService : IBackupService
         totalRestored += await RestoreTableAsync(_dbContext.AgricultureDocuments, tables, "AgricultureDocuments", restoredTables, ct);
 
         // Level 2
-        totalRestored += await RestoreTableAsync(_dbContext.CropVarieties, tables, "CropVarieties", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.GrowthStages, tables, "GrowthStages", restoredTables, ct);
-        totalRestored += await RestoreTableAsync(_dbContext.Farms, tables, "Farms", restoredTables, ct);
+        totalRestored += await RestoreTableAsync(_dbContext.GrowthStageIrrigationSessions, tables, "GrowthStageIrrigationSessions", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.DeviceModelCapabilities, tables, "DeviceModelCapabilities", restoredTables, ct);
 
         // Level 3
@@ -975,10 +1045,10 @@ public class BackupService : IBackupService
         // Level 4
         totalRestored += await RestoreTableAsync(_dbContext.Zones, tables, "Zones", restoredTables, ct);
 
-        // Level 5
-        totalRestored += await RestoreTableAsync(_dbContext.DeploymentRequests, tables, "DeploymentRequests", restoredTables, ct);
+        // Level 5 (FarmingSeasons & PlantingSeasons must precede DeploymentRequests due to FK planting_season_id)
         totalRestored += await RestoreTableAsync(_dbContext.FarmingSeasons, tables, "FarmingSeasons", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.PlantingSeasons, tables, "PlantingSeasons", restoredTables, ct);
+        totalRestored += await RestoreTableAsync(_dbContext.DeploymentRequests, tables, "DeploymentRequests", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.Gateways, tables, "Gateways", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.InventoryItems, tables, "InventoryItems", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.FarmTasks, tables, "FarmTasks", restoredTables, ct);
@@ -996,11 +1066,16 @@ public class BackupService : IBackupService
         totalRestored += await RestoreTableAsync(_dbContext.DeviceDepreciations, tables, "DeviceDepreciations", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.FarmTaskAssignments, tables, "FarmTaskAssignments", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.FarmTaskHistory, tables, "FarmTaskHistory", restoredTables, ct);
+        totalRestored += await RestoreTableAsync(_dbContext.SeasonHarvestBatches, tables, "SeasonHarvestBatches", restoredTables, ct);
+        totalRestored += await RestoreTableAsync(_dbContext.SeasonIrrigationPlans, tables, "SeasonIrrigationPlans", restoredTables, ct);
+        totalRestored += await RestoreTableAsync(_dbContext.SeasonIrrigationDays, tables, "SeasonIrrigationDays", restoredTables, ct);
+        totalRestored += await RestoreTableAsync(_dbContext.SeasonIrrigationSessions, tables, "SeasonIrrigationSessions", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.FarmInvitations, tables, "FarmInvitations", restoredTables, ct);
 
         // Level 7
         totalRestored += await RestoreTableAsync(_dbContext.DeviceSensors, tables, "DeviceSensors", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.DeviceActuators, tables, "DeviceActuators", restoredTables, ct);
+        totalRestored += await RestoreTableAsync(_dbContext.DeviceComponents, tables, "DeviceComponents", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.DeviceAssignmentHistory, tables, "DeviceAssignmentHistory", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.DeviceConnectionTests, tables, "DeviceConnectionTests", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.DeviceDiagnosticJobs, tables, "DeviceDiagnosticJobs", restoredTables, ct);
@@ -1016,27 +1091,47 @@ public class BackupService : IBackupService
         totalRestored += await RestoreTableAsync(_dbContext.ServiceRequestHistories, tables, "ServiceRequestHistories", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.DeviceReplacements, tables, "DeviceReplacements", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.ServiceRequestQuotations, tables, "ServiceRequestQuotations", restoredTables, ct);
-        totalRestored += await RestoreTableAsync(_dbContext.ActuatorCommands, tables, "ActuatorCommands", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.AlertRules, tables, "AlertRules", restoredTables, ct);
 
         // Level 9
         totalRestored += await RestoreTableAsync(_dbContext.ServiceRequestQuotationItems, tables, "ServiceRequestQuotationItems", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.ServiceRequestPayments, tables, "ServiceRequestPayments", restoredTables, ct);
-        totalRestored += await RestoreTableAsync(_dbContext.ActuatorCommandEvents, tables, "ActuatorCommandEvents", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.AlertRuleEvaluationStates, tables, "AlertRuleEvaluationStates", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.Alerts, tables, "Alerts", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.AlertHistoryEvents, tables, "AlertHistoryEvents", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.AiConsultationRequests, tables, "AiConsultationRequests", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.AiRecommendations, tables, "AiRecommendations", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.AiRecommendationDecisions, tables, "AiRecommendationDecisions", restoredTables, ct);
+        // ActuatorCommands reference Alerts and AiRecommendations, so restore them after both.
+        totalRestored += await RestoreTableAsync(_dbContext.ActuatorCommands, tables, "ActuatorCommands", restoredTables, ct);
+        totalRestored += await RestoreTableAsync(_dbContext.ActuatorCommandEvents, tables, "ActuatorCommandEvents", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.Notifications, tables, "Notifications", restoredTables, ct);
         totalRestored += await RestoreTableAsync(_dbContext.FinanceTransactions, tables, "FinanceTransactions", restoredTables, ct);
+        if (tables.TryGetProperty("SeasonActivityIndexes", out var seasonIndexProp))
+        {
+            if (!restoredTables.Contains("SeasonActivityIndexes")) restoredTables.Add("SeasonActivityIndexes");
+            var indexRows = JsonSerializer.Deserialize<List<SeasonActivityIndex>>(seasonIndexProp.GetRawText(), JsonOpts) ?? [];
+            if (indexRows.Count > 0)
+            {
+                var existingKeys = (await _dbContext.SeasonActivityIndexes.AsNoTracking()
+                    .Select(x => new { x.Kind, x.SourceId, x.ScopeId })
+                    .ToListAsync(ct)).ToHashSet();
+                var toInsert = indexRows.Where(x => !existingKeys.Contains(new { x.Kind, x.SourceId, x.ScopeId })).ToList();
+                if (toInsert.Count > 0)
+                {
+                    await _dbContext.SeasonActivityIndexes.AddRangeAsync(toInsert, ct);
+                    await _dbContext.SaveChangesAsync(ct);
+                    totalRestored += toInsert.Count;
+                }
+            }
+        }
 
         // Agriculture Knowledge Chunks with Vector handling
         if (tables.TryGetProperty("AgricultureKnowledgeChunks", out var chunkProp))
         {
             if (!restoredTables.Contains("AgricultureKnowledgeChunks")) restoredTables.Add("AgricultureKnowledgeChunks");
             var chunkRecords = JsonSerializer.Deserialize<List<ChunkBackupRecord>>(chunkProp.GetRawText(), JsonOpts) ?? [];
+            var embeddingAsText = await EmbeddingStoredAsTextAsync(ct);
             var chunksToAdd = chunkRecords.Select(c => new AgricultureKnowledgeChunk
             {
                 Id = c.Id,
@@ -1050,21 +1145,32 @@ public class BackupService : IBackupService
                 Keywords = c.Keywords,
                 Status = c.Status,
                 CreatedAtUtc = c.CreatedAtUtc,
-                Embedding = c.EmbeddingFloats != null ? new Vector(c.EmbeddingFloats) : null
+                // Cột text (chưa có pgvector) không nhận tham số kiểu vector: chèn trống rồi ghi dạng chữ bên dưới.
+                Embedding = !embeddingAsText && c.EmbeddingFloats != null ? new Vector(c.EmbeddingFloats) : null
             }).ToList();
 
             if (chunksToAdd.Count > 0)
             {
                 await _dbContext.AgricultureKnowledgeChunks.AddRangeAsync(chunksToAdd, ct);
-                await _dbContext.SaveChangesAsync(ct);
+                await _dbContext.SaveRestoredChangesAsync(ct);
                 totalRestored += chunksToAdd.Count;
+            }
+
+            if (embeddingAsText)
+            {
+                foreach (var record in chunkRecords.Where(c => c.EmbeddingFloats is { Length: > 0 }))
+                {
+                    var literal = "[" + string.Join(",", record.EmbeddingFloats!.Select(v => v.ToString("R", System.Globalization.CultureInfo.InvariantCulture))) + "]";
+                    await _dbContext.Database.ExecuteSqlRawAsync(
+                        "UPDATE agriculture_knowledge_chunks SET embedding = {0} WHERE id = {1}", [literal, record.Id], ct);
+                }
             }
         }
 
         return totalRestored;
     }
 
-    private static async Task<int> RestoreTableAsync<T>(
+    private async Task<int> RestoreTableAsync<T>(
         DbSet<T> dbSet,
         JsonElement tables,
         string tableName,
@@ -1082,11 +1188,21 @@ public class BackupService : IBackupService
             if (items != null && items.Count > 0)
             {
                 await dbSet.AddRangeAsync(items, ct);
-                await dbSet.Entry(items[0]).Context.SaveChangesAsync(ct);
+                await _dbContext.SaveRestoredChangesAsync(ct);
                 return items.Count;
             }
         }
         return 0;
+    }
+
+    private async Task<DatabaseSnapshot> CaptureConsistentSnapshotAsync(CancellationToken ct)
+    {
+        if (!_dbContext.Database.IsNpgsql()) return await ExtractDatabaseSnapshotAsync(ct);
+
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        var snapshot = await ExtractDatabaseSnapshotAsync(ct);
+        await transaction.CommitAsync(ct);
+        return snapshot;
     }
 
     private async Task<DatabaseSnapshot> ExtractDatabaseSnapshotAsync(CancellationToken ct)
@@ -1118,6 +1234,8 @@ public class BackupService : IBackupService
         recordCounts["GrowthProfiles"] = profiles.Count;
 
         var stages = await _dbContext.GrowthStages.AsNoTracking().ToListAsync(ct);
+        var stageIrrigationSessions = await _dbContext.GrowthStageIrrigationSessions.AsNoTracking().ToListAsync(ct);
+        recordCounts["GrowthStageIrrigationSessions"] = stageIrrigationSessions.Count;
         recordCounts["GrowthStages"] = stages.Count;
 
         var requirements = await _dbContext.EnvironmentalRequirements.AsNoTracking().ToListAsync(ct);
@@ -1146,6 +1264,9 @@ public class BackupService : IBackupService
 
         var actuators = await _dbContext.DeviceActuators.AsNoTracking().ToListAsync(ct);
         recordCounts["DeviceActuators"] = actuators.Count;
+
+        var deviceComponents = await _dbContext.DeviceComponents.AsNoTracking().ToListAsync(ct);
+        recordCounts["DeviceComponents"] = deviceComponents.Count;
 
         var deviceAssignments = await _dbContext.DeviceAssignmentHistory.AsNoTracking().ToListAsync(ct);
         recordCounts["DeviceAssignmentHistory"] = deviceAssignments.Count;
@@ -1221,6 +1342,8 @@ public class BackupService : IBackupService
 
         var schedules = await _dbContext.ControlSchedules.AsNoTracking().ToListAsync(ct);
         recordCounts["ControlSchedules"] = schedules.Count;
+        var seasonActivityIndexes = await _dbContext.SeasonActivityIndexes.AsNoTracking().ToListAsync(ct);
+        recordCounts["SeasonActivityIndexes"] = seasonActivityIndexes.Count;
 
         var autoRules = await _dbContext.AutoControlRules.AsNoTracking().ToListAsync(ct);
         recordCounts["AutoControlRules"] = autoRules.Count;
@@ -1258,6 +1381,15 @@ public class BackupService : IBackupService
         var taskHistories = await _dbContext.FarmTaskHistory.AsNoTracking().ToListAsync(ct);
         recordCounts["FarmTaskHistory"] = taskHistories.Count;
 
+        var harvestBatches = await _dbContext.SeasonHarvestBatches.AsNoTracking().ToListAsync(ct);
+        recordCounts["SeasonHarvestBatches"] = harvestBatches.Count;
+        var irrigationPlans = await _dbContext.SeasonIrrigationPlans.AsNoTracking().ToListAsync(ct);
+        recordCounts["SeasonIrrigationPlans"] = irrigationPlans.Count;
+        var irrigationDays = await _dbContext.SeasonIrrigationDays.AsNoTracking().ToListAsync(ct);
+        recordCounts["SeasonIrrigationDays"] = irrigationDays.Count;
+        var irrigationSessions = await _dbContext.SeasonIrrigationSessions.AsNoTracking().ToListAsync(ct);
+        recordCounts["SeasonIrrigationSessions"] = irrigationSessions.Count;
+
         var taskAssignments = await _dbContext.FarmTaskAssignments.AsNoTracking().ToListAsync(ct);
         recordCounts["FarmTaskAssignments"] = taskAssignments.Count;
 
@@ -1288,19 +1420,36 @@ public class BackupService : IBackupService
         var docs = await _dbContext.AgricultureDocuments.AsNoTracking().ToListAsync(ct);
         recordCounts["AgricultureDocuments"] = docs.Count;
 
-        var chunks = await _dbContext.AgricultureKnowledgeChunks.AsNoTracking().Select(c => new ChunkBackupRecord(
-            c.Id,
-            c.DocumentId,
-            c.ChunkIndex,
-            c.Content,
-            c.PageNumber,
-            c.SectionTitle,
-            c.Topic,
-            c.CropTags,
-            c.Keywords,
-            c.Status,
-            c.CreatedAtUtc,
-            c.Embedding != null ? c.Embedding.ToArray() : null)).ToListAsync(ct);
+        List<ChunkBackupRecord> chunks;
+        if (await EmbeddingStoredAsTextAsync(ct))
+        {
+            // Máy chưa cài pgvector: cột embedding là text, EF không đọc được thành Vector.
+            // Lấy các cột thường qua EF, còn embedding đọc dạng chữ bằng SQL rồi chuyển lại thành mảng số.
+            var rows = await _dbContext.AgricultureKnowledgeChunks.AsNoTracking().Select(c => new ChunkBackupRecord(
+                c.Id, c.DocumentId, c.ChunkIndex, c.Content, c.PageNumber, c.SectionTitle, c.Topic,
+                c.CropTags, c.Keywords, c.Status, c.CreatedAtUtc, null)).ToListAsync(ct);
+            var embeddings = (await _dbContext.Database.SqlQueryRaw<EmbeddingTextRow>(
+                    "SELECT id AS \"Id\", embedding::text AS \"Embedding\" FROM agriculture_knowledge_chunks WHERE embedding IS NOT NULL")
+                .ToListAsync(ct))
+                .ToDictionary(x => x.Id, x => ParseEmbeddingText(x.Embedding));
+            chunks = rows.Select(r => embeddings.TryGetValue(r.Id, out var values) && values is not null ? r with { EmbeddingFloats = values } : r).ToList();
+        }
+        else
+        {
+            chunks = await _dbContext.AgricultureKnowledgeChunks.AsNoTracking().Select(c => new ChunkBackupRecord(
+                c.Id,
+                c.DocumentId,
+                c.ChunkIndex,
+                c.Content,
+                c.PageNumber,
+                c.SectionTitle,
+                c.Topic,
+                c.CropTags,
+                c.Keywords,
+                c.Status,
+                c.CreatedAtUtc,
+                c.Embedding != null ? c.Embedding.ToArray() : null)).ToListAsync(ct);
+        }
         recordCounts["AgricultureKnowledgeChunks"] = chunks.Count;
 
         var tables = new Dictionary<string, object>
@@ -1311,6 +1460,7 @@ public class BackupService : IBackupService
             ["CropVarieties"] = varieties,
             ["GrowthProfiles"] = profiles,
             ["GrowthStages"] = stages,
+            ["GrowthStageIrrigationSessions"] = stageIrrigationSessions,
             ["EnvironmentalRequirements"] = requirements,
             ["Farms"] = farms,
             ["Fields"] = fields,
@@ -1320,6 +1470,7 @@ public class BackupService : IBackupService
             ["Devices"] = devices,
             ["DeviceSensors"] = sensors,
             ["DeviceActuators"] = actuators,
+            ["DeviceComponents"] = deviceComponents,
             ["DeviceAssignmentHistory"] = deviceAssignments,
             ["DeviceConnectionTests"] = connectionTests,
             ["DeviceDiagnosticJobs"] = diagnosticJobs,
@@ -1345,6 +1496,7 @@ public class BackupService : IBackupService
             ["Alerts"] = alerts,
             ["AlertHistoryEvents"] = alertEvents,
             ["ControlSchedules"] = schedules,
+            ["SeasonActivityIndexes"] = seasonActivityIndexes,
             ["AutoControlRules"] = autoRules,
             ["ActuatorCommands"] = commands,
             ["ActuatorCommandEvents"] = commandEvents,
@@ -1357,6 +1509,10 @@ public class BackupService : IBackupService
             ["LowStockAlerts"] = lowStockAlerts,
             ["FarmTasks"] = tasks,
             ["FarmTaskHistory"] = taskHistories,
+            ["SeasonHarvestBatches"] = harvestBatches,
+            ["SeasonIrrigationPlans"] = irrigationPlans,
+            ["SeasonIrrigationDays"] = irrigationDays,
+            ["SeasonIrrigationSessions"] = irrigationSessions,
             ["FarmTaskAssignments"] = taskAssignments,
             ["FarmInvitations"] = invitations,
             ["FinanceTransactions"] = financeTxs,
@@ -1540,6 +1696,33 @@ public class BackupService : IBackupService
         Guid? TenantId,
         Guid? FarmId,
         DateTime CreatedAtUtc);
+
+    /// <summary>
+    /// Cột embedding là text khi máy chưa cài pgvector (xem migration AddAgricultureKnowledgeBase).
+    /// Khi đó EF không đọc/ghi được kiểu Vector, phải đi đường SQL dạng chữ "[f1,f2,...]".
+    /// </summary>
+    private async Task<bool> EmbeddingStoredAsTextAsync(CancellationToken ct)
+    {
+        if (!_dbContext.Database.IsRelational()) return false;
+        return await _dbContext.Database.SqlQueryRaw<int>(
+            "SELECT COUNT(*)::int AS \"Value\" FROM information_schema.columns WHERE table_name = 'agriculture_knowledge_chunks' AND column_name = 'embedding' AND udt_name <> 'vector'")
+            .SingleAsync(ct) > 0;
+    }
+
+    internal static float[]? ParseEmbeddingText(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var parts = text.Trim().TrimStart('[').TrimEnd(']').Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var values = new float[parts.Length];
+        for (var i = 0; i < parts.Length; i++)
+        {
+            if (!float.TryParse(parts[i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out values[i]))
+                return null; // Dữ liệu hỏng: bỏ embedding, worker sẽ tạo lại khi cần.
+        }
+        return values.Length > 0 ? values : null;
+    }
+
+    private sealed record EmbeddingTextRow(Guid Id, string? Embedding);
 
     public sealed record ChunkBackupRecord(
         Guid Id,

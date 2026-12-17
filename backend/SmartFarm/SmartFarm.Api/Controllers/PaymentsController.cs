@@ -74,9 +74,9 @@ public sealed class PaymentsController(IPayOSService payOSService) : ControllerB
         return Ok(result);
     }
 
-    /// <summary>Xác nhận thanh toán thủ công khi ngân hàng/PayOS đồng bộ chậm hoặc test localhost (FarmOwner, PlatformAdmin, PlatformTechnician)</summary>
+    /// <summary>Xác nhận thanh toán thủ công khi ngân hàng/PayOS đồng bộ chậm (chỉ PlatformAdmin)</summary>
     [HttpPost("api/v1/payments/payos/confirm-manual/{orderCode:long}")]
-    [Authorize(Roles = "FarmOwner,PlatformAdmin,PlatformTechnician")]
+    [Authorize(Roles = "PlatformAdmin")]
     public async Task<ActionResult<PayOSPaymentStatusResult>> ConfirmManualPayment(
         long orderCode,
         CancellationToken ct)

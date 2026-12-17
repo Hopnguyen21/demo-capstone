@@ -85,7 +85,8 @@ public sealed record ProfileIrrigationView(Guid ProfileId, string ProfileName, b
 // Source mỗi ngày: Override (lịch tùy chỉnh của vụ) | Profile (ca đã lưu trong profile) | Crop (profile chưa có ca; lịch mẫu của cây, chỉ tham khảo) | None.
 // Status: NoOverrides | Current | Stale (vụ đổi ngày bắt đầu/số ngày/profile sau lần lưu cuối, hoặc có ngày nằm ngoài vụ; dữ liệu KHÔNG bị xóa).
 public sealed record SeasonIrrigationDayView(int DayNumber, DateOnly Date, Guid? StageId, string? StageName, string Source, bool IsOverride, bool OutOfRange, IReadOnlyList<IrrigationSessionView> Sessions);
-public sealed record SeasonIrrigationCalendarView(Guid SeasonId, Guid ZoneId, string SeasonName, string SeasonStatus, Guid GrowthProfileId, string GrowthProfileName, DateOnly StartDate, int TotalDays, int? TodayDayNumber, string TimeZone, string RepeatType, string Status, IReadOnlyList<string> StaleReasons, bool HasOverrides, int OverrideDayCount, bool IsEditable, DateTime? UpdatedAtUtc, Guid? UpdatedByUserId, DateOnly? SnapshotStartDate, int? SnapshotTotalDays, IReadOnlyList<SeasonIrrigationDayView> Days);
+public sealed record SeasonIrrigationCalendarView(Guid SeasonId, Guid ZoneId, string SeasonName, string SeasonStatus, Guid GrowthProfileId, string GrowthProfileName, DateOnly StartDate, int TotalDays, int? TodayDayNumber, string TimeZone, string RepeatType, string Status, IReadOnlyList<string> StaleReasons, bool HasOverrides, int OverrideDayCount, bool IsEditable, DateTime? UpdatedAtUtc, Guid? UpdatedByUserId, DateOnly? SnapshotStartDate, int? SnapshotTotalDays, IReadOnlyList<SeasonIrrigationDayView> Days,
+    bool AutoSyncEnabled = false);
 public sealed record DayIrrigationInput(int DayNumber, IReadOnlyList<IrrigationSessionInput> Sessions);
 /// <summary>Ghi đè (upsert) các ngày được liệt kê; ngày không liệt kê giữ nguyên. Danh sách ca rỗng = ngày đó cố ý không tưới.</summary>
 public sealed record UpdateSeasonIrrigationCommand(IReadOnlyList<DayIrrigationInput> Days);
@@ -104,6 +105,15 @@ public sealed record AddStageCommand(string Name, int DurationDays, int? InsertA
 public sealed record TransitionStageCommand(Guid GrowthStageId, string? Notes);
 public sealed record CloseSeasonCommand(DateOnly ActualEndDate, decimal? ActualYieldKg, string? Notes);
 public sealed record RecordSeasonYieldCommand(decimal ActualYieldKg, DateOnly? ActualEndDate, string? Notes, bool MarkCompleted);
+
+/// <summary>Thêm/sửa một đợt thu hoạch. Tổng sản lượng của vụ được tính lại bằng tổng các đợt.</summary>
+public sealed record SaveSeasonHarvestCommand(DateOnly HarvestDate, decimal QuantityKg, string? QualityGrade, string? Notes, Guid? FarmTaskId = null);
+public sealed record SeasonHarvestBatchView(Guid BatchId, DateOnly HarvestDate, decimal QuantityKg, string? QualityGrade, string? Notes,
+    Guid? FarmTaskId, string? FarmTaskTitle, Guid RecordedByUserId, string? RecordedByName, DateTime CreatedAtUtc, DateTime? UpdatedAtUtc, bool CanEdit);
+public sealed record SeasonHarvestQualityTotal(string? QualityGrade, decimal QuantityKg, int BatchCount);
+/// <summary>Các đợt thu hoạch còn hiệu lực của vụ (mới nhất trước), tổng và tổng theo phân loại chất lượng.</summary>
+public sealed record SeasonHarvestView(Guid SeasonId, string SeasonStatus, decimal? TotalKg, int BatchCount, bool CanAdd,
+    IReadOnlyList<SeasonHarvestQualityTotal> ByQuality, IReadOnlyList<SeasonHarvestBatchView> Batches);
 public sealed record StageTransitionView(Guid TransitionId, Guid PreviousStageId, Guid CurrentStageId, DateTime ChangedAtUtc, string? Notes);
 public sealed record PlantingSeasonView(Guid SeasonId, Guid ZoneId, Guid CropId, string CropName, Guid? VarietyId, string? VarietyName, Guid GrowthProfileId, string GrowthProfileName, Guid CurrentGrowthStageId, string CurrentGrowthStageName, string Name, DateOnly StartDate, DateOnly ExpectedEndDate, DateOnly? ActualEndDate, decimal? ActualYieldKg, PlantingSeasonStatus Status, IReadOnlyList<RequirementView> AppliedRequirements, IReadOnlyList<StageTransitionView> StageTransitions, Guid? FarmingSeasonId = null, string? FarmingSeasonName = null);
 

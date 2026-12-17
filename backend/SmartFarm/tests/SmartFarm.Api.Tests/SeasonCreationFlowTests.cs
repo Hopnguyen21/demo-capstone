@@ -142,6 +142,59 @@ public sealed class SeasonCreationFlowTests
         Assert.Equal(HttpStatusCode.NotFound, (await owner.PostAsJsonAsync($"/api/v1/farming-seasons/{other}/planting-seasons/bulk", Request(seed.ZoneAId))).StatusCode);
     }
 
+    [Fact]
+    public async Task Single_create_refuses_another_tenants_or_an_archived_farming_season()
+    {
+        using var factory = new TestApplicationFactory(); var seed = await factory.SeedAsync();
+        var foreign = await AddFarmingSeasonAsync(factory, seed.FarmBId, "Mùa vụ của B");
+        var archived = await AddFarmingSeasonAsync(factory, seed.FarmAId, "Mùa vụ đã lưu trữ", tenantOfFarm: false);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+            (await db.FarmingSeasons.SingleAsync(x => x.Id == archived)).IsActive = false;
+            await db.SaveChangesAsync();
+        }
+        using var owner = factory.CreateClient(); await LoginAsync(owner, "owner-a@example.com");
+        Task<HttpResponseMessage> Create(Guid farmingSeasonId) => owner.PostAsJsonAsync($"/api/v1/zones/{seed.ZoneAId}/planting-seasons", new
+        {
+            name = "Vụ gắn mùa vụ", cropId = Crop, varietyId = Variety, growthProfileId = SystemProfile, farmingSeasonId, setZoneCrop = true, startDate = Today(-1), expectedEndDate = Today(60)
+        });
+
+        Assert.Equal(HttpStatusCode.NotFound, (await Create(foreign)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Create(Guid.NewGuid())).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Create(archived)).StatusCode);
+        using var verify = factory.Services.CreateScope();
+        Assert.False(await verify.ServiceProvider.GetRequiredService<SmartFarmDbContext>().PlantingSeasons.AnyAsync(x => x.ZoneId == seed.ZoneAId));
+    }
+
+    [Fact]
+    public async Task Linked_count_of_a_global_farming_season_only_counts_the_callers_tenant()
+    {
+        using var factory = new TestApplicationFactory(); var seed = await factory.SeedAsync();
+        var global = await AddFarmingSeasonAsync(factory, seed.FarmAId, "Mùa vụ toàn cục", tenantOfFarm: false);
+        await AddSeasonAsync(factory, seed.ZoneAId, "Vụ A", PlantingSeasonStatus.InProgress);
+        await AddSeasonAsync(factory, seed.ZoneBId, "Vụ B", PlantingSeasonStatus.InProgress);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+            foreach (var season in await db.PlantingSeasons.ToListAsync()) season.FarmingSeasonId = global;
+            await db.SaveChangesAsync();
+        }
+
+        async Task<(int List, int Get)> CountsAsync(string email)
+        {
+            using var client = factory.CreateClient(); await LoginAsync(client, email);
+            var list = JsonDocument.Parse(await client.GetStringAsync("/api/v1/seasons")).RootElement.EnumerateArray()
+                .Single(x => x.GetProperty("id").GetGuid() == global).GetProperty("linkedBatchesCount").GetInt32();
+            var get = JsonDocument.Parse(await client.GetStringAsync($"/api/v1/seasons/{global}")).RootElement.GetProperty("linkedBatchesCount").GetInt32();
+            return (list, get);
+        }
+
+        Assert.Equal((1, 1), await CountsAsync("owner-a@example.com"));
+        Assert.Equal((1, 1), await CountsAsync("owner-b@example.com"));
+        Assert.Equal((2, 2), await CountsAsync("admin@example.com"));
+    }
+
     // ── Hỗ trợ ──
 
     private static async Task<Guid> AddFarmingSeasonAsync(TestApplicationFactory factory, Guid farmId, string name, bool seedTenant = false, bool tenantOfFarm = true)

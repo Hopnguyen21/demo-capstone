@@ -18,6 +18,26 @@ namespace SmartFarm.Api.Tests;
 public sealed class AuthAuthorizationTests
 {
     [Fact]
+    public async Task Refresh_limit_does_not_consume_login_quota()
+    {
+        using var factory = new TestApplicationFactory();
+        await factory.SeedAsync();
+        using var client = factory.CreateClient();
+
+        for (var attempt = 0; attempt < 15; attempt++)
+        {
+            using var invalid = await client.PostAsJsonAsync("/api/v1/auth/refresh", new { refreshToken = "invalid-test-session" });
+            Assert.Equal(HttpStatusCode.Unauthorized, invalid.StatusCode);
+        }
+
+        using var limited = await client.PostAsJsonAsync("/api/v1/auth/refresh", new { refreshToken = "invalid-test-session" });
+        Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
+
+        using var login = await client.PostAsJsonAsync("/api/v1/auth/login", new { email = "owner-a@example.com", password = "ValidPassword1!" });
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+    }
+
+    [Fact]
     public async Task Login_with_wrong_password_returns_unauthorized_problem_details()
     {
         using var factory = new TestApplicationFactory();

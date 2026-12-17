@@ -100,7 +100,7 @@ export const ReportsPage: React.FC = () => {
 
   };
 
-  type ExportType = 'full' | 'overview' | 'electricity' | 'tasks' | 'inventory' | 'maintenance';
+  type ExportType = 'full' | 'overview' | 'electricity' | 'tasks' | 'maintenance';
 
   const handleExportExcel = async (type: ExportType = 'full') => {
     if (!selectedFarmId || isExportingExcel) return;
@@ -122,9 +122,6 @@ export const ReportsPage: React.FC = () => {
           break;
         case 'tasks':
           exportPromise = reportService.exportTasksExcel(selectedFarmId, range);
-          break;
-        case 'inventory':
-          exportPromise = reportService.exportInventoryExcel(selectedFarmId, range);
           break;
         case 'maintenance':
           exportPromise = reportService.exportMaintenanceExcel(selectedFarmId, range);
@@ -235,14 +232,6 @@ export const ReportsPage: React.FC = () => {
                 >
                   <CheckCircle2 size={13} className="text-emerald-600" />
                   <span>Báo cáo Phân công & Tiến độ</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleExportExcel('inventory')}
-                  className="w-full text-left px-3 py-2 hover:bg-purple-50 text-slate-700 flex items-center gap-2"
-                >
-                  <Info size={13} className="text-purple-600" />
-                  <span>Báo cáo Tồn kho & Vật tư</span>
                 </button>
                 <button
                   type="button"

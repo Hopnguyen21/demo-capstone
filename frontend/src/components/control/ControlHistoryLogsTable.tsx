@@ -105,7 +105,16 @@ export const ControlHistoryLogsTable: React.FC<ControlHistoryLogsTableProps> = (
                   {log.actuatorName}
                 </td>
                 <td className="py-3 px-4 text-slate-600">
-                  {log.zoneName}
+                  <div>{log.zoneName}</div>
+                  {log.plantingSeasonName ? (
+                    <span className="mt-1 inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-emerald-50 text-emerald-800 border border-emerald-200">
+                      Vụ: {log.plantingSeasonName}
+                    </span>
+                  ) : (
+                    <span className="mt-1 inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 text-slate-500">
+                      Lệnh chung của Zone
+                    </span>
+                  )}
                 </td>
                 <td className="py-3 px-4 font-bold">
                   <span className={log.action === 'TURN_ON' ? 'text-emerald-700' : 'text-slate-600'}>

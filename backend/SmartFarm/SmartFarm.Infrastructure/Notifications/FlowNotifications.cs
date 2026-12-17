@@ -45,7 +45,7 @@ internal static class FlowNotifications
     {
         NotificationType.Service => $"/technician/dashboard?requestId={referenceId}",
         NotificationType.Task => $"/farmer/tasks?taskId={referenceId}",
-        NotificationType.StockOut => "/technician/inventory",
+        NotificationType.StockOut => "/technician/stock-outs",
         NotificationType.IoT => "/technician/inventory",
         NotificationType.Contract => "/owner/farms",
         _ => null

@@ -60,7 +60,7 @@ public sealed class ZonesController(IZoneService zoneService) : ControllerBase
 public sealed class CreateZoneRequest
 {
     [Required, StringLength(200, MinimumLength = 2)] public string Name { get; init; } = string.Empty;
-    [Range(typeof(decimal), "0.01", "1000000")] public decimal AreaM2 { get; init; }
+    [Range(typeof(decimal), "0.01", "1000000", ParseLimitsInInvariantCulture = true, ConvertValueInInvariantCulture = true)] public decimal AreaM2 { get; init; }
     [Required] public JsonElement PolygonGeoJson { get; init; }
     [Required, StringLength(50)] public string ZoneType { get; init; } = string.Empty;
     [StringLength(1000)] public string? Notes { get; init; }
@@ -73,7 +73,7 @@ public sealed class CreateZoneRequest
 public sealed class UpdateZoneRequest
 {
     [Required, StringLength(200, MinimumLength = 2)] public string Name { get; init; } = string.Empty;
-    [Range(typeof(decimal), "0.01", "1000000")] public decimal? AreaM2 { get; init; }
+    [Range(typeof(decimal), "0.01", "1000000", ParseLimitsInInvariantCulture = true, ConvertValueInInvariantCulture = true)] public decimal? AreaM2 { get; init; }
     public JsonElement? PolygonGeoJson { get; init; }
     [StringLength(50)] public string? ZoneType { get; init; }
     [StringLength(1000)] public string? Notes { get; init; }

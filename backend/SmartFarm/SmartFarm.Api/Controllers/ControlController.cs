@@ -1,6 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using SmartFarm.Api.Extensions;
 using SmartFarm.Application.Common.Interfaces;
 using SmartFarm.Application.Features.Control;
@@ -64,6 +65,11 @@ public sealed class ControlController(IControlService service) : ControllerBase
     // API catalog #82
     [HttpDelete("api/v1/zones/{zoneId:guid}/commands/{commandId:guid}")]
     public async Task<ActionResult<ActuatorCommandView>> Cancel(Guid zoneId, Guid commandId, CancelControlRequest request, CancellationToken ct) => Accepted(await service.CancelAsync(User.GetUserId(), User.GetTenantId(), zoneId, commandId, request.Reason, ct));
+    // API catalog extension: irrigation history scoped to a planting season.
+    [HttpGet("api/v1/zones/{zoneId:guid}/planting-seasons/{seasonId:guid}/irrigation-history")]
+    public async Task<ActionResult<SeasonIrrigationHistoryView>> SeasonIrrigationHistory(Guid zoneId, Guid seasonId, [FromQuery, BindRequired] DateTime fromUtc, [FromQuery, BindRequired] DateTime toUtc, [FromQuery] int limit = 20, CancellationToken ct = default) =>
+        Ok(await service.SeasonIrrigationHistoryAsync(User.GetUserId(), User.GetTenantId(), zoneId, seasonId, fromUtc, toUtc, limit, ct));
+
     // API catalog #83
     [HttpGet("api/v1/zones/{zoneId:guid}/actuators/history")]
     public async Task<ActionResult<CommandHistoryView>> History(Guid zoneId, [FromQuery] DateTime fromUtc, [FromQuery] DateTime toUtc, [FromQuery] int limit = 20, CancellationToken ct = default) => Ok(await service.HistoryAsync(User.GetUserId(), User.GetTenantId(), zoneId, fromUtc, toUtc, limit, ct));
@@ -76,9 +82,10 @@ public sealed class ScheduleRequest
     [Required, StringLength(100)] public string CronExpression { get; init; } = "";
     [Range(1, 1800)] public int DurationSeconds { get; init; }
     public bool EnableRainDelay { get; init; } = true;
-    [Range(typeof(decimal), "0", "100")] public decimal RainThresholdPercent { get; init; } = 70;
+    [Range(typeof(decimal), "0", "100", ParseLimitsInInvariantCulture = true, ConvertValueInInvariantCulture = true)] public decimal RainThresholdPercent { get; init; } = 70;
     public bool IsActive { get; init; } = true;
-    internal CreateScheduleCommand ToCreate() => new(Name, ActuatorId, CronExpression, DurationSeconds, EnableRainDelay, RainThresholdPercent);
+    public Guid? PlantingSeasonId { get; init; }
+    internal CreateScheduleCommand ToCreate() => new(Name, ActuatorId, CronExpression, DurationSeconds, EnableRainDelay, RainThresholdPercent, PlantingSeasonId);
     internal UpdateScheduleCommand ToUpdate() => new(Name, CronExpression, DurationSeconds, EnableRainDelay, RainThresholdPercent, IsActive);
 }
 public sealed class AutoRuleRequest
@@ -94,7 +101,7 @@ public sealed class AutoRuleRequest
     [Range(1, 100)] public int Priority { get; init; } = 1;
     [Range(1, 10080)] public int CooldownMinutes { get; init; } = 60;
     public bool EnableRainDelay { get; init; } = true;
-    [Range(typeof(decimal), "0", "100")] public decimal RainThresholdPercent { get; init; } = 70;
+    [Range(typeof(decimal), "0", "100", ParseLimitsInInvariantCulture = true, ConvertValueInInvariantCulture = true)] public decimal RainThresholdPercent { get; init; } = 70;
     public bool IsActive { get; init; } = true;
     internal CreateAutoRuleCommand ToCreate() => new(Name, ParameterCode, Operator, Threshold, ConditionDurationMinutes, ActuatorId, Action, DurationSeconds, Priority, CooldownMinutes, EnableRainDelay, RainThresholdPercent);
     internal UpdateAutoRuleCommand ToUpdate() => new(Name, Threshold, ConditionDurationMinutes, Action, DurationSeconds, Priority, CooldownMinutes, EnableRainDelay, RainThresholdPercent, IsActive);

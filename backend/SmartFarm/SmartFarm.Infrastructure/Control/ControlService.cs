@@ -13,6 +13,8 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
 {
     private static readonly TimeSpan FeedbackTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ConnectivityWindow = TimeSpan.FromMinutes(5);
+    /// <summary>Lượt lịch gần nhất vẫn được chạy nếu bộ quét xử lý trễ không quá khoảng này.</summary>
+    internal static readonly TimeSpan MissedScheduleGrace = TimeSpan.FromMinutes(15);
 
     public async Task<IReadOnlyList<ZoneActuatorItemView>> ListActuatorsAsync(Guid userId, Guid tenantId, Guid zoneId, CancellationToken ct)
     {
@@ -71,30 +73,136 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
             x.MaxDurationMinutes,
             x.FlowRateLitersPerMinute,
             x.Device.HardwareAddress, x.EmergencyLocked, x.AutomationHoldUntilUtc,
-            currentCommands.GetValueOrDefault(x.Id)?.TriggerSource.ToString(), latestStops.GetValueOrDefault(x.Id), pendingActions.GetValueOrDefault(x.Id)
+            currentCommands.GetValueOrDefault(x.Id)?.TriggerSource.ToString(), latestStops.GetValueOrDefault(x.Id), pendingActions.GetValueOrDefault(x.Id),
+            IsPump(x)
         )).ToList();
     }
 
     public async Task<IReadOnlyList<ScheduleView>> ListSchedulesAsync(Guid userId, Guid tenantId, Guid zoneId, CancellationToken ct)
-    { await EnsureZoneReadAsync(userId, tenantId, zoneId, ct); return (await db.ControlSchedules.AsNoTracking().Where(x => x.ZoneId == zoneId && x.ArchivedAtUtc == null).OrderBy(x => x.NextRunAtUtc).ToListAsync(ct)).Select(ToView).ToList(); }
+    {
+        var zone = await EnsureZoneReadAsync(userId, tenantId, zoneId, ct);
+        var items = await db.ControlSchedules.AsNoTracking()
+            .Where(x => x.ZoneId == zoneId && x.ArchivedAtUtc == null)
+            .OrderBy(x => x.NextRunAtUtc)
+            .ToListAsync(ct);
+        var scheduleSeasonIds = await SeasonLinkIndex.GetScheduleSeasonIdsAsync(db, items.Select(x => x.Id).ToList(), ct);
+        var seasonIds = scheduleSeasonIds.Values.Distinct().ToList();
+        var seasonNames = seasonIds.Count == 0
+            ? new Dictionary<Guid, string>()
+            : await db.PlantingSeasons.AsNoTracking().Where(x => seasonIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => x.Name, ct);
+        return items
+            .Select(x =>
+            {
+                Guid? sid = scheduleSeasonIds.TryGetValue(x.Id, out var linked) ? linked : null;
+                return ToView(x, zone.Field.Farm.TimeZone, sid, sid.HasValue ? seasonNames.GetValueOrDefault(sid.Value) : null);
+            })
+            .ToList();
+    }
 
     public async Task<ScheduleView> CreateScheduleAsync(Guid ownerId, Guid tenantId, Guid zoneId, CreateScheduleCommand command, CancellationToken ct)
     {
-        var zone = await EnsureOwnerZoneAsync(ownerId, tenantId, zoneId, ct); var actuator = await ActuatorAsync(zoneId, command.ActuatorId, ct); ValidateDuration(command.DurationSeconds, actuator); ValidateRain(command.EnableRainDelay, command.RainThresholdPercent);
-        var cron = CronSpec.Parse(command.CronExpression); var next = cron.Next(clock.GetUtcNow().UtcDateTime, zone.Field.Farm.TimeZone); await EnsureScheduleDoesNotOverlapAsync(zoneId, null, cron, command.DurationSeconds, zone.Field.Farm.TimeZone, ct);
-        var entity = new ControlSchedule { TenantId = tenantId, FarmId = zone.Field.FarmId, ZoneId = zoneId, ActuatorId = actuator.Id, Name = Required(command.Name, "name", 200), CronExpression = cron.Expression, DurationSeconds = command.DurationSeconds, EnableRainDelay = command.EnableRainDelay, RainThresholdPercent = command.RainThresholdPercent, NextRunAtUtc = next };
-        db.ControlSchedules.Add(entity); await db.SaveChangesAsync(ct); return ToView(entity);
+        var zone = await EnsureOwnerZoneAsync(ownerId, tenantId, zoneId, ct);
+        var actuator = await ActuatorAsync(zoneId, command.ActuatorId, ct);
+        ValidateDuration(command.DurationSeconds, actuator);
+        ValidateRain(command.EnableRainDelay, command.RainThresholdPercent);
+        var cron = CronSpec.Parse(command.CronExpression);
+        string? plantingSeasonName = null;
+        if (command.PlantingSeasonId.HasValue)
+        {
+            var season = await db.PlantingSeasons.AsNoTracking()
+                .SingleOrDefaultAsync(x => x.Id == command.PlantingSeasonId.Value && x.ZoneId == zoneId, ct)
+                ?? throw new ResourceNotFoundException("Planting season was not found in this Zone.");
+            if (season.Status != PlantingSeasonStatus.InProgress)
+                throw new ResourceConflictException("Season schedule requires an InProgress planting season.");
+            if (!IsPump(actuator))
+                throw new RequestValidationException("actuatorId", "Season schedule requires an irrigation actuator.");
+            if (!cron.Minute.HasValue || !cron.Hour.HasValue)
+                throw new RequestValidationException("cronExpression", "Season schedule requires a fixed daily hour and minute.");
+            plantingSeasonName = season.Name;
+        }
+        var next = cron.Next(clock.GetUtcNow().UtcDateTime, zone.Field.Farm.TimeZone);
+        await EnsureScheduleDoesNotOverlapAsync(zoneId, null, cron, command.DurationSeconds, zone.Field.Farm.TimeZone, ct);
+        var entity = new ControlSchedule
+        {
+            TenantId = tenantId,
+            FarmId = zone.Field.FarmId,
+            ZoneId = zoneId,
+            ActuatorId = actuator.Id,
+            Name = Required(command.Name, "name", 200),
+            CronExpression = cron.Expression,
+            DurationSeconds = command.DurationSeconds,
+            EnableRainDelay = command.EnableRainDelay,
+            RainThresholdPercent = command.RainThresholdPercent,
+            NextRunAtUtc = next
+        };
+        db.ControlSchedules.Add(entity);
+        // Lịch cấp Zone vẫn chạy qua nhiều vụ, nhưng việc tạo lịch được ghi vào lịch sử của vụ đang chạy.
+        var zoneHistorySeasonId = command.PlantingSeasonId.HasValue ? null : await ActiveSeasonIdAsync(zoneId, ct);
+        SeasonLinkIndex.LinkSchedule(db, entity, command.PlantingSeasonId, zoneHistorySeasonId);
+        await db.SaveChangesAsync(ct);
+        return ToView(entity, zone.Field.Farm.TimeZone, command.PlantingSeasonId, plantingSeasonName);
     }
 
     public async Task<ScheduleView> UpdateScheduleAsync(Guid ownerId, Guid tenantId, Guid zoneId, Guid scheduleId, UpdateScheduleCommand command, CancellationToken ct)
     {
-        var zone = await EnsureOwnerZoneAsync(ownerId, tenantId, zoneId, ct); var entity = await ScheduleAsync(zoneId, scheduleId, ct); var actuator = await ActuatorAsync(zoneId, entity.ActuatorId, ct); ValidateDuration(command.DurationSeconds, actuator); ValidateRain(command.EnableRainDelay, command.RainThresholdPercent);
-        var cron = CronSpec.Parse(command.CronExpression); await EnsureScheduleDoesNotOverlapAsync(zoneId, scheduleId, cron, command.DurationSeconds, zone.Field.Farm.TimeZone, ct);
-        entity.Name = Required(command.Name, "name", 200); entity.CronExpression = cron.Expression; entity.DurationSeconds = command.DurationSeconds; entity.EnableRainDelay = command.EnableRainDelay; entity.RainThresholdPercent = command.RainThresholdPercent; entity.IsActive = command.IsActive; entity.NextRunAtUtc = cron.Next(clock.GetUtcNow().UtcDateTime, zone.Field.Farm.TimeZone); await db.SaveChangesAsync(ct); return ToView(entity);
+        var zone = await EnsureOwnerZoneAsync(ownerId, tenantId, zoneId, ct);
+        var entity = await ScheduleAsync(zoneId, scheduleId, ct);
+        var actuator = await ActuatorAsync(zoneId, entity.ActuatorId, ct);
+        ValidateDuration(command.DurationSeconds, actuator);
+        ValidateRain(command.EnableRainDelay, command.RainThresholdPercent);
+        var cron = CronSpec.Parse(command.CronExpression);
+        string? plantingSeasonName = null;
+        var entitySeasonId = await SeasonLinkIndex.GetScheduleSeasonIdAsync(db, entity.Id, ct);
+        if (entitySeasonId.HasValue)
+        {
+            var season = await db.PlantingSeasons.AsNoTracking()
+                .Where(x => x.Id == entitySeasonId.Value)
+                .Select(x => new { x.Name, x.Status })
+                .SingleOrDefaultAsync(ct);
+            if (season is null || season.Status != PlantingSeasonStatus.InProgress)
+                throw new ResourceConflictException("Season schedule requires an InProgress planting season.");
+            if (!cron.Minute.HasValue || !cron.Hour.HasValue)
+                throw new RequestValidationException("cronExpression", "Season schedule requires a fixed daily hour and minute.");
+            plantingSeasonName = season.Name;
+        }
+        await EnsureScheduleDoesNotOverlapAsync(zoneId, scheduleId, cron, command.DurationSeconds, zone.Field.Farm.TimeZone, ct);
+        var before = ControlScheduleHistory.Snapshot.Of(entity);
+        entity.Name = Required(command.Name, "name", 200);
+        entity.CronExpression = cron.Expression;
+        entity.DurationSeconds = command.DurationSeconds;
+        entity.EnableRainDelay = command.EnableRainDelay;
+        entity.RainThresholdPercent = command.RainThresholdPercent;
+        entity.IsActive = command.IsActive;
+        entity.NextRunAtUtc = cron.Next(clock.GetUtcNow().UtcDateTime, zone.Field.Farm.TimeZone);
+        if (before != ControlScheduleHistory.Snapshot.Of(entity)) await StopSeasonAutoSyncAsync(entity, ownerId, ct, before.Name, entitySeasonId);
+        await ControlScheduleHistory.RecordUpdateAsync(db, entity, before, ownerId, ct);
+        await db.SaveChangesAsync(ct);
+        return ToView(entity, zone.Field.Farm.TimeZone, entitySeasonId, plantingSeasonName);
     }
 
     public async Task ArchiveScheduleAsync(Guid ownerId, Guid tenantId, Guid zoneId, Guid scheduleId, CancellationToken ct)
-    { await EnsureOwnerZoneAsync(ownerId, tenantId, zoneId, ct); var entity = await ScheduleAsync(zoneId, scheduleId, ct); entity.IsActive = false; entity.ArchivedAtUtc = clock.GetUtcNow().UtcDateTime; await db.SaveChangesAsync(ct); }
+    {
+        await EnsureOwnerZoneAsync(ownerId, tenantId, zoneId, ct); var entity = await ScheduleAsync(zoneId, scheduleId, ct);
+        if (entity.ArchivedAtUtc == null)
+        {
+            await StopSeasonAutoSyncAsync(entity, ownerId, ct);
+            await ControlScheduleHistory.RecordAsync(db, entity, ControlScheduleEventType.ScheduleArchived, ownerId, null, ct);
+        }
+        entity.IsActive = false; entity.ArchivedAtUtc ??= clock.GetUtcNow().UtcDateTime; await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>Owner tự chỉnh/lưu trữ lịch đồng bộ thì tắt tự đồng bộ hằng ngày của vụ, để hệ thống không ghi đè lựa chọn của Owner.</summary>
+    private async Task StopSeasonAutoSyncAsync(ControlSchedule schedule, Guid ownerId, CancellationToken ct, string? previousName = null, Guid? scheduleSeasonId = null)
+    {
+        if (!(previousName ?? schedule.Name).StartsWith("[AutoSync]")) return;
+        var seasonId = scheduleSeasonId ?? await SeasonLinkIndex.GetScheduleSeasonIdAsync(db, schedule.Id, ct);
+        if (!seasonId.HasValue) return;
+        var season = await db.PlantingSeasons.SingleOrDefaultAsync(x => x.Id == seasonId.Value && x.IrrigationAutoSync, ct);
+        if (season is null) return;
+        season.IrrigationAutoSync = false;
+        season.IrrigationAutoSyncActuatorId = null;
+        SeasonLinkIndex.RecordIrrigationPlanEvent(db, season.Id, ownerId, SeasonIrrigationPlanEventType.AutoSyncStopped);
+    }
 
     public async Task<IReadOnlyList<AutoRuleView>> ListRulesAsync(Guid userId, Guid tenantId, Guid zoneId, CancellationToken ct)
     { await EnsureZoneReadAsync(userId, tenantId, zoneId, ct); return (await db.AutoControlRules.AsNoTracking().Where(x => x.ZoneId == zoneId && x.ArchivedAtUtc == null).OrderBy(x => x.Name).ToListAsync(ct)).Select(ToView).ToList(); }
@@ -142,7 +250,7 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
     {
         using var operation = await ControlExecutionGate.EnterAsync(ct);
         await EnsureZoneControlAsync(userId, tenantId, zoneId, ct); var actuator = await ActuatorAsync(zoneId, actuatorId, ct); if (request.Action == ActuatorCommandAction.TurnOn) ValidateDuration(request.DurationSeconds, actuator); var key = Required(request.IdempotencyKey, "idempotencyKey", 100);
-        var existing = await db.ActuatorCommands.Include(x => x.Events).AsNoTracking().SingleOrDefaultAsync(x => x.TenantId == tenantId && x.IdempotencyKey == key, ct); if (existing is not null) return ToView(existing);
+        var existing = await db.ActuatorCommands.Include(x => x.Events).AsNoTracking().SingleOrDefaultAsync(x => x.TenantId == tenantId && x.IdempotencyKey == key, ct); if (existing is not null) return await ToCommandViewAsync(existing, ct);
         if (request.Action == ActuatorCommandAction.TurnOn) await EnsureReadyAsync(actuator.DeviceId, ct); await EnsureRainAsync(actuator, true, await PlatformSettingsStore.GetDecimalAsync(db, PlatformSettingKeys.RainGuardThresholdPercent, ct), request.Action, ct);
         if (request.Action == ActuatorCommandAction.TurnOn && actuator.EmergencyLocked)
             throw new ResourceConflictException("Thiết bị đang bị khóa dừng khẩn cấp.");
@@ -153,18 +261,23 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
             .OrderByDescending(x => x.QueuedAtUtc).FirstOrDefaultAsync(ct);
         if (pendingStop is not null)
         {
-            if (request.Action == ActuatorCommandAction.TurnOff) return ToView(pendingStop);
+            if (request.Action == ActuatorCommandAction.TurnOff) return await ToCommandViewAsync(pendingStop, ct);
             throw new ResourceConflictException("Đang chờ thiết bị xác nhận lệnh Tắt. Vui lòng đợi trước khi bật lại.");
         }
         if (request.Action == ActuatorCommandAction.TurnOn && active.Any(x => x.TriggerSource == CommandTriggerSource.Manual)) throw new ResourceConflictException("A manual command is already active in this Zone.");
         if (request.Action == ActuatorCommandAction.TurnOn && active.Count > 0 && !request.OverrideActiveSchedules) throw new ResourceConflictException("An automated command is active; set overrideActiveSchedules to request safe preemption.");
-        var command = BuildCommand(actuator, tenantId, userId, CommandTriggerSource.Manual, request.Action, request.Action == ActuatorCommandAction.TurnOff ? 1 : request.DurationSeconds, key, request.Notes, now); db.ActuatorCommands.Add(command); await db.SaveChangesAsync(ct);
+        var command = BuildCommand(actuator, tenantId, userId, CommandTriggerSource.Manual, request.Action, request.Action == ActuatorCommandAction.TurnOff ? 1 : request.DurationSeconds, key, request.Notes, now);
+        // Mọi lệnh Bật/Tắt (bơm, quạt, đèn, van) đều thuộc lịch sử của mùa vụ đang chạy.
+        var activeSeasonId = await ActiveSeasonIdAsync(zoneId, ct);
+        db.ActuatorCommands.Add(command);
+        SeasonLinkIndex.LinkCommand(db, command, activeSeasonId);
+        await db.SaveChangesAsync(ct);
         if (active.Count > 0 && command.Action == ActuatorCommandAction.TurnOn)
         {
             command.AckDeadlineAtUtc = now + FeedbackTimeout;
             await db.SaveChangesAsync(ct);
-            foreach (var running in active) if (!await RequestStopAsync(running, "Preempted by manual command", ct)) { Fail(command, "PREEMPTION_FAILED", "Emergency stop could not be published.", now); await db.SaveChangesAsync(ct); return ToView(command); }
-            return ToView(command);
+            foreach (var running in active) if (!await RequestStopAsync(running, "Preempted by manual command", ct)) { Fail(command, "PREEMPTION_FAILED", "Emergency stop could not be published.", now); await db.SaveChangesAsync(ct); return ToView(command, activeSeasonId); }
+            return ToView(command, activeSeasonId);
         }
         if (command.Action == ActuatorCommandAction.TurnOff)
         {
@@ -180,7 +293,7 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
             }
             await db.SaveChangesAsync(ct);
         }
-        await DispatchAsync(command, ct); return ToView(command);
+        await DispatchAsync(command, ct); return ToView(command, activeSeasonId);
     }
 
     public async Task<ActuatorCommandView> CreateAiApprovedCommandAsync(Guid ownerId, Guid tenantId, Guid zoneId, Guid recommendationId, Guid actuatorId, ActuatorCommandAction action, int durationSeconds, CancellationToken ct)
@@ -194,7 +307,7 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
 
         var key = $"ai:{recommendationId:N}";
         var existing = await db.ActuatorCommands.Include(x => x.Events).AsNoTracking().SingleOrDefaultAsync(x => x.TenantId == tenantId && x.IdempotencyKey == key, ct);
-        if (existing is not null) return ToView(existing);
+        if (existing is not null) return await ToCommandViewAsync(existing, ct);
 
         var actuator = await ActuatorAsync(zoneId, actuatorId, ct);
         ValidateDuration(durationSeconds, actuator);
@@ -206,9 +319,11 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
 
         var command = BuildCommand(actuator, tenantId, ownerId, CommandTriggerSource.AI_APPROVED, action, durationSeconds, key, "Owner-approved AI recommendation.", now);
         command.RecommendationId = recommendationId;
+        var activeSeasonId = await ActiveSeasonIdAsync(zoneId, ct);
         db.ActuatorCommands.Add(command);
+        SeasonLinkIndex.LinkCommand(db, command, activeSeasonId);
         await db.SaveChangesAsync(ct);
-        return ToView(command);
+        return ToView(command, activeSeasonId);
     }
 
     public async Task<ActuatorCommandView> DispatchPendingCommandAsync(Guid commandId, CancellationToken ct)
@@ -216,9 +331,9 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
         var command = await db.ActuatorCommands.Include(x => x.Events).SingleOrDefaultAsync(x => x.Id == commandId, ct)
             ?? throw new ResourceNotFoundException("Command was not found.");
         if (command.Status != ActuatorCommandStatus.Pending)
-            return ToView(command);
+            return await ToCommandViewAsync(command, ct);
         await DispatchAsync(command, ct);
-        return ToView(command);
+        return await ToCommandViewAsync(command, ct);
     }
 
     public async Task DispatchPendingEmergencyStopsAsync(CancellationToken ct)
@@ -260,15 +375,74 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
     {
         using var operation = await ControlExecutionGate.EnterAsync(ct);
         await EnsureZoneControlAsync(userId, tenantId, zoneId, ct); var command = await CommandAsync(zoneId, commandId, ct); var now = clock.GetUtcNow().UtcDateTime;
-        if (command.Status == ActuatorCommandStatus.Pending) { command.Status = ActuatorCommandStatus.Cancelled; command.TerminalAtUtc = now; AddEvent(command, CommandEventKind.Feedback, command.Status, now, Required(reason, "reason", 500)); await db.SaveChangesAsync(ct); return ToView(command); }
+        if (command.Status == ActuatorCommandStatus.Pending) { command.Status = ActuatorCommandStatus.Cancelled; command.TerminalAtUtc = now; AddEvent(command, CommandEventKind.Feedback, command.Status, now, Required(reason, "reason", 500)); await db.SaveChangesAsync(ct); return await ToCommandViewAsync(command, ct); }
         if (command.Status == ActuatorCommandStatus.Acknowledged && command.ExecutionEndsAtUtc <= now || command.Status is ActuatorCommandStatus.Failed or ActuatorCommandStatus.TimedOut or ActuatorCommandStatus.Cancelled) throw new ResourceConflictException("Command is already terminal and cannot be cancelled.");
-        if (!await RequestStopAsync(command, Required(reason, "reason", 500), ct)) throw new ResourceConflictException("Emergency stop could not be published; command state remains unchanged until device feedback."); return ToView(command);
+        if (!await RequestStopAsync(command, Required(reason, "reason", 500), ct)) throw new ResourceConflictException("Emergency stop could not be published; command state remains unchanged until device feedback."); return await ToCommandViewAsync(command, ct);
+    }
+
+    public async Task<SeasonIrrigationHistoryView> SeasonIrrigationHistoryAsync(
+        Guid userId, Guid tenantId, Guid zoneId, Guid seasonId, DateTime fromUtc, DateTime toUtc, int limit, CancellationToken ct)
+    {
+        var zone = await EnsureZoneReadAsync(userId, tenantId, zoneId, ct);
+        if (fromUtc.Kind != DateTimeKind.Utc || toUtc.Kind != DateTimeKind.Utc || fromUtc > toUtc || toUtc - fromUtc > TimeSpan.FromDays(90))
+            throw new RequestValidationException("range", "Use a UTC range no greater than 90 days.");
+        if (limit is < 1 or > 200)
+            throw new RequestValidationException("limit", "Limit must be between 1 and 200.");
+        if (!await db.PlantingSeasons.AsNoTracking().AnyAsync(x => x.Id == seasonId && x.ZoneId == zoneId, ct))
+            throw new ResourceNotFoundException("Planting season was not found in this Zone.");
+
+        var seasonRunIds = db.SeasonActivityIndexes.AsNoTracking()
+            .Where(x => x.Kind == SeasonActivityKinds.Run && x.ScopeId == seasonId)
+            .Select(x => x.SourceId);
+        var commands = await db.ActuatorCommands.AsNoTracking()
+            .Include(x => x.Actuator)
+            .Where(x => x.TenantId == tenantId &&
+                x.ZoneId == zoneId &&
+                seasonRunIds.Contains(x.Id) &&
+                x.Action == ActuatorCommandAction.TurnOn &&
+                // Lệnh bật quạt/đèn/van cũng thuộc vụ nhưng không phải lượt tưới (thiết bị tưới = máy bơm, cùng quy tắc IsPump và đồng bộ lịch tưới).
+                (x.Actuator.ActuatorType.ToLower().Contains("pump") || x.Actuator.ActuatorType.ToLower().Contains("water")) &&
+                (x.ScheduledAtUtc ?? x.QueuedAtUtc) >= fromUtc &&
+                (x.ScheduledAtUtc ?? x.QueuedAtUtc) <= toUtc)
+            .OrderByDescending(x => x.ScheduledAtUtc ?? x.QueuedAtUtc)
+            .ThenByDescending(x => x.QueuedAtUtc)
+            .Take(limit)
+            .ToListAsync(ct);
+
+        var runs = commands.Select(x => new SeasonIrrigationRunView(
+            x.Id,
+            x.ActuatorId,
+            x.Actuator.ActuatorType,
+            x.Actuator.RelayChannel,
+            x.TriggerSource,
+            x.ScheduledAtUtc,
+            x.QueuedAtUtc,
+            x.ConfirmedStartedAtUtc,
+            x.ConfirmedStoppedAtUtc,
+            x.DurationSeconds,
+            x.Status,
+            x.ErrorCode,
+            x.ErrorMessage)).ToList();
+
+        return new SeasonIrrigationHistoryView(seasonId, zone.Field.Farm.TimeZone, runs);
     }
 
     public async Task<CommandHistoryView> HistoryAsync(Guid userId, Guid tenantId, Guid zoneId, DateTime fromUtc, DateTime toUtc, int limit, CancellationToken ct)
     {
         await EnsureZoneReadAsync(userId, tenantId, zoneId, ct); if (fromUtc.Kind != DateTimeKind.Utc || toUtc.Kind != DateTimeKind.Utc || fromUtc > toUtc || toUtc - fromUtc > TimeSpan.FromDays(90)) throw new RequestValidationException("range", "Use a UTC range no greater than 90 days."); if (limit is < 1 or > 200) throw new RequestValidationException("limit", "Limit must be between 1 and 200.");
-        return new(zoneId, (await db.ActuatorCommands.AsNoTracking().Include(x => x.Events).Where(x => x.ZoneId == zoneId && x.QueuedAtUtc >= fromUtc && x.QueuedAtUtc <= toUtc).OrderByDescending(x => x.QueuedAtUtc).Take(limit).ToListAsync(ct)).Select(ToView).ToList());
+        var items = await db.ActuatorCommands.AsNoTracking().Include(x => x.Events)
+            .Where(x => x.ZoneId == zoneId && x.QueuedAtUtc >= fromUtc && x.QueuedAtUtc <= toUtc)
+            .OrderByDescending(x => x.QueuedAtUtc).Take(limit).ToListAsync(ct);
+        var commandSeasonIds = await SeasonLinkIndex.GetCommandSeasonIdsAsync(db, items.Select(x => x.Id).ToList(), ct);
+        var seasonIds = commandSeasonIds.Values.Distinct().ToList();
+        var seasonNames = seasonIds.Count == 0
+            ? new Dictionary<Guid, string>()
+            : await db.PlantingSeasons.AsNoTracking().Where(x => seasonIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => x.Name, ct);
+        return new(zoneId, items.Select(x =>
+        {
+            Guid? sid = commandSeasonIds.TryGetValue(x.Id, out var linked) ? linked : null;
+            return ToView(x, sid, sid.HasValue ? seasonNames.GetValueOrDefault(sid.Value) : null);
+        }).ToList());
     }
 
     public async Task<ActuatorCommandView> ApplyFeedbackAsync(ActuatorFeedbackEnvelope feedback, CancellationToken ct)
@@ -276,11 +450,59 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
         using var operation = await ControlExecutionGate.EnterAsync(ct);
         if (feedback.OccurredAtUtc.Kind != DateTimeKind.Utc) throw new RequestValidationException("occurredAtUtc", "Feedback timestamp must be UTC."); if (feedback.Status is not (ActuatorCommandStatus.Acknowledged or ActuatorCommandStatus.Failed or ActuatorCommandStatus.Cancelled)) throw new RequestValidationException("status", "Feedback status must be Acknowledged, Failed or Cancelled.");
         var command = await db.ActuatorCommands.Include(x => x.Events).SingleOrDefaultAsync(x => x.Id == feedback.CommandId, ct) ?? throw new ResourceNotFoundException("Command was not found."); if (command.GatewayId != feedback.GatewayId || command.DeviceId != feedback.DeviceId) throw new AuthenticationException("Feedback source does not own this command.");
+        var observedUpper = feedback.ObservedState?.Trim().ToUpperInvariant();
+        var isObservedStart = observedUpper is "RUNNING" or "ON";
+        var isObservedStop = observedUpper is "OFF" or "STOPPED" or "IDLE";
+
+        // MQTT QoS 1 can deliver the same confirmation again. PostgreSQL stores microseconds.
+        if (command.Action == ActuatorCommandAction.TurnOn &&
+            feedback.Status == ActuatorCommandStatus.Acknowledged &&
+            (isObservedStart || isObservedStop) &&
+            command.Events.Any(e => e.EventKind == CommandEventKind.Feedback &&
+                e.Status == ActuatorCommandStatus.Acknowledged &&
+                e.OccurredAtUtc.Ticks / 10 == feedback.OccurredAtUtc.Ticks / 10 &&
+                string.Equals(e.ObservedState?.Trim(), feedback.ObservedState?.Trim(), StringComparison.OrdinalIgnoreCase)))
+        {
+            return ToView(command);
+        }
+
+        if (command.Status == ActuatorCommandStatus.Acknowledged &&
+            command.CancellationRequestedAtUtc is null &&
+            command.Action == ActuatorCommandAction.TurnOn &&
+            feedback.Status == ActuatorCommandStatus.Acknowledged &&
+            isObservedStop)
+        {
+            command.ObservedState = Optional(feedback.ObservedState, 50);
+            command.ConfirmedStoppedAtUtc ??= feedback.OccurredAtUtc;
+            command.ExecutionEndsAtUtc = feedback.OccurredAtUtc;
+            command.TerminalAtUtc = feedback.OccurredAtUtc;
+            AddEvent(command, CommandEventKind.Feedback, command.Status, feedback.OccurredAtUtc, feedback.ErrorMessage, command.ObservedState);
+            await db.SaveChangesAsync(ct);
+            return ToView(command);
+        }
+
         if (command.Status is ActuatorCommandStatus.Failed or ActuatorCommandStatus.TimedOut or ActuatorCommandStatus.Cancelled || command.Status == ActuatorCommandStatus.Acknowledged && command.CancellationRequestedAtUtc is null)
         { AddEvent(command, CommandEventKind.LateFeedback, command.Status, feedback.OccurredAtUtc, feedback.ErrorMessage, feedback.ObservedState); await db.SaveChangesAsync(ct); return ToView(command); }
         if (command.CancellationRequestedAtUtc is not null && feedback.Status != ActuatorCommandStatus.Cancelled) throw new ResourceConflictException("A cancellation request requires Cancelled device feedback.");
         command.Status = feedback.Status; command.ObservedState = Optional(feedback.ObservedState, 50); command.ErrorCode = Optional(feedback.ErrorCode, 100); command.ErrorMessage = Optional(feedback.ErrorMessage, 1000); command.TerminalAtUtc = feedback.OccurredAtUtc;
-        if (feedback.Status == ActuatorCommandStatus.Acknowledged) { command.AcknowledgedAtUtc = feedback.OccurredAtUtc; command.ExecutionEndsAtUtc = command.Action == ActuatorCommandAction.TurnOn ? feedback.OccurredAtUtc.AddSeconds(command.DurationSeconds) : feedback.OccurredAtUtc; }
+        if (feedback.Status == ActuatorCommandStatus.Acknowledged)
+        {
+            command.AcknowledgedAtUtc = feedback.OccurredAtUtc;
+            command.ExecutionEndsAtUtc = command.Action == ActuatorCommandAction.TurnOn ? feedback.OccurredAtUtc.AddSeconds(command.DurationSeconds) : feedback.OccurredAtUtc;
+            if (command.Action == ActuatorCommandAction.TurnOn)
+            {
+                if (isObservedStart) command.ConfirmedStartedAtUtc ??= feedback.OccurredAtUtc;
+                if (isObservedStop)
+                {
+                    command.ConfirmedStoppedAtUtc ??= feedback.OccurredAtUtc;
+                    command.ExecutionEndsAtUtc = feedback.OccurredAtUtc;
+                }
+            }
+        }
+        else if (feedback.Status == ActuatorCommandStatus.Cancelled && command.Action == ActuatorCommandAction.TurnOn && isObservedStop)
+        {
+            command.ConfirmedStoppedAtUtc ??= feedback.OccurredAtUtc;
+        }
         if (command.Action == ActuatorCommandAction.TurnOff &&
             feedback.Status is ActuatorCommandStatus.Cancelled or ActuatorCommandStatus.Acknowledged)
         {
@@ -294,6 +516,8 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
             {
                 run.Status = ActuatorCommandStatus.Cancelled;
                 run.TerminalAtUtc = feedback.OccurredAtUtc;
+                run.ConfirmedStoppedAtUtc ??= feedback.OccurredAtUtc;
+                run.ExecutionEndsAtUtc = feedback.OccurredAtUtc;
                 run.ObservedState = feedback.ObservedState;
                 AddEvent(run, CommandEventKind.Feedback, run.Status, feedback.OccurredAtUtc, "Thiết bị đã xác nhận lệnh Tắt.", run.ObservedState);
             }
@@ -336,14 +560,17 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
                 }
             }
         }
-        return ToView(command);
+        return await ToCommandViewAsync(command, ct);
     }
+
+    private async Task<ActuatorCommandView> ToCommandViewAsync(ActuatorCommand x, CancellationToken ct) =>
+        ToView(x, await SeasonLinkIndex.GetCommandSeasonIdAsync(db, x.Id, ct));
 
     public async Task<int> ExpireTimedOutAsync(DateTime nowUtc, CancellationToken ct)
     {
         using var operation = await ControlExecutionGate.EnterAsync(ct);
         var commands = await db.ActuatorCommands.Include(x => x.Events).Where(x => x.AckDeadlineAtUtc <= nowUtc && (x.Status == ActuatorCommandStatus.Pending || x.Status == ActuatorCommandStatus.Sent || (x.Status == ActuatorCommandStatus.Acknowledged && x.CancellationRequestedAtUtc != null))).ToListAsync(ct);
-        foreach (var command in commands) { command.Status = ActuatorCommandStatus.TimedOut; command.TerminalAtUtc = nowUtc; command.ErrorCode = command.CancellationRequestedAtUtc == null ? "ACK_TIMEOUT" : "CANCEL_ACK_TIMEOUT"; command.ErrorMessage = "No authenticated actuator feedback arrived before the deadline."; AddEvent(command, CommandEventKind.Timeout, command.Status, nowUtc, command.ErrorMessage); }
+        foreach (var command in commands) { command.Status = ActuatorCommandStatus.TimedOut; command.TerminalAtUtc = nowUtc; command.ErrorCode = command.CancellationRequestedAtUtc == null ? "ACK_TIMEOUT" : "CANCEL_ACK_TIMEOUT"; command.ErrorMessage = "Thiết bị không phản hồi trước thời hạn."; AddEvent(command, CommandEventKind.Timeout, command.Status, nowUtc, command.ErrorMessage); }
         var completedAutoCommands = await db.ActuatorCommands.Include(x => x.Alert)
             .Where(x => x.AlertId != null && x.Status == ActuatorCommandStatus.Acknowledged && x.ExecutionEndsAtUtc <= nowUtc && x.Alert != null && x.Alert.Status != AlertStatus.Resolved)
             .ToListAsync(ct);
@@ -364,43 +591,150 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
     public async Task<int> ProcessDueSchedulesAsync(DateTime nowUtc, CancellationToken ct)
     {
         using var operation = await ControlExecutionGate.EnterAsync(ct);
-        var due = await db.ControlSchedules.Include(x => x.Zone).ThenInclude(x => x.Field).ThenInclude(x => x.Farm).Where(x => x.IsActive && x.ArchivedAtUtc == null && x.NextRunAtUtc <= nowUtc).ToListAsync(ct); var count = 0;
+        var due = await db.ControlSchedules
+            .Include(x => x.Zone).ThenInclude(x => x.Field).ThenInclude(x => x.Farm)
+            .Where(x => x.IsActive && x.ArchivedAtUtc == null && x.NextRunAtUtc <= nowUtc)
+            .ToListAsync(ct);
+        var count = 0;
+        var failures = new List<Exception>();
         foreach (var schedule in due)
         {
             try
             {
-                var occurrence = schedule.NextRunAtUtc; schedule.NextRunAtUtc = CronSpec.Parse(schedule.CronExpression).Next(nowUtc, schedule.Zone.Field.Farm.TimeZone); var actuator = await ActuatorAsync(schedule.ZoneId, schedule.ActuatorId, ct);
-                var blockedReason = await GetScheduleBlockReasonAsync(schedule, actuator, nowUtc, ct);
-                var key = $"schedule:{schedule.Id:N}:{occurrence.Ticks}"; if (await db.ActuatorCommands.AnyAsync(x => x.TenantId == schedule.TenantId && x.IdempotencyKey == key, ct)) continue;
-                var command = BuildCommand(actuator, schedule.TenantId, null, CommandTriggerSource.Schedule, ActuatorCommandAction.TurnOn, schedule.DurationSeconds, key, null, nowUtc); command.ScheduleId = schedule.Id;
-                if (blockedReason is not null)
+                if (schedule.Zone.ArchivedAtUtc != null || schedule.Zone.Field.ArchivedAtUtc != null || schedule.Zone.Field.Farm.ArchivedAtUtc != null)
                 {
-                    command.Status = ActuatorCommandStatus.Cancelled;
-                    command.ErrorCode = "SCHEDULE_SKIPPED";
-                    command.ErrorMessage = blockedReason;
-                    command.TerminalAtUtc = nowUtc;
-                    AddEvent(command, CommandEventKind.Feedback, command.Status, nowUtc, blockedReason);
+                    if (schedule.ArchivedAtUtc == null)
+                        await ControlScheduleHistory.RecordAsync(db, schedule, ControlScheduleEventType.ScheduleArchived, null, "Tự lưu trữ vì khu vực đã ngừng sử dụng.", ct);
+                    schedule.IsActive = false;
+                    schedule.ArchivedAtUtc ??= nowUtc;
+                    continue;
                 }
-                db.ActuatorCommands.Add(command);
-                await db.SaveChangesAsync(ct);
-                if (blockedReason is not null) continue;
-                await DispatchAsync(command, ct);
-                count++;
+                var scheduleSeasonId = await SeasonLinkIndex.GetScheduleSeasonIdAsync(db, schedule.Id, ct);
+                if (scheduleSeasonId.HasValue)
+                {
+                    var seasonActive = await db.PlantingSeasons.AsNoTracking()
+                        .AnyAsync(x => x.Id == scheduleSeasonId.Value && x.ZoneId == schedule.ZoneId && x.Status == PlantingSeasonStatus.InProgress, ct);
+                    if (!seasonActive)
+                    {
+                        if (schedule.ArchivedAtUtc == null)
+                            await ControlScheduleHistory.RecordAsync(db, schedule, ControlScheduleEventType.ScheduleArchived, null, "Tự lưu trữ vì vụ của lịch không còn canh tác.", ct);
+                        schedule.IsActive = false;
+                        schedule.ArchivedAtUtc ??= nowUtc;
+                        continue;
+                    }
+                }
+                var cron = CronSpec.Parse(schedule.CronExpression);
+                var timeZone = schedule.Zone.Field.Farm.TimeZone;
+                var actuator = await db.DeviceActuators.AsNoTracking().Include(x => x.Device)
+                    .SingleOrDefaultAsync(x => x.Id == schedule.ActuatorId && x.Device.ZoneId == schedule.ZoneId, ct);
+                if (actuator is null)
+                {
+                    if (schedule.ArchivedAtUtc == null)
+                        await ControlScheduleHistory.RecordAsync(db, schedule, ControlScheduleEventType.ScheduleArchived, null, "Tự lưu trữ vì thiết bị chấp hành không còn thuộc khu vực.", ct);
+                    schedule.IsActive = false;
+                    schedule.ArchivedAtUtc ??= nowUtc;
+                    continue;
+                }
+                // Dữ liệu cũ có thể còn hơn một vụ đang canh tác trong Zone: lấy vụ mới nhất (giống ActiveSeasonIdAsync), không ném lỗi.
+                var activeSeason = !scheduleSeasonId.HasValue
+                    ? await db.PlantingSeasons.AsNoTracking()
+                        .Where(x => x.ZoneId == schedule.ZoneId && x.Status == PlantingSeasonStatus.InProgress)
+                        .OrderByDescending(x => x.StartDate)
+                        .Select(x => new { x.Id, ActivatedAtUtc = x.ActivatedAtUtc ?? x.CreatedAtUtc })
+                        .FirstOrDefaultAsync(ct)
+                    : null;
+
+                var occurrence = schedule.NextRunAtUtc;
+                var processed = 0;
+                while (occurrence <= nowUtc && processed < 90)
+                {
+                    processed++;
+                    var next = cron.Next(occurrence, timeZone);
+                    schedule.NextRunAtUtc = next;
+
+                    var key = $"schedule:{schedule.Id:N}:{occurrence.Ticks}";
+                    if (!await db.ActuatorCommands.AnyAsync(x => x.TenantId == schedule.TenantId && x.IdempotencyKey == key, ct))
+                    {
+                        var command = BuildCommand(actuator, schedule.TenantId, null, CommandTriggerSource.Schedule, ActuatorCommandAction.TurnOn, schedule.DurationSeconds, key, null, nowUtc);
+                        command.ScheduleId = schedule.Id;
+                        command.ScheduledAtUtc = occurrence;
+                        var predatesActiveSeason = activeSeason is not null && occurrence < activeSeason.ActivatedAtUtc;
+                        // Chỉ lượt đến hạn gần nhất được chạy; lượt cũ hơn đã bị lượt sau thay thế. Lượt gần nhất vẫn chạy khi xử lý
+                        // trễ (khởi động lại, chờ khóa điều khiển), chỉ bỏ khi trễ quá MissedScheduleGrace.
+                        var superseded = next <= nowUtc;
+                        var tooLate = nowUtc - occurrence > MissedScheduleGrace;
+                        var missed = predatesActiveSeason || superseded || tooLate;
+                        // A missed Zone schedule has no evidence that it belonged to the current season.
+                        var commandSeasonId = scheduleSeasonId ?? (missed ? null : activeSeason?.Id);
+
+                        if (missed)
+                        {
+                            command.Status = ActuatorCommandStatus.Cancelled;
+                            command.ErrorCode = "SCHEDULE_MISSED";
+                            command.ErrorMessage = predatesActiveSeason
+                                ? "Lượt tưới của lịch chung đến hạn trước khi vụ hiện tại bắt đầu."
+                                : superseded
+                                    ? "Lượt tưới bị bỏ lỡ: đã có lượt sau đến hạn."
+                                    : $"Lượt tưới bị bỏ lỡ do quá hạn hơn {MissedScheduleGrace.TotalMinutes:0} phút.";
+                            command.TerminalAtUtc = nowUtc;
+                            AddEvent(command, CommandEventKind.Feedback, command.Status, nowUtc, command.ErrorMessage);
+                            db.ActuatorCommands.Add(command);
+                            SeasonLinkIndex.LinkCommand(db, command, commandSeasonId);
+                            await db.SaveChangesAsync(ct);
+                        }
+                        else
+                        {
+                            var blockedReason = await GetScheduleBlockReasonAsync(schedule, actuator, nowUtc, ct);
+                            if (blockedReason is not null)
+                            {
+                                command.Status = ActuatorCommandStatus.Cancelled;
+                                command.ErrorCode = "SCHEDULE_SKIPPED";
+                                command.ErrorMessage = blockedReason;
+                                command.TerminalAtUtc = nowUtc;
+                                AddEvent(command, CommandEventKind.Feedback, command.Status, nowUtc, blockedReason);
+                            }
+                            db.ActuatorCommands.Add(command);
+                            SeasonLinkIndex.LinkCommand(db, command, commandSeasonId);
+                            await db.SaveChangesAsync(ct);
+                            if (blockedReason is null)
+                            {
+                                await DispatchAsync(command, ct);
+                                count++;
+                            }
+                        }
+                    }
+
+                    if (next <= occurrence) break;
+                    occurrence = next;
+                }
+                if (schedule.NextRunAtUtc <= nowUtc)
+                {
+                    schedule.NextRunAtUtc = cron.Next(nowUtc, timeZone);
+                }
             }
             catch (RequestValidationException)
             {
                 // Skip legacy schedules with unsupported cron expressions.
             }
+            catch (Exception ex) when (ex is not OperationCanceledException and not DbUpdateException)
+            {
+                // Lỗi dữ liệu của một lịch không được chặn các lịch khác; gom lại để worker ghi log sau khi lưu.
+                failures.Add(new InvalidOperationException($"Schedule {schedule.Id}: {ex.Message}", ex));
+            }
         }
-        await db.SaveChangesAsync(ct); return count;
+        await db.SaveChangesAsync(ct);
+        if (failures.Count > 0)
+            throw new AggregateException($"Xử lý lịch lỗi ở {failures.Count} lịch (đã gửi {count} lệnh).", failures);
+        return count;
     }
 
-    public async Task<int> EvaluateRulesAsync(Guid zoneId, CancellationToken ct)
+    public async Task<int> EvaluateRulesAsync(Guid zoneId, CancellationToken ct, Guid? targetDeviceId = null, IReadOnlySet<EnvironmentalParameterCode>? sampledParameters = null)
     {
         using var operation = await ControlExecutionGate.EnterAsync(ct);
         var now = clock.GetUtcNow().UtcDateTime; var rules = await db.AutoControlRules.Where(x => x.ZoneId == zoneId && x.IsActive && x.ArchivedAtUtc == null).OrderBy(x => x.Priority).ThenBy(x => x.Id).ToListAsync(ct); var fired = 0;
         foreach (var rule in rules)
         {
+            if (sampledParameters is not null && !sampledParameters.Contains(rule.ParameterCode)) continue;
             // Auto-control must follow the alert rule toggle shown in the Zone UI.
             // Legacy AutoControlRule rows can outlive their alert rule, so an
             // inactive/missing alert rule must prevent any automatic command.
@@ -415,7 +749,11 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
                  (rule.Operator == AutoRuleOperator.LessThanOrEqual && x.MinThreshold == rule.Threshold)), ct);
             if (!alertRuleEnabled) continue;
 
-            var reading = await db.TelemetryReadings.AsNoTracking().Where(x => x.ZoneId == zoneId && x.ParameterCode == rule.ParameterCode).OrderByDescending(x => x.CapturedAtUtc).FirstOrDefaultAsync(ct); if (reading is null || reading.CapturedAtUtc < now - ConnectivityWindow) { rule.ConditionTrueSinceUtc = null; continue; }
+            var readingQuery = db.TelemetryReadings.AsNoTracking().Where(x => x.ZoneId == zoneId && x.ParameterCode == rule.ParameterCode);
+            if (targetDeviceId.HasValue) readingQuery = readingQuery.Where(x => x.DeviceId == targetDeviceId.Value);
+            var reading = await readingQuery.OrderByDescending(x => x.CapturedAtUtc).FirstOrDefaultAsync(ct);
+            if (targetDeviceId.HasValue && reading is null) continue;
+            if (reading is null || reading.CapturedAtUtc < now - ConnectivityWindow) { rule.ConditionTrueSinceUtc = null; continue; }
             var violates = rule.Operator switch { AutoRuleOperator.LessThan => reading.Value < rule.Threshold, AutoRuleOperator.LessThanOrEqual => reading.Value <= rule.Threshold, AutoRuleOperator.GreaterThan => reading.Value > rule.Threshold, _ => reading.Value >= rule.Threshold };
             if (!violates) { rule.ConditionTrueSinceUtc = null; continue; } rule.ConditionTrueSinceUtc ??= reading.CapturedAtUtc; if (now - rule.ConditionTrueSinceUtc < TimeSpan.FromMinutes(rule.ConditionDurationMinutes) || rule.LastTriggeredAtUtc?.AddMinutes(rule.CooldownMinutes) > now || await HasActiveManualAsync(zoneId, now, ct)) continue;
             var actuator = await ActuatorAsync(zoneId, rule.ActuatorId, ct);
@@ -426,7 +764,7 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
                 (await db.ControlSchedules.AnyAsync(x => x.ZoneId == zoneId && x.ActuatorId == rule.ActuatorId && x.IsActive && x.ArchivedAtUtc == null && x.NextRunAtUtc <= now, ct)
                  || !await AutomatedGuardsPassAsync(actuator, rule.EnableRainDelay, rule.RainThresholdPercent, rule.Action, ct))) continue;
             var key = $"rule:{rule.Id:N}:{reading.Id:N}"; if (await db.ActuatorCommands.AnyAsync(x => x.TenantId == rule.TenantId && x.IdempotencyKey == key, ct)) continue;
-            var command = BuildCommand(actuator, rule.TenantId, null, CommandTriggerSource.AutoRule, rule.Action, rule.DurationSeconds, key, null, now); command.AutoRuleId = rule.Id; command.AlertId = await db.Alerts.Where(x => x.ZoneId == zoneId && x.DeviceId == actuator.DeviceId && x.ParameterCode == rule.ParameterCode && x.Status != AlertStatus.Resolved).OrderByDescending(x => x.CreatedAtUtc).Select(x => (Guid?)x.Id).FirstOrDefaultAsync(ct); db.ActuatorCommands.Add(command); rule.LastTriggeredAtUtc = now; rule.ConditionTrueSinceUtc = null; await db.SaveChangesAsync(ct); await DispatchAsync(command, ct);
+            var command = BuildCommand(actuator, rule.TenantId, null, CommandTriggerSource.AutoRule, rule.Action, rule.DurationSeconds, key, null, now); command.AutoRuleId = rule.Id; var ruleSeasonId = await ActiveSeasonIdAsync(zoneId, ct); command.AlertId = await db.Alerts.Where(x => x.ZoneId == zoneId && x.DeviceId == actuator.DeviceId && x.ParameterCode == rule.ParameterCode && x.Status != AlertStatus.Resolved).OrderByDescending(x => x.CreatedAtUtc).Select(x => (Guid?)x.Id).FirstOrDefaultAsync(ct); db.ActuatorCommands.Add(command); SeasonLinkIndex.LinkCommand(db, command, ruleSeasonId); rule.LastTriggeredAtUtc = now; rule.ConditionTrueSinceUtc = null; await db.SaveChangesAsync(ct); await DispatchAsync(command, ct);
 
             // Auto-control trước đây chỉ tạo ActuatorCommand nên relay chạy
             // nhưng Owner không nhận được notification. Ghi nhận đúng sự kiện
@@ -503,7 +841,9 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
             var command = BuildCommand(actuator, alert.TenantId, null, CommandTriggerSource.AutoRule,
                 rule.ActuatorAction, duration, $"{prefix}{count + 1}", null, now);
             command.AlertId = alert.Id;
+            var alertSeasonId = alert.PlantingSeasonId != Guid.Empty ? alert.PlantingSeasonId : await ActiveSeasonIdAsync(zoneId, ct);
             db.ActuatorCommands.Add(command);
+            SeasonLinkIndex.LinkCommand(db, command, alertSeasonId);
             db.Set<AlertHistoryEvent>().Add(new()
             {
                 AlertId = alert.Id,
@@ -553,7 +893,14 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
             ? await transport.PublishEmergencyStopAsync(envelope, ct)
             : await transport.PublishAsync(envelope, ct);
         if (!result.Published) { Fail(command, result.ErrorCode ?? "TRANSPORT_UNAVAILABLE", result.ErrorMessage ?? "MQTT downlink was not published.", now); AddEvent(command, CommandEventKind.TransportFailure, command.Status, now, command.ErrorMessage); }
-        else { command.Status = ActuatorCommandStatus.Sent; command.SentAtUtc = now; command.AckDeadlineAtUtc = now + FeedbackTimeout; AddEvent(command, CommandEventKind.Published, command.Status, now, "Downlink published; awaiting authenticated device feedback."); }
+        else
+        {
+            command.Status = ActuatorCommandStatus.Sent;
+            command.SentAtUtc = now;
+            command.AckDeadlineAtUtc = now + FeedbackTimeout;
+            AddEvent(command, CommandEventKind.Published, command.Status, now,
+                CommandDeliveryAudit.Describe(result.DeliveryPath, "Downlink published; awaiting authenticated device feedback."));
+        }
         await db.SaveChangesAsync(ct);
     }
 
@@ -596,8 +943,50 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
             throw new ResourceConflictException("Thiết bị chưa có dữ liệu cảm biến mới trong 5 phút qua.");
     }
 
+    /// <summary>Không chặn tưới khi có dự báo mưa; chỉ gửi thông báo cảnh báo cho chủ trang trại và nông dân phụ trách Zone.</summary>
     private async Task EnsureRainAsync(DeviceActuator actuator, bool enabled, decimal threshold, ActuatorCommandAction action, CancellationToken ct)
-    { if (!enabled || action != ActuatorCommandAction.TurnOn || !IsPump(actuator)) return; var forecast = await rain.GetAsync(actuator.Device.FarmId, ct); if (!forecast.Available || !forecast.ProbabilityPercent.HasValue) throw new ResourceConflictException("Không có dữ liệu dự báo mưa; hệ thống tạm hoãn tưới để đảm bảo an toàn."); if (forecast.ProbabilityPercent >= threshold) throw new ResourceConflictException($"Hệ thống tự động hoãn tưới: Dự báo xác suất mưa đạt {forecast.ProbabilityPercent:0}%, vượt ngưỡng cho phép ({threshold:0}%)."); }
+    {
+        _ = enabled;
+        if (action != ActuatorCommandAction.TurnOn || !IsPump(actuator) || !actuator.Device.ZoneId.HasValue) return;
+        try
+        {
+            var effectiveThreshold = threshold > 0
+                ? threshold
+                : await PlatformSettingsStore.GetDecimalAsync(db, PlatformSettingKeys.RainGuardThresholdPercent, ct);
+            var forecast = await rain.GetAsync(actuator.Device.FarmId, ct);
+            if (!forecast.Available || !forecast.ProbabilityPercent.HasValue || forecast.ProbabilityPercent.Value < effectiveThreshold)
+                return;
+
+            var zoneId = actuator.Device.ZoneId.Value;
+            var zoneInfo = await db.Zones.AsNoTracking()
+                .Where(z => z.Id == zoneId)
+                .Select(z => new { z.Name, z.Field.Farm.TenantId })
+                .SingleOrDefaultAsync(ct);
+            if (zoneInfo is null) return;
+
+            var recipients = await db.AppUsers.AsNoTracking()
+                .Where(u => u.TenantId == zoneInfo.TenantId && u.Status == AccountStatus.Active &&
+                    (u.Role == UserRole.FarmOwner || (u.Role == UserRole.Farmer && u.ZoneAccesses.Any(a => a.ZoneId == zoneId))))
+                .Select(u => new { u.Id, u.Role })
+                .ToListAsync(ct);
+            var now = clock.GetUtcNow().UtcDateTime;
+            var refKey = $"rain-warn:{zoneId:N}:{now:yyyyMMddHH}";
+            var title = $"Cảnh báo dự báo mưa khi tưới tại {zoneInfo.Name}";
+            var body = $"Dự báo xác suất mưa đạt {forecast.ProbabilityPercent.Value:0}% (ngưỡng cảnh báo {effectiveThreshold:0}%). Lệnh tưới vẫn tiếp tục chạy — bạn có thể kiểm tra và dừng bơm nếu cần.";
+            foreach (var recipient in recipients)
+            {
+                var targetUrl = recipient.Role == UserRole.Farmer ? "/farmer/zones" : "/owner/schedules";
+                await notifications.CreateNotificationAsync(new(
+                    recipient.Id, zoneInfo.TenantId, title, body,
+                    NotificationType.Alert, AlertSeverity.Warning, targetUrl, refKey, SuppressIfUnread: true), ct);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch
+        {
+            // Lỗi đọc thời tiết hoặc gửi thông báo không bao giờ được chặn lệnh tưới.
+        }
+    }
 
     private IQueryable<ActuatorCommand> CommandsAfterLastConfirmedStop() =>
         db.ActuatorCommands.Where(command => command.Action != ActuatorCommandAction.TurnOn ||
@@ -621,7 +1010,13 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
     private async Task EnsureScheduleDoesNotOverlapAsync(Guid zoneId, Guid? excluding, CronSpec candidate, int duration, string timeZone, CancellationToken ct)
     { var existing = await db.ControlSchedules.AsNoTracking().Where(x => x.ZoneId == zoneId && x.IsActive && x.ArchivedAtUtc == null && x.Id != excluding).ToListAsync(ct); var from = clock.GetUtcNow().UtcDateTime; var candidateRuns = candidate.NextMany(from, timeZone, 8); foreach (var schedule in existing) { var otherRuns = CronSpec.Parse(schedule.CronExpression).NextMany(from, timeZone, 8); if (candidateRuns.Any(a => otherRuns.Any(b => a < b.AddSeconds(schedule.DurationSeconds) && b < a.AddSeconds(duration)))) throw new ResourceConflictException("Schedule overlaps another active schedule in this Zone."); } }
     private async Task<Zone> EnsureOwnerZoneAsync(Guid userId, Guid tenantId, Guid zoneId, CancellationToken ct) { var zone = await ZoneAsync(zoneId, tenantId, ct); var user = await db.AppUsers.AsNoTracking().SingleOrDefaultAsync(x => x.Id == userId, ct) ?? throw new AuthorizationException(); if (user.Role != UserRole.FarmOwner || user.TenantId != tenantId) throw new AuthorizationException(); return zone; }
-    private async Task EnsureZoneReadAsync(Guid userId, Guid tenantId, Guid zoneId, CancellationToken ct) { await ZoneAsync(zoneId, tenantId, ct); var user = await db.AppUsers.AsNoTracking().SingleOrDefaultAsync(x => x.Id == userId, ct) ?? throw new AuthorizationException(); if (user.TenantId != tenantId) throw new AuthorizationException(); if (user.Role == UserRole.FarmOwner) return; if (user.Role != UserRole.Farmer || !await db.UserZoneAccesses.AnyAsync(x => x.AppUserId == userId && x.ZoneId == zoneId, ct)) throw new AuthorizationException("Farmer is not assigned to this Zone."); }
+    private async Task<Zone> EnsureZoneReadAsync(Guid userId, Guid tenantId, Guid zoneId, CancellationToken ct) { var zone = await ZoneAsync(zoneId, tenantId, ct); var user = await db.AppUsers.AsNoTracking().SingleOrDefaultAsync(x => x.Id == userId, ct) ?? throw new AuthorizationException(); if (user.TenantId != tenantId) throw new AuthorizationException(); if (user.Role == UserRole.FarmOwner) return zone; if (user.Role != UserRole.Farmer || !await db.UserZoneAccesses.AnyAsync(x => x.AppUserId == userId && x.ZoneId == zoneId, ct)) throw new AuthorizationException("Farmer is not assigned to this Zone."); return zone; }
+    private Task<Guid?> ActiveSeasonIdAsync(Guid zoneId, CancellationToken ct) =>
+        db.PlantingSeasons.AsNoTracking()
+            .Where(x => x.ZoneId == zoneId && x.Status == PlantingSeasonStatus.InProgress)
+            .OrderByDescending(x => x.StartDate)
+            .Select(x => (Guid?)x.Id)
+            .FirstOrDefaultAsync(ct);
     private async Task EnsureZoneControlAsync(Guid userId, Guid tenantId, Guid zoneId, CancellationToken ct) { await EnsureZoneReadAsync(userId, tenantId, zoneId, ct); var user = await db.AppUsers.AsNoTracking().SingleAsync(x => x.Id == userId, ct); if (user.Role == UserRole.Farmer && !await db.UserZoneAccesses.AnyAsync(x => x.AppUserId == userId && x.ZoneId == zoneId && x.CanControl, ct)) throw new AuthorizationException("Farmer does not have control permission for this Zone."); }
     private async Task<Zone> ZoneAsync(Guid zoneId, Guid tenantId, CancellationToken ct) => await db.Zones.Include(x => x.Field).ThenInclude(x => x.Farm).SingleOrDefaultAsync(x => x.Id == zoneId && x.Field.Farm.TenantId == tenantId, ct) ?? throw new ResourceNotFoundException("Zone was not found.");
     private async Task<DeviceActuator> ActuatorAsync(Guid zoneId, Guid actuatorId, CancellationToken ct) => await db.DeviceActuators.Include(x => x.Device).SingleOrDefaultAsync(x => x.Id == actuatorId && x.Device.ZoneId == zoneId, ct) ?? throw new ResourceNotFoundException("Actuator was not found in this Zone.");
@@ -634,9 +1029,9 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
     private static bool IsPump(DeviceActuator actuator) => actuator.ActuatorType.Contains("pump", StringComparison.OrdinalIgnoreCase) || actuator.ActuatorType.Contains("water", StringComparison.OrdinalIgnoreCase);
     private static string Required(string? value, string field, int max) { var result = value?.Trim(); if (string.IsNullOrWhiteSpace(result) || result.Length > max) throw new RequestValidationException(field, $"{field} is required and may contain at most {max} characters."); return result; }
     private static string? Optional(string? value, int max) { var result = value?.Trim(); if (string.IsNullOrEmpty(result)) return null; if (result.Length > max) throw new RequestValidationException("value", $"Value may contain at most {max} characters."); return result; }
-    private static ScheduleView ToView(ControlSchedule x) => new(x.Id, x.ZoneId, x.ActuatorId, x.Name, x.CronExpression, x.DurationSeconds, x.EnableRainDelay, x.RainThresholdPercent, x.IsActive, x.NextRunAtUtc);
+    private static ScheduleView ToView(ControlSchedule x, string? timeZone = null, Guid? plantingSeasonId = null, string? plantingSeasonName = null) => new(x.Id, x.ZoneId, x.ActuatorId, x.Name, x.CronExpression, x.DurationSeconds, x.EnableRainDelay, x.RainThresholdPercent, x.IsActive, x.NextRunAtUtc, plantingSeasonId, timeZone, plantingSeasonName);
     private static AutoRuleView ToView(AutoControlRule x) => new(x.Id, x.ZoneId, x.Name, x.ParameterCode, x.Operator, x.Threshold, x.ConditionDurationMinutes, x.ActuatorId, x.Action, x.DurationSeconds, x.Priority, x.CooldownMinutes, x.EnableRainDelay, x.RainThresholdPercent, x.IsActive, x.LastTriggeredAtUtc);
-    private static ActuatorCommandView ToView(ActuatorCommand x) => new(x.Id, x.ZoneId, x.ActuatorId, x.DeviceId, x.TriggerSource, x.TriggeredByUserId, x.Action, x.DurationSeconds, x.Status, x.QueuedAtUtc, x.SentAtUtc, x.AcknowledgedAtUtc, x.ExecutionEndsAtUtc, x.CancellationRequestedAtUtc, x.ObservedState, x.ErrorCode, x.ErrorMessage, x.Events.OrderBy(e => e.OccurredAtUtc).Select(e => new CommandEventView(e.Id, e.EventKind, e.Status, e.OccurredAtUtc, e.Detail, e.ObservedState)).ToList());
+    private static ActuatorCommandView ToView(ActuatorCommand x, Guid? plantingSeasonId = null, string? plantingSeasonName = null) => new(x.Id, x.ZoneId, x.ActuatorId, x.DeviceId, x.TriggerSource, x.TriggeredByUserId, x.Action, x.DurationSeconds, x.Status, x.QueuedAtUtc, x.SentAtUtc, x.AcknowledgedAtUtc, x.ExecutionEndsAtUtc, x.CancellationRequestedAtUtc, x.ObservedState, x.ErrorCode, x.ErrorMessage, x.Events.OrderBy(e => e.OccurredAtUtc).Select(e => new CommandEventView(e.Id, e.EventKind, e.Status, e.OccurredAtUtc, e.Detail, e.ObservedState)).ToList(), plantingSeasonId, plantingSeasonName);
 
     private sealed record CronSpec(int? Minute, int? Hour, string Expression)
     {

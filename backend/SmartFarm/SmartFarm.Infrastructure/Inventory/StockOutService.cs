@@ -356,7 +356,7 @@ public sealed class StockOutService(SmartFarmDbContext db, TimeProvider clock) :
         if (stockOut.Status == StockOutStatus.Pending)
         {
             await Notifications.FlowNotifications.AddForAdminsAsync(db, "Phiếu xuất kho chờ duyệt",
-                $"Kỹ thuật viên vừa gửi {code}, cần Admin duyệt.", NotificationType.StockOut, reference, ct);
+                $"Kỹ thuật viên vừa gửi {code}, cần Admin duyệt.", NotificationType.StockOut, reference, ct, targetUrl: "/admin/stock-outs");
             return;
         }
         var (title, message, severity) = stockOut.Status switch
@@ -368,7 +368,7 @@ public sealed class StockOutService(SmartFarmDbContext db, TimeProvider clock) :
         };
         if (title is null || message is null) return;
         if (stockOut.CreatedByUserId != actorId)
-            Notifications.FlowNotifications.Add(db, stockOut.CreatedByUserId, null, title, message, NotificationType.StockOut, reference, severity);
+            Notifications.FlowNotifications.Add(db, stockOut.CreatedByUserId, null, title, message, NotificationType.StockOut, reference, severity, "/technician/stock-outs");
     }
 
     /// <summary>
@@ -485,9 +485,11 @@ public sealed class StockOutService(SmartFarmDbContext db, TimeProvider clock) :
 
     private async Task<Guid> ResolveEffectiveTenantId(Guid tenantId, Guid farmId, CancellationToken ct)
     {
-        if (tenantId != Guid.Empty) return tenantId;
-        var farm = await db.Farms.AsNoTracking().FirstOrDefaultAsync(f => f.Id == farmId, ct);
-        return farm?.TenantId ?? Guid.Empty;
+        var farm = await db.Farms.AsNoTracking().FirstOrDefaultAsync(f => f.Id == farmId, ct)
+            ?? throw new ResourceNotFoundException("Trang trại không tồn tại.");
+        if (tenantId != Guid.Empty && farm.TenantId != tenantId)
+            throw new ResourceNotFoundException("Trang trại không tồn tại hoặc bạn không có quyền truy cập.");
+        return farm.TenantId;
     }
 
     private static StockOutView MapToView(StockOut s, IReadOnlyDictionary<Guid, PlatformHardwareItem>? hardwareMap = null, IReadOnlyDictionary<Guid, InventoryItem>? inventoryMap = null)

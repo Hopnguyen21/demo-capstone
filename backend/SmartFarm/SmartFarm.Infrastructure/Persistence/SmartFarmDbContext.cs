@@ -24,6 +24,8 @@ public sealed class SmartFarmDbContext(DbContextOptions<SmartFarmDbContext> opti
     public DbSet<SeasonIrrigationSession> SeasonIrrigationSessions => Set<SeasonIrrigationSession>();
     public DbSet<EnvironmentalRequirement> EnvironmentalRequirements => Set<EnvironmentalRequirement>();
     public DbSet<PlantingSeason> PlantingSeasons => Set<PlantingSeason>();
+    public DbSet<SeasonHarvestBatch> SeasonHarvestBatches => Set<SeasonHarvestBatch>();
+    public DbSet<SeasonActivityIndex> SeasonActivityIndexes => Set<SeasonActivityIndex>();
     public DbSet<FarmingSeason> FarmingSeasons => Set<FarmingSeason>();
     public DbSet<SeasonAppliedRequirement> SeasonAppliedRequirements => Set<SeasonAppliedRequirement>();
     public DbSet<SeasonStageTransition> SeasonStageTransitions => Set<SeasonStageTransition>();
@@ -133,4 +135,8 @@ public sealed class SmartFarmDbContext(DbContextOptions<SmartFarmDbContext> opti
 
         return base.SaveChangesAsync(cancellationToken);
     }
+
+    // Keep original audit times when importing a database snapshot.
+    internal Task<int> SaveRestoredChangesAsync(CancellationToken cancellationToken) =>
+        base.SaveChangesAsync(cancellationToken);
 }

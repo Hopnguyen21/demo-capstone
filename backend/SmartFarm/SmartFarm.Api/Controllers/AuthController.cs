@@ -48,6 +48,7 @@ public sealed class AuthController(IAuthService authService) : ControllerBase
 
     // API catalog #3
     [AllowAnonymous]
+    [EnableRateLimiting("RefreshPolicy")]
     [HttpPost("refresh")]
     public async Task<ActionResult<AuthTokenView>> Refresh(RefreshRequest request, CancellationToken cancellationToken)
     {
@@ -55,6 +56,7 @@ public sealed class AuthController(IAuthService authService) : ControllerBase
     }
 
     [AllowAnonymous]
+    [EnableRateLimiting("PasswordRecoveryPolicy")]
     [HttpPost("forgot-password")]
     public async Task<ActionResult<ForgotPasswordResponse>> ForgotPassword(
         [FromBody] ForgotPasswordRequest request,
@@ -64,6 +66,7 @@ public sealed class AuthController(IAuthService authService) : ControllerBase
     }
 
     [AllowAnonymous]
+    [EnableRateLimiting("PasswordRecoveryPolicy")]
     [HttpPost("reset-password")]
     public async Task<IActionResult> ResetPassword(
         [FromBody] ResetPasswordRequest request,

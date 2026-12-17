@@ -139,8 +139,10 @@ apiClient.interceptors.response.use(
   (res) => res,
   async (error: AxiosError) => {
     const originalRequest = error.config as AxiosRequestConfig & { _retried?: boolean };
+    const reqUrl = originalRequest?.url ?? '';
+    const isAuthEndpoint = reqUrl.includes('/api/v1/auth/login') || reqUrl.includes('/api/v1/auth/register') || reqUrl.includes('/api/v1/auth/refresh');
     const refreshToken = getRefreshToken();
-    if (error.response?.status === 401) {
+    if (error.response?.status === 401 && !isAuthEndpoint) {
       if (!originalRequest._retried && refreshToken) {
         originalRequest._retried = true;
         const newToken = await refreshSessionToken();
@@ -164,12 +166,12 @@ apiClient.interceptors.response.use(
 // ─── Utility: extract ProblemDetails message ─────────────────────────────────
 export function extractApiError(err: unknown): string {
   if (axios.isAxiosError(err)) {
-    const d = err.response?.data as { title?: string; detail?: string; errors?: Record<string, string[]> } | undefined;
+    const d = err.response?.data as { title?: string; detail?: string; message?: string; errors?: Record<string, string[]> } | undefined;
     let raw = '';
     if (d?.errors) {
       raw = Object.values(d.errors).flat().join(' | ');
     } else {
-      raw = d?.detail ?? d?.title ?? err.message ?? 'Unknown API error';
+      raw = d?.detail ?? d?.message ?? d?.title ?? err.message ?? 'Unknown API error';
     }
 
     // Friendly Vietnamese mapping

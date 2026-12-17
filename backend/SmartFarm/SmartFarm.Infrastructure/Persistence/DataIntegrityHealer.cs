@@ -68,10 +68,16 @@ public static class DataIntegrityHealer
                 modified = false;
             }
 
-            // 4. Phân bổ hợp lý thiết bị mẫu cho các Zone demo nếu Zone chưa có thiết bị
+            // 4. Phân bổ hợp lý thiết bị mẫu cho các Zone demo nếu Zone tồn tại và thuộc đúng Farm/Tenant
             var demoZone1 = Guid.Parse("32000000-0000-0000-0000-000000000001");
             var demoZone2 = Guid.Parse("32000000-0000-0000-0000-000000000002");
             var demoZone3 = Guid.Parse("32000000-0000-0000-0000-000000000003");
+            var zoneLookup = zones.ToDictionary(z => z.Id);
+
+            bool CanAssignDemoZone(Device? device, Guid targetZoneId) =>
+                device != null
+                && zoneLookup.TryGetValue(targetZoneId, out var targetZone)
+                && targetZone.Field.FarmId == device.FarmId;
 
             var d1 = await db.Devices.FirstOrDefaultAsync(d => d.Id == Guid.Parse("52000000-0000-0000-0000-000000000001"), ct);
             var d2 = await db.Devices.FirstOrDefaultAsync(d => d.Id == Guid.Parse("52000000-0000-0000-0000-000000000002"), ct);
@@ -80,18 +86,12 @@ public static class DataIntegrityHealer
             var d5 = await db.Devices.FirstOrDefaultAsync(d => d.Id == Guid.Parse("52000000-0000-0000-0000-000000000005"), ct);
             var d6 = await db.Devices.FirstOrDefaultAsync(d => d.Id == Guid.Parse("52000000-0000-0000-0000-000000000006"), ct);
 
-            if (d1 != null && (d1.ZoneId == null || !await db.Devices.AnyAsync(d => d.ZoneId == demoZone1, ct))) { d1.ZoneId = demoZone1; modified = true; }
-            if (d2 != null && !await db.Devices.AnyAsync(d => d.ZoneId == demoZone1 && d.Id == d2.Id, ct)) { d2.ZoneId = demoZone1; modified = true; }
-            if (d3 != null && (d3.ZoneId == null || !await db.Devices.AnyAsync(d => d.ZoneId == demoZone2, ct))) { d3.ZoneId = demoZone2; modified = true; }
-            if (d4 != null && !await db.Devices.AnyAsync(d => d.ZoneId == demoZone2 && d.Id == d4.Id, ct)) { d4.ZoneId = demoZone2; modified = true; }
-            if (d5 != null && (d5.ZoneId == null || !await db.Devices.AnyAsync(d => d.ZoneId == demoZone3, ct))) { d5.ZoneId = demoZone3; modified = true; }
-            if (d6 != null && !await db.Devices.AnyAsync(d => d.ZoneId == demoZone3 && d.Id == d6.Id, ct)) { d6.ZoneId = demoZone3; modified = true; }
-
-            if (modified)
-            {
-                await db.SaveChangesAsync(ct);
-                modified = false;
-            }
+            if (CanAssignDemoZone(d1, demoZone1) && (d1!.ZoneId == null || !await db.Devices.AnyAsync(d => d.ZoneId == demoZone1, ct))) { d1.ZoneId = demoZone1; modified = true; }
+            if (CanAssignDemoZone(d2, demoZone1) && !await db.Devices.AnyAsync(d => d.ZoneId == demoZone1 && d.Id == d2!.Id, ct)) { d2!.ZoneId = demoZone1; modified = true; }
+            if (CanAssignDemoZone(d3, demoZone2) && (d3!.ZoneId == null || !await db.Devices.AnyAsync(d => d.ZoneId == demoZone2, ct))) { d3.ZoneId = demoZone2; modified = true; }
+            if (CanAssignDemoZone(d4, demoZone2) && !await db.Devices.AnyAsync(d => d.ZoneId == demoZone2 && d.Id == d4!.Id, ct)) { d4!.ZoneId = demoZone2; modified = true; }
+            if (CanAssignDemoZone(d5, demoZone3) && (d5!.ZoneId == null || !await db.Devices.AnyAsync(d => d.ZoneId == demoZone3, ct))) { d5.ZoneId = demoZone3; modified = true; }
+            if (CanAssignDemoZone(d6, demoZone3) && !await db.Devices.AnyAsync(d => d.ZoneId == demoZone3 && d.Id == d6!.Id, ct)) { d6!.ZoneId = demoZone3; modified = true; }
 
             if (modified)
             {

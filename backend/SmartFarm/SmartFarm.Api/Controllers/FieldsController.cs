@@ -59,7 +59,7 @@ public sealed class FieldsController(IFieldService fieldService) : ControllerBas
 public sealed class CreateFieldRequest
 {
     [Required, StringLength(200, MinimumLength = 2)] public string Name { get; init; } = string.Empty;
-    [Range(typeof(decimal), "0.01", "1000000")] public decimal AreaM2 { get; init; }
+    [Range(typeof(decimal), "0.01", "1000000", ParseLimitsInInvariantCulture = true, ConvertValueInInvariantCulture = true)] public decimal AreaM2 { get; init; }
     [StringLength(100)] public string? SoilType { get; init; }
     [Range(-90, 90)] public decimal? Latitude { get; init; }
     [Range(-180, 180)] public decimal? Longitude { get; init; }

@@ -323,9 +323,11 @@ public sealed class StockInService(SmartFarmDbContext db, TimeProvider clock) : 
 
     private async Task<Guid> ResolveEffectiveTenantId(Guid tenantId, Guid farmId, CancellationToken ct)
     {
-        if (tenantId != Guid.Empty) return tenantId;
-        var farm = await db.Farms.AsNoTracking().FirstOrDefaultAsync(f => f.Id == farmId, ct);
-        return farm?.TenantId ?? Guid.Empty;
+        var farm = await db.Farms.AsNoTracking().FirstOrDefaultAsync(f => f.Id == farmId, ct)
+            ?? throw new ResourceNotFoundException("Trang trại không tồn tại.");
+        if (tenantId != Guid.Empty && farm.TenantId != tenantId)
+            throw new ResourceNotFoundException("Trang trại không tồn tại hoặc bạn không có quyền truy cập.");
+        return farm.TenantId;
     }
 
     private static StockInView MapToView(

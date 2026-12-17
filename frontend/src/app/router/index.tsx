@@ -29,6 +29,7 @@ import { GatewayEnrollmentPage } from '../../pages/technician/GatewayEnrollmentP
 
 import { OwnerDashboard } from '../../pages/owner/OwnerDashboard';
 import { FarmsPage } from '../../pages/owner/FarmsPage';
+import { StockOutsPage } from '../../pages/owner/StockOutsPage';
 import { CreateFarmWizard } from '../../pages/owner/CreateFarmWizard';
 import { FieldsPage } from '../../pages/owner/FieldsPage';
 import { ZonesPage } from '../../pages/owner/ZonesPage';
@@ -129,6 +130,7 @@ export const router = createBrowserRouter([
       { path: '/admin/vietgap-standards', element: <RequireRole allowedRoles={['PLATFORM_ADMIN']}><VietGapStandardsPage /></RequireRole> },
       { path: '/admin/growth-profiles', element: <RequireRole allowedRoles={['PLATFORM_ADMIN']}><GrowthProfilesPage /></RequireRole> },
       { path: '/admin/devices', element: <RequireRole allowedRoles={['PLATFORM_ADMIN']}><DevicesPage /></RequireRole> },
+      { path: '/admin/stock-outs', element: <RequireRole allowedRoles={['PLATFORM_ADMIN']}><StockOutsPage /></RequireRole> },
       { path: '/admin/system-health', element: <RequireRole allowedRoles={['PLATFORM_ADMIN']}><SystemHealthPage /></RequireRole> },
       { path: '/admin/audit-logs', element: <RequireRole allowedRoles={['PLATFORM_ADMIN']}><AuditLogsPage /></RequireRole> },
       { path: '/admin/settings', element: <RequireRole allowedRoles={['PLATFORM_ADMIN']}><SettingsPage /></RequireRole> },
@@ -148,6 +150,7 @@ export const router = createBrowserRouter([
       { path: '/technician/devices', element: <RequireRole allowedRoles={['PLATFORM_TECHNICIAN', 'PLATFORM_ADMIN']}><GatewaysPage /></RequireRole> },
       { path: '/technician/maintenance', element: <RequireRole allowedRoles={['PLATFORM_TECHNICIAN', 'PLATFORM_ADMIN']}><MaintenancePage /></RequireRole> },
       { path: '/technician/inventory', element: <RequireRole allowedRoles={['PLATFORM_TECHNICIAN', 'PLATFORM_ADMIN']}><TechnicianInventoryPage /></RequireRole> },
+      { path: '/technician/stock-outs', element: <RequireRole allowedRoles={['PLATFORM_TECHNICIAN', 'PLATFORM_ADMIN']}><StockOutsPage /></RequireRole> },
       { path: '/technician/contract-packages', element: <RequireRole allowedRoles={['PLATFORM_TECHNICIAN', 'PLATFORM_ADMIN']}><ContractPackagesPage /></RequireRole> },
       { path: '/technician/bills', element: <RequireRole allowedRoles={['PLATFORM_TECHNICIAN', 'PLATFORM_ADMIN']}><BillsPage /></RequireRole> },
       { path: '/technician/hardware-preparation', element: <RequireRole allowedRoles={['PLATFORM_TECHNICIAN', 'PLATFORM_ADMIN']}><HardwarePreparationPage /></RequireRole> },

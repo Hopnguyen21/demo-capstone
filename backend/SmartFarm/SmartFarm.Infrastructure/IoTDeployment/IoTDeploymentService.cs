@@ -88,6 +88,11 @@ public sealed partial class IoTDeploymentService(SmartFarmDbContext db, IConfigu
     public async Task<DeploymentRequestView> SubmitAsync(Guid ownerId, Guid tenantId, Guid requestId, CancellationToken ct)
     {
         await EnsureOwnerAsync(ownerId, tenantId, ct); var request = await OwnerRequestAsync(ownerId, tenantId, requestId, ct); EnsureStatus(request, DeploymentRequestStatus.Draft); if (request.PlanItems.Count == 0) throw new ResourceConflictException("A Deployment Request requires at least one plan item.");
+        if (request.PlantingSeasonId != Guid.Empty)
+        {
+            var seasonActive = await db.PlantingSeasons.AsNoTracking().AnyAsync(s => s.Id == request.PlantingSeasonId && (s.Status == PlantingSeasonStatus.InProgress || s.Status == PlantingSeasonStatus.Planned), ct);
+            if (!seasonActive) throw new ResourceConflictException("Mùa vụ gắn với yêu cầu triển khai đã kết thúc hoặc đã hủy.");
+        }
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct); if (await db.DeploymentRequests.AnyAsync(x => x.ZoneId == request.ZoneId && x.Id != request.Id && ActiveStatuses.Contains(x.Status), ct)) throw new ResourceConflictException("Zone already has a non-terminal Deployment Request."); Transition(request, ownerId, "Submitted", DeploymentRequestStatus.Submitted, request.OwnerNotes); request.SubmittedAtUtc = DateTime.UtcNow; await DeploymentSupport.EnsureAsync(db, request, ct); await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); return await LoadRequestAsync(request.Id, ct);
     }
 
@@ -378,7 +383,8 @@ public sealed partial class IoTDeploymentService(SmartFarmDbContext db, IConfigu
                 (x.TechnicianUserId == userId || db.ServiceRequests.Any(s => s.DeploymentRequestId == x.Id && s.AssignedTechnicianId == userId)), ct);
         if (user.Role == UserRole.PlatformTechnician && !technicianCanReadFarm && !technicianHasSubmittedRequest && !technicianHasAssignedRequest)
             throw new ResourceNotFoundException("Farm was not found for this Technician.");
-        return (await db.Gateways.AsNoTracking().Include(x => x.Farm).Include(x => x.Devices)
+        // DeploymentRequest cho ZoneId: mỗi Gateway chỉ phục vụ một Zone, giao diện dùng nó để chỉ cho chọn Gateway của đúng Zone.
+        return (await db.Gateways.AsNoTracking().Include(x => x.Farm).Include(x => x.Devices).Include(x => x.DeploymentRequest)
             .Where(x => x.FarmId == farmId || (!x.FarmId.HasValue && db.GatewayEnrollments.Any(e => e.GatewayId == x.Id && e.TechnicianUserId == userId)))
             .ToListAsync(ct)).Select(x => x.ToView()).ToList();
     }
@@ -389,13 +395,14 @@ public sealed partial class IoTDeploymentService(SmartFarmDbContext db, IConfigu
         var request = await TechnicianRequestAsync(technicianId, requestId, ct);
         if (request.Status is DeploymentRequestStatus.Draft or DeploymentRequestStatus.Submitted or DeploymentRequestStatus.Completed or DeploymentRequestStatus.Cancelled)
             throw new ResourceConflictException("Deployment Request is not ready for Gateway assignment.");
-        var gateway = await db.Gateways.Include(x => x.Farm).Include(x => x.Devices)
+        var gateway = await db.Gateways.Include(x => x.Farm).Include(x => x.Devices).Include(x => x.DeploymentRequest)
             .SingleOrDefaultAsync(x => x.Id == command.GatewayId, ct)
             ?? throw new ResourceNotFoundException("Gateway was not found.");
         if (gateway.FarmId.HasValue && gateway.FarmId != request.FarmId)
             throw new ResourceConflictException("Gateway and Deployment Request must belong to the same Farm.");
-        if (gateway.DeploymentRequestId.HasValue && gateway.DeploymentRequestId != request.Id)
-            throw new ResourceConflictException("Gateway is already assigned to another Deployment Request.");
+        // Mỗi Gateway chỉ phục vụ một Zone: được gán lại cho yêu cầu mới của chính Zone đó, không được chuyển sang Zone khác.
+        if (gateway.DeploymentRequestId.HasValue && gateway.DeploymentRequestId != request.Id && gateway.DeploymentRequest?.ZoneId != request.ZoneId)
+            throw new ResourceConflictException("Gateway is already serving another Zone.");
         if (await db.Gateways.AnyAsync(x => x.Id != gateway.Id && x.DeploymentRequestId == request.Id, ct))
             throw new ResourceConflictException("This Deployment Request already has a Gateway assigned.");
         gateway.FarmId = request.FarmId;
@@ -466,9 +473,13 @@ public sealed partial class IoTDeploymentService(SmartFarmDbContext db, IConfigu
         // Some legacy provisioning records were created before the platform
         // hardware FK was linked. Resolve those records by their stable stock
         // code so a verified Hardware Preparation session is still honored.
-        var hardwareItemsByCode = await db.PlatformHardwareItems.AsNoTracking()
+        var hardwareItemsByCode = (await db.PlatformHardwareItems.AsNoTracking()
             .Where(x => provisionedNodes.Select(n => n.HardwareAddress).Contains(x.Code))
-            .ToDictionaryAsync(x => x.Code, x => x.Id, StringComparer.OrdinalIgnoreCase, ct);
+            .OrderByDescending(x => x.UpdatedAtUtc ?? x.CreatedAtUtc)
+            .Select(x => new { x.Code, x.Id })
+            .ToListAsync(ct))
+            .GroupBy(x => x.Code, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First().Id, StringComparer.OrdinalIgnoreCase);
         var resolvedHardwareItemIds = hardwareItemIds
             .Concat(provisionedNodes.Select(x => hardwareItemsByCode.TryGetValue(x.HardwareAddress, out var id) ? id : Guid.Empty))
             .Where(x => x != Guid.Empty)
@@ -723,10 +734,14 @@ public sealed partial class IoTDeploymentService(SmartFarmDbContext db, IConfigu
             Transition(r, technicianId, "InstallationStarted", DeploymentRequestStatus.Installing, "Bắt đầu provision Node khi lưu cấu hình Gateway.");
         else
             EnsureStatus(r, DeploymentRequestStatus.Installing);
-        // Gateway đặt ở trang trại (nhà kho / cột anten) phục vụ mọi Zone: dùng được Gateway ĐÃ CÓ của trang trại, không bắt cấp phát lại mỗi yêu cầu.
+        // Mỗi Gateway chỉ phục vụ một Zone: dùng được Gateway chưa gắn yêu cầu nào, hoặc Gateway đang gắn yêu cầu của chính Zone này.
         var g = await db.Gateways.SingleOrDefaultAsync(x => x.Id == command.GatewayId && (!x.FarmId.HasValue || x.FarmId == r.FarmId) &&
-            (!x.DeploymentRequestId.HasValue || x.DeploymentRequestId == r.Id), ct)
+            (!x.DeploymentRequestId.HasValue || x.DeploymentRequestId == r.Id || x.DeploymentRequest!.ZoneId == r.ZoneId), ct)
             ?? throw new ResourceNotFoundException("Gateway was not found or is assigned to another Deployment Request.");
+        // Gateway chưa gắn yêu cầu nào thì gắn vào yêu cầu này ngay khi lắp Node: từ đây nó thuộc Zone của yêu cầu,
+        // nên không thể dùng tiếp cho Zone khác (lưu cùng các Node bên dưới).
+        if (!g.DeploymentRequestId.HasValue) g.DeploymentRequestId = r.Id;
+        g.FarmId ??= r.FarmId;
         var addresses = command.Nodes.Select(x => x.HardwareAddress.Trim().ToUpperInvariant()).ToList();
         var requestedHardwareIds = command.Nodes.Where(x => x.HardwareItemId.HasValue).Select(x => x.HardwareItemId!.Value).Distinct().ToList();
         // Existing GIS rows may have been created before Hardware Preparation
@@ -984,7 +999,25 @@ public sealed partial class IoTDeploymentService(SmartFarmDbContext db, IConfigu
         return await db.DeviceComponents.AsNoTracking().Include(x => x.HardwareItem).Where(x => x.DeviceId == deviceId)
             .Select(x => new DeviceComponentView(x.Id, x.DeviceId, x.HardwareItemId, x.HardwareItem.Code, x.HardwareItem.Name, x.ComponentType, x.Quantity, x.Unit, x.Notes)).ToListAsync(ct);
     }
-    public async Task<DeviceView> ConfigureActuatorsAsync(Guid technicianId, Guid deviceId, IReadOnlyList<ActuatorInput> actuators, CancellationToken ct) { await EnsureTechnicianAsync(technicianId, ct); var d = await TechnicianDeviceAsync(technicianId, deviceId, ct); if (actuators.Count == 0 || actuators.Any(x => x.RelayChannel is < 1 or > 8 || x.MaxDurationMinutes is < 1 or > 30 || x.RatedPowerWatt is <= 0 || x.FlowRateLitersPerMinute is <= 0) || actuators.GroupBy(x => x.RelayChannel).Any(g => g.Count() > 1)) throw new RequestValidationException("actuators", "Relay channels must be unique (1–8), duration must be 1–30 minutes, and optional power/flow ratings must be positive."); db.DeviceActuators.RemoveRange(d.Actuators); db.DeviceActuators.AddRange(actuators.Select(x => new DeviceActuator { DeviceId = d.Id, ActuatorType = Required(x.ActuatorType, "actuatorType", 50), RelayChannel = x.RelayChannel, RatedPowerWatt = x.RatedPowerWatt, FlowRateLitersPerMinute = x.FlowRateLitersPerMinute, MaxDurationMinutes = x.MaxDurationMinutes })); d.Status = DeviceStatus.ActuatorsConfigured; await db.SaveChangesAsync(ct); return await LoadDeviceAsync(d.Id, ct); }
+    public async Task<DeviceView> ConfigureActuatorsAsync(Guid technicianId, Guid deviceId, IReadOnlyList<ActuatorInput> actuators, CancellationToken ct)
+    {
+        await EnsureTechnicianAsync(technicianId, ct);
+        var d = await TechnicianDeviceAsync(technicianId, deviceId, ct);
+        if (actuators.Count == 0 || actuators.Any(x => x.RelayChannel is < 1 or > 8 || x.MaxDurationMinutes is < 1 or > 30 || x.RatedPowerWatt is <= 0 || x.FlowRateLitersPerMinute is <= 0) || actuators.GroupBy(x => x.RelayChannel).Any(g => g.Count() > 1))
+            throw new RequestValidationException("actuators", "Relay channels must be unique (1–8), duration must be 1–30 minutes, and optional power/flow ratings must be positive.");
+        var existingIds = d.Actuators.Select(a => a.Id).ToList();
+        if (existingIds.Count > 0 && (
+            await db.ControlSchedules.AnyAsync(x => existingIds.Contains(x.ActuatorId), ct) ||
+            await db.AutoControlRules.AnyAsync(x => existingIds.Contains(x.ActuatorId), ct) ||
+            await db.ActuatorCommands.AnyAsync(x => existingIds.Contains(x.ActuatorId), ct) ||
+            await db.AiRecommendations.AnyAsync(x => x.ProposedActuatorId.HasValue && existingIds.Contains(x.ProposedActuatorId.Value), ct)))
+            throw new ResourceConflictException("Không thể cấu hình lại kênh rơ-le vì thiết bị đã có lịch tưới, quy tắc tự động, lịch sử lệnh hoặc đề xuất AI tham chiếu.");
+        db.DeviceActuators.RemoveRange(d.Actuators);
+        db.DeviceActuators.AddRange(actuators.Select(x => new DeviceActuator { DeviceId = d.Id, ActuatorType = Required(x.ActuatorType, "actuatorType", 50), RelayChannel = x.RelayChannel, RatedPowerWatt = x.RatedPowerWatt, FlowRateLitersPerMinute = x.FlowRateLitersPerMinute, MaxDurationMinutes = x.MaxDurationMinutes }));
+        d.Status = DeviceStatus.ActuatorsConfigured;
+        await db.SaveChangesAsync(ct);
+        return await LoadDeviceAsync(d.Id, ct);
+    }
     public async Task<DeviceView> AssignAsync(Guid technicianId, Guid zoneId, Guid deviceId, AssignDeviceCommand command, CancellationToken ct) { await EnsureTechnicianAsync(technicianId, ct); var d = await TechnicianDeviceAsync(technicianId, deviceId, ct); var r = await TechnicianRequestAsync(technicianId, d.DeploymentRequestId, ct); EnsureStatus(r, DeploymentRequestStatus.Installing); if (r.ZoneId != zoneId || d.FarmId != r.FarmId) throw new ResourceNotFoundException("Zone is outside the Device Deployment Request."); if (d.ZoneId.HasValue || d.Status is DeviceStatus.Assigned or DeviceStatus.Offline) throw new ResourceConflictException("Device is already assigned."); if (d.Status is not (DeviceStatus.SensorsConfigured or DeviceStatus.ActuatorsConfigured or DeviceStatus.Online)) throw new ResourceConflictException("Device must complete Hardware Preparation and peripheral configuration before GIS assignment."); var latestTest = await db.DeviceConnectionTests.Where(x => x.DeviceId == d.Id).OrderByDescending(x => x.ObservedAtUtc).FirstOrDefaultAsync(ct); if (latestTest?.Succeeded != true) throw new ResourceConflictException("Device must have a successful latest connectivity test before GIS assignment."); if (d.DeviceModelDefinitionId is null || !r.PlanItems.Any(x => x.DeviceModelDefinitionId == d.DeviceModelDefinitionId)) throw new ResourceConflictException("Device Model is not in the confirmed deployment plan."); var assignedCount = await db.Devices.CountAsync(x => x.DeploymentRequestId == r.Id && x.ZoneId == zoneId && x.DeviceModelDefinitionId == d.DeviceModelDefinitionId, ct); var planned = r.PlanItems.Single(x => x.DeviceModelDefinitionId == d.DeviceModelDefinitionId).Quantity; if (assignedCount >= planned) throw new ResourceConflictException("Confirmed quantity for this Device Model is already assigned.");         d.ZoneId = zoneId;
         // Cho phép gán thiết bị vào Zone theo hợp đồng và kế hoạch triển khai đã duyệt
         d.Status = DeviceStatus.Assigned;
@@ -1211,7 +1244,13 @@ public sealed partial class IoTDeploymentService(SmartFarmDbContext db, IConfigu
         db.PlatformHardwareItems.Add(item);
         await db.SaveChangesAsync(ct);
         var enrolled = await AutoEnrollGatewayAsync(new AutoGatewayEnrollmentCommand(mac, $"SIM-{token[..12]}", item.SerialNumber, "sim-1.0.0"), ct);
-        return await ActivateGatewayEnrollmentAsync(technicianId, enrolled.Id, new ActivateGatewayEnrollmentCommand("433MHz"), ct);
+        var activated = await ActivateGatewayEnrollmentAsync(technicianId, enrolled.Id, new ActivateGatewayEnrollmentCommand("433MHz"), ct);
+        // Kích hoạt thật chỉ tạo Gateway chưa gán; bản mô phỏng gán luôn cho đúng yêu cầu (và trang trại) để giữ quy tắc mỗi yêu cầu một Gateway.
+        var gateway = await db.Gateways.SingleAsync(x => x.Id == activated.GatewayId, ct);
+        gateway.FarmId = request.FarmId;
+        gateway.DeploymentRequestId = request.Id;
+        await db.SaveChangesAsync(ct);
+        return activated;
     }
     public async Task<GatewayRuntimeUpdateView?> GetGatewayRuntimeUpdateAsync(string macAddress, string currentVersion, CancellationToken ct)
     {
@@ -1233,9 +1272,13 @@ public sealed partial class IoTDeploymentService(SmartFarmDbContext db, IConfigu
         if (gateway?.DeploymentRequest is not { } deployment) return null;
         var nodes = await db.Devices.AsNoTracking().Where(x => x.GatewayId == gateway.Id && x.Status != DeviceStatus.Decommissioned).OrderBy(x => x.CreatedAtUtc).ToListAsync(ct);
         var hardwareItemIds = nodes.Where(x => x.HardwareItemId.HasValue).Select(x => x.HardwareItemId!.Value).ToList();
-        var hardwareItemsByCode = await db.PlatformHardwareItems.AsNoTracking()
+        var hardwareItemsByCode = (await db.PlatformHardwareItems.AsNoTracking()
             .Where(x => nodes.Select(n => n.HardwareAddress).Contains(x.Code))
-            .ToDictionaryAsync(x => x.Code, x => x.Id, StringComparer.OrdinalIgnoreCase, ct);
+            .OrderByDescending(x => x.UpdatedAtUtc ?? x.CreatedAtUtc)
+            .Select(x => new { x.Code, x.Id })
+            .ToListAsync(ct))
+            .GroupBy(x => x.Code, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First().Id, StringComparer.OrdinalIgnoreCase);
         var resolvedHardwareItemIds = hardwareItemIds
             .Concat(nodes.Select(x => hardwareItemsByCode.TryGetValue(x.HardwareAddress, out var id) ? id : Guid.Empty))
             .Where(x => x != Guid.Empty)

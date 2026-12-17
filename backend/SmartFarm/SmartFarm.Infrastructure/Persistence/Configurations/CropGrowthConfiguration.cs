@@ -108,7 +108,7 @@ internal sealed class GrowthProfileConfiguration : IEntityTypeConfiguration<Grow
         builder.Property(x => x.IsSystemDefined).HasColumnName("is_system_defined");
         builder.Property(x => x.CreatedAtUtc).HasColumnName("created_at_utc");
         builder.Property(x => x.UpdatedAtUtc).HasColumnName("updated_at_utc");
-        builder.HasIndex(x => new { x.CropId, x.VarietyId, x.TenantId, x.NormalizedName }).IsUnique();
+        builder.HasIndex(x => new { x.CropId, x.VarietyId, x.TenantId, x.NormalizedName }).IsUnique().AreNullsDistinct(false);
         builder.HasOne(x => x.Crop).WithMany(x => x.GrowthProfiles).HasForeignKey(x => x.CropId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne(x => x.Variety).WithMany(x => x.GrowthProfiles).HasForeignKey(x => x.VarietyId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne(x => x.Tenant).WithMany().HasForeignKey(x => x.TenantId).OnDelete(DeleteBehavior.Restrict);
@@ -231,6 +231,11 @@ internal sealed class PlantingSeasonConfiguration : IEntityTypeConfiguration<Pla
         builder.Property(x => x.CurrentGrowthStageId).HasColumnName("current_growth_stage_id");
         builder.Property(x => x.Name).HasColumnName("name").HasMaxLength(200).IsRequired();
         builder.Property(x => x.StartDate).HasColumnName("start_date");
+        builder.Property(x => x.ActivatedAtUtc).HasColumnName("activated_at_utc");
+        builder.Property(x => x.ClosedAtUtc).HasColumnName("closed_at_utc");
+        builder.Property(x => x.IrrigationAutoSync).HasColumnName("irrigation_auto_sync");
+        builder.Property(x => x.IrrigationAutoSyncActuatorId).HasColumnName("irrigation_auto_sync_actuator_id");
+        builder.HasOne<DeviceActuator>().WithMany().HasForeignKey(x => x.IrrigationAutoSyncActuatorId).OnDelete(DeleteBehavior.SetNull);
         builder.Property(x => x.ExpectedEndDate).HasColumnName("expected_end_date");
         builder.Property(x => x.ActualEndDate).HasColumnName("actual_end_date");
         builder.Property(x => x.ActualYieldKg).HasColumnName("actual_yield_kg").HasPrecision(18, 2);

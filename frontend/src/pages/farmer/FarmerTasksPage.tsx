@@ -6,8 +6,11 @@ import { supportService, cloudinaryService } from '../../services';
 import { extractApiError } from '../../services/api';
 import { dueLabel, DUE_TONE_CLASS } from '../../utils/dueLabel';
 import { Button } from '../../components/ui/BaseUI';
-import { CheckSquare, CheckCircle2, AlertTriangle, MapPin, Calendar, Camera, Image as ImageIcon, X, Loader2, Eye, Maximize2 } from 'lucide-react';
+import { PaginationBar } from '../../components/ui/PaginationBar';
+import { CheckSquare, CheckCircle2, AlertTriangle, MapPin, Sprout, Calendar, Camera, Image as ImageIcon, X, Loader2, Eye, Maximize2 } from 'lucide-react';
 import { FarmTaskDetail, TaskAssignmentStatus } from '../../types';
+import { farmTaskTypes } from '../../utils/taskTypes';
+import { YIELD_QUALITY_GRADES } from '../../utils/harvest';
 
 const STATUS_LABEL: Record<TaskAssignmentStatus, { text: string; style: string }> = {
   Pending: { text: 'Chờ bạn nhận việc', style: 'bg-amber-50 text-amber-800 border-amber-200' },
@@ -22,7 +25,7 @@ const STATUS_LABEL: Record<TaskAssignmentStatus, { text: string; style: string }
 };
 
 type Mode = 'decline' | 'fail' | 'complete' | null;
-interface Draft { progress: number; note: string; text: string; mode: Mode; images: string[]; isUploading?: boolean }
+interface Draft { progress: number; note: string; text: string; mode: Mode; images: string[]; isUploading?: boolean; harvestKg?: string; harvestGrade?: string }
 
 const matchFilter = (key: 'TODO' | 'REVIEW' | 'DONE' | 'ALL', status?: string) => {
   if (key === 'ALL') return true;
@@ -78,8 +81,10 @@ export const FarmerTasksPage: React.FC = () => {
     if (focusTaskId && focusRef.current) focusRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }, [focusTaskId, tasks.length]);
 
-  const draftOf = (task: FarmTaskDetail): Draft => drafts[task.id] ?? { progress: task.assignments[0]?.progressPercent ?? 0, note: '', text: '', mode: null, images: [] };
-  const setDraft = (task: FarmTaskDetail, patch: Partial<Draft>) => setDrafts(prev => ({ ...prev, [task.id]: { ...draftOf(task), ...patch } }));
+  const defaultDraft = (task: FarmTaskDetail): Draft => ({ progress: task.assignments[0]?.progressPercent ?? 0, note: '', text: '', mode: null, images: [] });
+  const draftOf = (task: FarmTaskDetail): Draft => drafts[task.id] ?? defaultDraft(task);
+  const setDraft = (task: FarmTaskDetail, patch: Partial<Draft>) =>
+    setDrafts(prev => ({ ...prev, [task.id]: { ...(prev[task.id] ?? defaultDraft(task)), ...patch } }));
 
   const handleUploadImages = async (task: FarmTaskDetail, files: FileList | null) => {
     if (!files || files.length === 0) return;
@@ -101,20 +106,24 @@ export const FarmerTasksPage: React.FC = () => {
           newUrls.push(base64);
         }
       }
-      const curImages = draftOf(task).images || [];
-      setDraft(task, { images: [...curImages, ...newUrls], isUploading: false });
+      setDrafts(prev => {
+        const cur = prev[task.id] ?? defaultDraft(task);
+        return { ...prev, [task.id]: { ...cur, images: [...(cur.images || []), ...newUrls], isUploading: false } };
+      });
     } catch {
       setDraft(task, { isUploading: false });
     }
   };
 
   const removeDraftImage = (task: FarmTaskDetail, index: number) => {
-    const cur = draftOf(task).images || [];
-    setDraft(task, { images: cur.filter((_, i) => i !== index) });
+    setDrafts(prev => {
+      const cur = prev[task.id] ?? defaultDraft(task);
+      return { ...prev, [task.id]: { ...cur, images: (cur.images || []).filter((_, i) => i !== index) } };
+    });
   };
 
   // Chỉ cập nhật theo dữ liệu backend trả về; lỗi thì giữ nguyên nội dung đã nhập và hiện lý do.
-  const act = async (task: FarmTaskDetail, body: { action: string; result?: string; failureReason?: string; progressPercent?: number; notes?: string; imageUrls?: string[] }) => {
+  const act = async (task: FarmTaskDetail, body: { action: string; result?: string; failureReason?: string; progressPercent?: number; notes?: string; imageUrls?: string[]; harvestedKg?: number; harvestQualityGrade?: string }) => {
     setBusyId(task.id);
     setErrors(prev => ({ ...prev, [task.id]: '' }));
     try {
@@ -132,6 +141,16 @@ export const FarmerTasksPage: React.FC = () => {
   const visibleTasks = tasks
     .filter(t => matchFilter(filter, t.assignments[0]?.status))
     .sort((a, b) => new Date(a.dueAtUtc ?? 0).getTime() - new Date(b.dueAtUtc ?? 0).getTime());
+
+  const [taskPage, setTaskPage] = useState(1);
+  const taskPageSize = 10;
+  useEffect(() => {
+    if (!focusTaskId) return;
+    const idx = visibleTasks.findIndex(t => t.id === focusTaskId);
+    if (idx >= 0) setTaskPage(Math.floor(idx / taskPageSize) + 1);
+  }, [focusTaskId, visibleTasks.length]);
+  const safeTaskPage = Math.min(taskPage, Math.max(1, Math.ceil(visibleTasks.length / taskPageSize)));
+  const pagedTasks = visibleTasks.slice((safeTaskPage - 1) * taskPageSize, safeTaskPage * taskPageSize);
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto pb-10">
@@ -154,7 +173,12 @@ export const FarmerTasksPage: React.FC = () => {
       </PageHeader>
 
       {!farmId && <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">Bạn chưa thuộc trang trại nào. Hãy chấp nhận lời mời tham gia ở mục "Lời mời tham gia Farm".</div>}
-      {loadError && <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800">Không tải được công việc: {loadError}</div>}
+      {loadError && (
+        <div role="alert" className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex flex-wrap items-center justify-between gap-2">
+          <span>Không tải được công việc: {loadError}</span>
+          <Button type="button" size="sm" variant="outline" onClick={load}>Thử lại</Button>
+        </div>
+      )}
       {loading && tasks.length === 0 && <p className="text-xs text-slate-500">Đang tải…</p>}
       {!loading && farmId && !loadError && tasks.length === 0 && (
         <div className="text-center py-12 bg-white border border-dashed border-slate-200 rounded-2xl text-xs text-slate-500">Bạn chưa được giao công việc nào.</div>
@@ -189,7 +213,7 @@ export const FarmerTasksPage: React.FC = () => {
           {([['TODO', 'Cần làm'], ['REVIEW', 'Chờ duyệt'], ['DONE', 'Đã xong'], ['ALL', 'Tất cả']] as const).map(([key, text]) => {
             const n = tasks.filter(t => matchFilter(key, t.assignments[0]?.status)).length;
             return (
-              <button key={key} onClick={() => setFilter(key)} className={`px-4 py-2 rounded-xl text-xs font-bold border transition-all whitespace-nowrap ${filter === key ? 'bg-[#119653] text-white border-[#119653] shadow-xs' : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'}`}>
+              <button key={key} onClick={() => { setFilter(key); setTaskPage(1); }} className={`px-4 py-2 rounded-xl text-xs font-bold border transition-all whitespace-nowrap ${filter === key ? 'bg-[#119653] text-white border-[#119653] shadow-xs' : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'}`}>
                 {text} ({n})
               </button>
             );
@@ -198,7 +222,15 @@ export const FarmerTasksPage: React.FC = () => {
       )}
 
       <div className="space-y-3">
-        {visibleTasks.map(task => {
+        {tasks.length > 0 && visibleTasks.length === 0 && (
+          <div className="text-center py-10 px-4 bg-white border border-dashed border-slate-200 rounded-2xl text-xs text-slate-500 space-y-2">
+            <p className="font-semibold text-slate-700">Không có công việc nào trong mục này.</p>
+            <Button type="button" size="sm" variant="outline" onClick={() => { setFilter('ALL'); setTaskPage(1); }}>
+              Xem tất cả ({tasks.length})
+            </Button>
+          </div>
+        )}
+        {pagedTasks.map(task => {
           const mine = task.assignments[0];
           if (!mine) return null;
           const d = draftOf(task);
@@ -210,15 +242,21 @@ export const FarmerTasksPage: React.FC = () => {
               ref={focusTaskId === task.id ? focusRef : undefined}
               className={`p-4 bg-white border rounded-xl space-y-3 text-xs shadow-sm ${focusTaskId === task.id ? 'border-[#119653] ring-2 ring-emerald-200' : 'border-slate-200'}`}
             >
-              <div className="flex items-start justify-between gap-2">
-                <h3 className="text-sm font-bold text-slate-900">{task.title}</h3>
-                <span className={`text-[10px] font-bold px-2 py-0.5 rounded border whitespace-nowrap ${label.style}`}>{label.text}</span>
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-900 min-w-0 flex-1">{task.title}</h3>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  {task.taskType && task.taskType !== 'Other' && (
+                    <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">{farmTaskTypes[task.taskType]}</span>
+                  )}
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded border whitespace-nowrap ${label.style}`}>{label.text}</span>
+                </div>
               </div>
               {task.description && <p className="text-slate-600">{task.description}</p>}
               {task.requirements && <p className="text-slate-500">Yêu cầu: {task.requirements}</p>}
               <div className="text-slate-500 flex items-center gap-4 flex-wrap">
                 {(() => { const due = dueLabel(task.dueAtUtc); return <span className={`flex items-center gap-1 px-2 py-0.5 rounded border font-semibold ${DUE_TONE_CLASS[due.tone]}`}><Calendar size={12} /> {due.text}</span>; })()}
                 <span className="flex items-center gap-1"><MapPin size={12} /> {(zones as any[]).find((z: any) => z.zoneId === task.zoneId)?.name ?? 'Khu vực'}</span>
+                <span className="flex items-center gap-1"><Sprout size={12} className="text-emerald-700" /> {task.plantingSeasonName ?? 'Việc chung của Zone'}</span>
               </div>
 
               {['Accepted', 'InProgress', 'CompletedPendingReview', 'Approved'].includes(mine.status) && (
@@ -280,7 +318,7 @@ export const FarmerTasksPage: React.FC = () => {
               )}
 
               {mine.status === 'Accepted' && d.mode === null && (
-                <div className="flex justify-end gap-2">
+                <div className="flex flex-wrap justify-end gap-2">
                   <Button size="sm" variant="ghost" onClick={() => setDraft(task, { mode: 'fail' })}>Báo không thể hoàn thành</Button>
                   <Button size="sm" disabled={busy} onClick={() => act(task, { action: 'Start' })}>Bắt đầu làm</Button>
                 </div>
@@ -313,6 +351,43 @@ export const FarmerTasksPage: React.FC = () => {
                     placeholder="Mô tả chi tiết công việc đã thực hiện tại khu vực... *"
                     className="w-full border border-slate-300 rounded-lg p-2.5 text-xs bg-white"
                   />
+
+                  {/* Việc thu hoạch gắn mùa vụ: số kg đã hái được ghi thành một đợt thu hoạch của vụ (nộp lại thì cập nhật đợt đó). */}
+                  {task.taskType === 'Harvesting' && Boolean(task.plantingSeasonId) && (() => {
+                    const parsedKg = parseFloat(d.harvestKg ?? '');
+                    const kgInvalid = Boolean(d.harvestKg?.trim()) && !(Number.isFinite(parsedKg) && parsedKg >= 0.01 && parsedKg <= 999999999);
+                    return (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label className="block font-bold text-slate-800 mb-1">Số kg đã thu hoạch</label>
+                          <input
+                            type="number" min="0.01" step="0.01" value={d.harvestKg ?? ''}
+                            aria-invalid={kgInvalid}
+                            onChange={e => setDraft(task, { harvestKg: e.target.value })}
+                            placeholder="VD: 64.5"
+                            className={`w-full border rounded-lg p-2 text-xs bg-white tabular-nums ${kgInvalid ? 'border-rose-400 focus:outline-rose-500' : 'border-slate-300'}`}
+                          />
+                          {kgInvalid && (
+                            <p role="alert" className="text-[11px] text-rose-600 font-medium mt-1">
+                              Số kg phải từ 0,01 đến 999.999.999 kg.
+                            </p>
+                          )}
+                        </div>
+                        <div>
+                          <label className="block font-bold text-slate-800 mb-1">Phân loại</label>
+                          <select
+                            value={d.harvestGrade ?? ''}
+                            onChange={e => setDraft(task, { harvestGrade: e.target.value })}
+                            className="w-full border border-slate-300 rounded-lg p-2 text-xs bg-white"
+                          >
+                            <option value="">Chưa phân loại</option>
+                            {YIELD_QUALITY_GRADES.map(g => <option key={g} value={g}>{g}</option>)}
+                          </select>
+                        </div>
+                        <p className="sm:col-span-2 text-[11px] text-slate-500">Số kg được cộng vào sản lượng của vụ. Bỏ trống nếu chưa cân.</p>
+                      </div>
+                    );
+                  })()}
 
                   {/* Chụp hình & Tải ảnh báo cáo */}
                   <div className="space-y-2">
@@ -354,11 +429,12 @@ export const FarmerTasksPage: React.FC = () => {
                             <img src={imgUrl} alt={`Ảnh ${idx + 1}`} className="w-16 h-16 object-cover" />
                             <button
                               type="button"
+                              aria-label={`Xóa ảnh minh chứng ${idx + 1}`}
                               onClick={() => removeDraftImage(task, idx)}
-                              className="absolute top-0.5 right-0.5 p-1 bg-rose-600 text-white rounded-full opacity-85 hover:opacity-100 transition-opacity"
+                              className="absolute top-0.5 right-0.5 p-1.5 bg-rose-600 text-white rounded-full opacity-90 hover:opacity-100 transition-opacity"
                               title="Xóa ảnh này"
                             >
-                              <X size={11} />
+                              <X size={11} aria-hidden="true" />
                             </button>
                           </div>
                         ))}
@@ -367,13 +443,16 @@ export const FarmerTasksPage: React.FC = () => {
                   </div>
 
                   <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
-                    <Button size="sm" variant="ghost" onClick={() => setDraft(task, { mode: null, text: '', images: [] })}>Quay lại</Button>
+                    <Button size="sm" variant="ghost" onClick={() => setDraft(task, { mode: null, text: '', images: [], harvestKg: '', harvestGrade: '' })}>Quay lại</Button>
                     <Button
                       size="sm"
-                      disabled={busy || !d.text.trim() || d.isUploading}
-                      onClick={() => act(task, { action: 'Complete', result: d.text.trim(), imageUrls: d.images })}
+                      disabled={busy || !d.text.trim() || d.isUploading || (task.taskType === 'Harvesting' && Boolean(task.plantingSeasonId) && !!d.harvestKg && !(parseFloat(d.harvestKg) >= 0.01 && parseFloat(d.harvestKg) <= 999999999))}
+                      onClick={() => act(task, {
+                        action: 'Complete', result: d.text.trim(), imageUrls: d.images,
+                        ...(task.taskType === 'Harvesting' && Boolean(task.plantingSeasonId) && d.harvestKg ? { harvestedKg: parseFloat(d.harvestKg), harvestQualityGrade: d.harvestGrade || undefined } : {}),
+                      })}
                     >
-                      <CheckCircle2 size={14} className="mr-1 text-emerald-300" /> Nộp kết quả
+                      <CheckCircle2 size={14} className="mr-1 text-emerald-300" aria-hidden="true" /> {busy ? 'Đang gửi...' : 'Nộp kết quả'}
                     </Button>
                   </div>
                 </div>
@@ -383,8 +462,8 @@ export const FarmerTasksPage: React.FC = () => {
                 <div className="space-y-2">
                   <textarea value={d.text} onChange={e => setDraft(task, { text: e.target.value })} rows={2} placeholder="Vì sao không thể hoàn thành? *" className="w-full border border-slate-300 rounded-lg p-2" />
                   <div className="flex justify-end gap-2">
-                    <Button size="sm" variant="ghost" onClick={() => setDraft(task, { mode: null, text: '' })}>Quay lại</Button>
-                    <Button size="sm" disabled={busy || !d.text.trim()} onClick={() => act(task, { action: 'Fail', failureReason: d.text.trim() })}>Gửi báo cáo</Button>
+                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDraft(task, { mode: null, text: '' })}>Quay lại</Button>
+                    <Button size="sm" disabled={busy || !d.text.trim()} onClick={() => act(task, { action: 'Fail', failureReason: d.text.trim() })}>{busy ? 'Đang gửi...' : 'Gửi báo cáo'}</Button>
                   </div>
                 </div>
               )}
@@ -397,16 +476,39 @@ export const FarmerTasksPage: React.FC = () => {
             </div>
           );
         })}
+        <PaginationBar
+          page={safeTaskPage}
+          pageSize={taskPageSize}
+          totalItems={visibleTasks.length}
+          onPageChange={setTaskPage}
+          itemLabel="công việc"
+        />
       </div>
 
       {/* Lightbox xem ảnh lớn */}
       {selectedPhoto && (
-        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 backdrop-blur-xs" onClick={() => setSelectedPhoto(null)}>
-          <div className="relative max-w-3xl max-h-[90vh] bg-neutral-900 rounded-2xl overflow-hidden shadow-2xl flex flex-col" onClick={e => e.stopPropagation()}>
+        <div
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 backdrop-blur-xs"
+          onClick={() => setSelectedPhoto(null)}
+          onKeyDown={e => { if (e.key === 'Escape') setSelectedPhoto(null); }}
+          tabIndex={-1}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Chi tiết ảnh báo cáo thực địa"
+            className="relative max-w-3xl max-h-[90vh] bg-neutral-900 rounded-2xl overflow-hidden shadow-2xl flex flex-col"
+            onClick={e => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between px-4 py-3 bg-neutral-950 text-white border-b border-neutral-800">
-              <span className="text-xs font-semibold flex items-center gap-1.5"><Camera size={14} className="text-[#119653]" /> Chi tiết ảnh báo cáo thực địa</span>
-              <button type="button" onClick={() => setSelectedPhoto(null)} className="p-1 rounded-lg hover:bg-neutral-800 text-neutral-400 hover:text-white">
-                <X size={18} />
+              <span className="text-xs font-semibold flex items-center gap-1.5"><Camera size={14} className="text-[#119653]" aria-hidden="true" /> Chi tiết ảnh báo cáo thực địa</span>
+              <button
+                type="button"
+                aria-label="Đóng xem ảnh"
+                onClick={() => setSelectedPhoto(null)}
+                className="p-2 rounded-lg hover:bg-neutral-800 text-neutral-300 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+              >
+                <X size={18} aria-hidden="true" />
               </button>
             </div>
             <div className="p-2 flex items-center justify-center bg-black overflow-auto">

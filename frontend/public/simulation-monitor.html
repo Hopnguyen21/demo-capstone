@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Giám sát mô phỏng SmartFarm</title>
+  <link rel="stylesheet" href="./simulation-monitor.css">
+  <script src="./simulation-monitor.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <p class="eyebrow">SMARTFARM / DEVELOPMENT</p>
+        <h1>Giám sát mô phỏng IoT</h1>
+        <p>Số đo đã lưu, trạng thái kết nối và phản hồi bật/tắt từ backend.</p>
+      </div>
+      <button id="logout" type="button" hidden>Đăng xuất</button>
+    </header>
+
+    <form id="login" class="panel">
+      <h2>Đăng nhập quản trị</h2>
+      <label>Email <input name="email" type="email" autocomplete="username" required></label>
+      <label>Mật khẩu <input name="password" type="password" autocomplete="current-password" required></label>
+      <button type="submit">Đăng nhập</button>
+    </form>
+    <p id="message" class="status" role="status"></p>
+
+    <div id="dashboard" hidden>
+      <div class="toolbar panel">
+        <span id="simulation-state"></span>
+        <div class="actions">
+          <button id="test-mode" type="button" aria-pressed="false" disabled>Bật test bất thường</button>
+          <button id="mqtt-mode" type="button" aria-pressed="false" disabled>Bật MQTT cho demo</button>
+          <button id="toggle" type="button">Tạm dừng tự cập nhật</button>
+          <button id="refresh" type="button">Làm mới</button>
+        </div>
+      </div>
+      <p id="test-status" role="status"></p>
+      <p id="mqtt-status" role="status" hidden></p>
+
+      <section class="panel simulation-settings" aria-label="Cấu hình số đo mô phỏng">
+        <label for="simulation-zone">Khu vực mô phỏng</label>
+        <select id="simulation-zone" disabled></select>
+        <fieldset>
+          <legend>Chỉ số gửi lên backend</legend>
+          <div id="simulation-parameters"></div>
+        </fieldset>
+        <p id="parameter-status" role="status">Cấu hình áp dụng trong phiên backend hiện tại.</p>
+      </section>
+
+      <section class="panel" aria-labelledby="latest-title">
+        <h2 id="latest-title">Số đo mới nhất</h2>
+        <div class="latest" id="latest-parameters"></div>
+        <div class="latest">
+          <div><span>Cảnh báo cập nhật gần nhất</span><strong id="latest-alert">—</strong><p id="latest-alert-time"></p></div>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="alerts-title">
+        <h2 id="alerts-title">Lịch sử cảnh báo</h2>
+        <div class="scroll" tabindex="0" aria-label="Bảng cảnh báo">
+          <table>
+            <thead><tr><th>Cập nhật trạng thái</th><th>Cảnh báo</th><th>Giá trị khi mở</th><th>Ngưỡng</th><th>Trạng thái</th></tr></thead>
+            <tbody id="alerts"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="readings-title">
+        <h2 id="readings-title">Số đo mô phỏng</h2>
+        <p id="reading-summary"></p>
+        <div class="scroll" tabindex="0" aria-label="Bảng số đo mô phỏng">
+          <table>
+            <thead><tr><th>Thời điểm đo</th><th>Backend nhận</th><th>Zone</th><th>Node / Gateway</th><th>Thông số</th><th>Giá trị</th><th>Chế độ</th><th>Mã bản tin</th></tr></thead>
+            <tbody id="readings"></tbody>
+          </table>
+        </div>
+        <div class="actions pagination">
+          <button id="previous" type="button">Trang trước</button>
+          <span id="page"></span>
+          <button id="next" type="button">Trang sau</button>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="devices-title">
+        <h2 id="devices-title">Thiết bị của khu vực</h2>
+        <p id="node-signal-status" role="status"></p>
+        <div class="scroll" tabindex="0" aria-label="Bảng thiết bị">
+          <table>
+            <thead><tr><th>Node</th><th>Loại</th><th>Trạng thái</th><th>Tín hiệu mô phỏng</th><th>Pin</th><th>Tín hiệu</th><th>Gateway</th><th>Node báo lần cuối</th><th>Mẫu mô phỏng cuối</th></tr></thead>
+            <tbody id="simulation-devices"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="relays-title">
+        <h2 id="relays-title">Relay của khu vực</h2>
+        <div class="scroll" tabindex="0" aria-label="Bảng relay">
+          <table>
+            <thead><tr><th>Relay</th><th>Thiết bị</th><th>Node</th><th>Kết nối node</th><th>Kết nối gateway</th><th>Gateway báo lần cuối</th></tr></thead>
+            <tbody id="relays"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="commands-title">
+        <h2 id="commands-title">Lệnh điều khiển của khu vực</h2>
+        <div class="scroll" tabindex="0" aria-label="Bảng lịch sử lệnh">
+          <table>
+            <thead><tr><th>Thời điểm tạo</th><th>Relay</th><th>Lệnh</th><th>Nguồn</th><th>Đường gửi</th><th>Trạng thái</th><th>Phản hồi</th><th>Chi tiết</th></tr></thead>
+            <tbody id="commands"></tbody>
+          </table>
+        </div>
+        <div class="actions pagination">
+          <button id="command-previous" type="button">Lệnh mới hơn</button>
+          <span id="command-page"></span>
+          <button id="command-next" type="button">Lệnh cũ hơn</button>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

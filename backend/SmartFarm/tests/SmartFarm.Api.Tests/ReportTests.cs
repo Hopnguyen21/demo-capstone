@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using ClosedXML.Excel;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using SmartFarm.Application.Features.Reports;
@@ -111,6 +112,125 @@ public sealed class ReportTests
         Assert.Equal("Vegetative", report.GrowthStageName);
         Assert.Equal(PlantingSeasonStatus.InProgress, report.Status);
         Assert.Contains(report.Formulas, x => x.Metric == "materialIssuedQuantity");
+    }
+
+    [Fact]
+    public async Task Historical_summary_and_excel_compare_with_the_preceding_completed_season()
+    {
+        using var factory = new TestApplicationFactory();
+        var seed = await factory.SeedAsync();
+        var selectedId = await SeedSeason(factory, seed);
+        Guid earliestId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+            var selected = await db.PlantingSeasons.SingleAsync(x => x.Id == selectedId);
+            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            selected.StartDate = today.AddDays(-60);
+            selected.ExpectedEndDate = today.AddDays(-30);
+            selected.ActualEndDate = selected.ExpectedEndDate;
+            selected.Status = PlantingSeasonStatus.Completed;
+            selected.ActualYieldKg = 24m;
+            PlantingSeason Completed(string name, DateOnly from, DateOnly end, decimal yieldKg) => new()
+            {
+                ZoneId = selected.ZoneId, CropId = selected.CropId, GrowthProfileId = selected.GrowthProfileId,
+                CurrentGrowthStageId = selected.CurrentGrowthStageId, Name = name, StartDate = from,
+                ExpectedEndDate = end, ActualEndDate = end, Status = PlantingSeasonStatus.Completed, ActualYieldKg = yieldKg
+            };
+            var earliest = Completed("Previous", today.AddDays(-90), selected.StartDate, 12m);
+            earliestId = earliest.Id;
+            db.AddRange(earliest, Completed("Later", today.AddDays(-30), today, 36m));
+            await db.SaveChangesAsync();
+        }
+
+        using var client = factory.CreateClient();
+        await Login(client, "owner-a@example.com");
+        var path = $"/api/v1/zones/{seed.ZoneAId}/report/season-summary";
+        var selectedReport = await Read<SeasonSummaryReport>(await client.GetAsync($"{path}?seasonId={selectedId}"));
+        var earliestReport = await Read<SeasonSummaryReport>(await client.GetAsync($"{path}?seasonId={earliestId}"));
+        Assert.Equal(12m, selectedReport.PreviousYieldKg);
+        Assert.Null(earliestReport.PreviousYieldKg);
+
+        using var bytes = new MemoryStream(await client.GetByteArrayAsync($"{path}/excel?seasonId={selectedId}"));
+        using var workbook = new XLWorkbook(bytes);
+        var previousYieldLabel = Assert.Single(workbook.Worksheet("TongKetVuMua").Column(1).CellsUsed(),
+            cell => cell.GetString() == "Năng suất vụ trước");
+        Assert.Equal(12m, previousYieldLabel.CellRight().GetValue<decimal>());
+    }
+
+    [Fact]
+    public async Task Season_summary_excludes_pump_commands_tagged_to_another_season()
+    {
+        using var factory = new TestApplicationFactory();
+        var seed = await factory.SeedAsync();
+        await SeedSeason(factory, seed);
+        await SeedCommands(factory, seed);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+            // Lệnh bơm cùng khoảng ngày nhưng thuộc vụ khác (vd. vụ cũ kết thúc cùng ngày vụ mới bắt đầu).
+            var ratedCmd = await db.ActuatorCommands.SingleAsync(x => x.IdempotencyKey == "report-ack-rated");
+            db.SeasonActivityIndexes.Add(new SeasonActivityIndex
+            {
+                Kind = SeasonActivityKinds.Run, SourceId = ratedCmd.Id, ScopeId = Guid.NewGuid(),
+                OccurredAtUtc = ratedCmd.QueuedAtUtc, TenantId = ratedCmd.TenantId, ZoneId = ratedCmd.ZoneId, ActuatorId = ratedCmd.ActuatorId
+            });
+            await db.SaveChangesAsync();
+        }
+        using var client = factory.CreateClient();
+        await Login(client, "owner-a@example.com");
+
+        var report = await Read<SeasonSummaryReport>(await client.GetAsync($"/api/v1/zones/{seed.ZoneAId}/report/season-summary"));
+
+        Assert.Equal(1, report.AcknowledgedIrrigationCommandCount); // chỉ còn lệnh van không gắn vụ
+        Assert.Equal(0m, report.WaterLiters);
+    }
+
+    [Fact]
+    public async Task Season_summary_counts_material_of_that_season_tasks_and_zone_issues_during_the_season()
+    {
+        using var factory = new TestApplicationFactory();
+        var seed = await factory.SeedAsync();
+        var seasonId = await SeedSeason(factory, seed);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+            var farm = await db.Farms.SingleAsync(x => x.Id == seed.FarmAId);
+            FarmTask TaskFor(Guid? id, string title)
+            {
+                var t = new FarmTask
+                {
+                    TenantId = farm.TenantId, FarmId = farm.Id, ZoneId = seed.ZoneAId,
+                    Title = title, CreatedByOwnerId = seed.OwnerAId
+                };
+                if (id.HasValue)
+                    db.SeasonActivityIndexes.Add(new SeasonActivityIndex
+                    {
+                        Kind = SeasonActivityKinds.TaskLink, SourceId = t.Id, ScopeId = id.Value,
+                        OccurredAtUtc = DateTime.UtcNow, TenantId = farm.TenantId, ZoneId = seed.ZoneAId, ActorUserId = seed.OwnerAId
+                    });
+                return t;
+            }
+            var current = TaskFor(seasonId, "Current season");
+            var previous = TaskFor(Guid.NewGuid(), "Other season");
+            var shared = TaskFor(null, "General task");
+            var item = new InventoryItem { FarmId = farm.Id, TenantId = farm.TenantId, Name = "Fertilizer", NormalizedName = "FERTILIZER", Unit = "kg" };
+            InventoryTransaction Issue(decimal quantity, FarmTask? task) => new()
+            {
+                TenantId = farm.TenantId, FarmId = farm.Id, ZoneId = seed.ZoneAId, ActorUserId = seed.OwnerAId,
+                InventoryItem = item, FarmTaskId = task?.Id, MovementType = InventoryMovementType.Issue, Quantity = quantity
+            };
+            db.AddRange(current, previous, shared, Issue(2.5m, current), Issue(8m, previous), Issue(4m, shared), Issue(16m, null));
+            await db.SaveChangesAsync();
+        }
+        using var client = factory.CreateClient();
+        await Login(client, "owner-a@example.com");
+
+        var report = await Read<SeasonSummaryReport>(await client.GetAsync($"/api/v1/zones/{seed.ZoneAId}/report/season-summary"));
+
+        Assert.Equal(seasonId, report.SeasonId);
+        // Task của vụ (2,5) + xuất thẳng cho Zone trong lúc vụ chạy (16); không tính task vụ khác hay task chung (gắn task khác vụ).
+        Assert.Equal(18.5m, report.MaterialIssuedQuantity);
     }
 
     private static async Task SeedCommands(TestApplicationFactory factory, SeedData seed)

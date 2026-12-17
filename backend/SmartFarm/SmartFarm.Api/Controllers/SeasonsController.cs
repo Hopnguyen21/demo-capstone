@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using SmartFarm.Api.Extensions;
 using SmartFarm.Application.Features.CropGrowth;
 using SmartFarm.Domain.Entities;
+using SmartFarm.Infrastructure.CropGrowth;
 using SmartFarm.Infrastructure.Persistence;
 
 namespace SmartFarm.Api.Controllers;
@@ -35,6 +36,8 @@ public sealed class SeasonsController(SmartFarmDbContext dbContext) : Controller
             }
         }
 
+        // Mùa vụ toàn cục được nhiều Tenant dùng chung: ngoài Admin, chỉ đếm vụ trồng của chính Tenant (Guid.Empty = không đếm gì).
+        var countTenantId = tenantId ?? Guid.Empty;
         if (year.HasValue) query = query.Where(x => x.Year == year.Value);
         if (!string.IsNullOrWhiteSpace(status)) query = query.Where(x => x.Status.ToLower() == status.ToLower());
 
@@ -51,7 +54,7 @@ public sealed class SeasonsController(SmartFarmDbContext dbContext) : Controller
                 x.Description,
                 x.Status,
                 x.IsActive,
-                x.PlantingSeasons.Count))
+                isPlatformAdmin ? x.PlantingSeasons.Count : x.PlantingSeasons.Count(p => p.Zone.Field.Farm.TenantId == countTenantId)))
             .ToListAsync(ct);
 
         return Ok(list);
@@ -80,6 +83,10 @@ public sealed class SeasonsController(SmartFarmDbContext dbContext) : Controller
 
         var season = await query.SingleOrDefaultAsync(x => x.Id == id, ct);
         if (season == null) return NotFound(new { message = "Vụ mùa không tồn tại hoặc bạn không có quyền truy cập." });
+        var countTenantId = tenantId ?? Guid.Empty;
+        var linkedCount = isPlatformAdmin
+            ? season.PlantingSeasons.Count
+            : await dbContext.PlantingSeasons.CountAsync(p => p.FarmingSeasonId == season.Id && p.Zone.Field.Farm.TenantId == countTenantId, ct);
 
         return Ok(new FarmingSeasonView(
             season.Id,
@@ -91,7 +98,7 @@ public sealed class SeasonsController(SmartFarmDbContext dbContext) : Controller
             season.Description,
             season.Status,
             season.IsActive,
-            season.PlantingSeasons.Count));
+            linkedCount));
     }
 
     [HttpPost("api/v1/seasons"), Authorize(Roles = "FarmOwner,PlatformAdmin")]
@@ -180,7 +187,16 @@ public sealed class SeasonsController(SmartFarmDbContext dbContext) : Controller
         season.StartDate = request.StartDate;
         season.EndDate = request.EndDate;
         season.Description = request.Description?.Trim();
-        if (!string.IsNullOrWhiteSpace(request.Status)) season.Status = request.Status.Trim();
+        if (!string.IsNullOrWhiteSpace(request.Status))
+        {
+            var nextStatus = request.Status.Trim();
+            if (string.Equals(nextStatus, "Completed", StringComparison.OrdinalIgnoreCase) &&
+                await dbContext.PlantingSeasons.AnyAsync(p => p.FarmingSeasonId == id && p.Status == SmartFarm.Domain.Enums.PlantingSeasonStatus.InProgress, ct))
+            {
+                return Conflict(new { message = "Không thể chuyển vụ mùa sang Completed vì vẫn còn đợt gieo trồng đang InProgress." });
+            }
+            season.Status = nextStatus;
+        }
 
         await dbContext.SaveChangesAsync(ct);
 
@@ -218,11 +234,11 @@ public sealed class SeasonsController(SmartFarmDbContext dbContext) : Controller
         if (season == null)
             return NotFound(new { message = "Vụ mùa không tồn tại hoặc bạn không có quyền xóa vụ mùa này." });
 
-        var hasActivePlantings = await dbContext.PlantingSeasons
-            .AnyAsync(p => p.FarmingSeasonId == id && p.Status == SmartFarm.Domain.Enums.PlantingSeasonStatus.InProgress, ct);
-        if (hasActivePlantings)
+        var hasOpenPlantings = await dbContext.PlantingSeasons
+            .AnyAsync(p => p.FarmingSeasonId == id && (p.Status == SmartFarm.Domain.Enums.PlantingSeasonStatus.InProgress || p.Status == SmartFarm.Domain.Enums.PlantingSeasonStatus.Planned), ct);
+        if (hasOpenPlantings)
         {
-            return BadRequest(new { message = "Không thể lưu trữ hoặc xóa vụ mùa này vì vẫn còn đợt gieo trồng (Planting Season) đang trong trạng thái InProgress." });
+            return BadRequest(new { message = "Không thể lưu trữ hoặc xóa vụ mùa này vì vẫn còn đợt gieo trồng (Planting Season) đang canh tác hoặc đang dự kiến." });
         }
 
         // Soft delete / archive to preserve history
@@ -239,25 +255,20 @@ public sealed class SeasonsController(SmartFarmDbContext dbContext) : Controller
         var isPlatformAdmin = User.IsInRole("PlatformAdmin");
 
         var query = dbContext.PlantingSeasons
-            .Include(x => x.Zone).ThenInclude(x => x.Field).ThenInclude(x => x.Farm)
-            .Include(x => x.Crop)
-            .Include(x => x.Variety)
-            .Include(x => x.GrowthProfile)
-            .Include(x => x.CurrentGrowthStage)
-            .Include(x => x.AppliedRequirements)
-            .Include(x => x.StageTransitions)
-            .Include(x => x.FarmingSeason)
-            .AsNoTracking()
             .Where(x => x.FarmingSeasonId == id);
 
         if (!isPlatformAdmin)
         {
             if (!tenantId.HasValue || tenantId.Value == Guid.Empty) return Forbid();
             query = query.Where(x => x.Zone.Field.Farm.TenantId == tenantId.Value);
+            if (User.IsInRole("Farmer"))
+            {
+                var userId = User.GetUserId();
+                query = query.Where(x => dbContext.UserZoneAccesses.Any(a => a.AppUserId == userId && a.ZoneId == x.ZoneId));
+            }
         }
 
-        var batches = await query.OrderByDescending(x => x.StartDate).ToListAsync(ct);
-        return Ok(batches.Select(x => x.ToView()).ToList());
+        return Ok(await query.ReadViewsAsync(ct));
     }
 
     [HttpGet("api/v1/farms/{farmId:guid}/planting-seasons")]
@@ -278,19 +289,15 @@ public sealed class SeasonsController(SmartFarmDbContext dbContext) : Controller
         }
 
         var query = dbContext.PlantingSeasons
-            .Include(x => x.Zone).ThenInclude(x => x.Field).ThenInclude(x => x.Farm)
-            .Include(x => x.Crop)
-            .Include(x => x.Variety)
-            .Include(x => x.GrowthProfile)
-            .Include(x => x.CurrentGrowthStage)
-            .Include(x => x.AppliedRequirements)
-            .Include(x => x.StageTransitions)
-            .Include(x => x.FarmingSeason)
-            .AsNoTracking()
             .Where(x => x.Zone.Field.FarmId == farmId);
 
-        var batches = await query.OrderByDescending(x => x.StartDate).ToListAsync(ct);
-        return Ok(batches.Select(x => x.ToView()).ToList());
+        if (!isPlatformAdmin && User.IsInRole("Farmer"))
+        {
+            var userId = User.GetUserId();
+            query = query.Where(x => dbContext.UserZoneAccesses.Any(a => a.AppUserId == userId && a.ZoneId == x.ZoneId));
+        }
+
+        return Ok(await query.ReadViewsAsync(ct));
     }
 
     [HttpGet("api/v1/planting-seasons")]
@@ -299,29 +306,24 @@ public sealed class SeasonsController(SmartFarmDbContext dbContext) : Controller
         var tenantId = User.GetOptionalTenantId();
         var isPlatformAdmin = User.IsInRole("PlatformAdmin");
 
-        var query = dbContext.PlantingSeasons
-            .Include(x => x.Zone).ThenInclude(x => x.Field).ThenInclude(x => x.Farm)
-            .Include(x => x.Crop)
-            .Include(x => x.Variety)
-            .Include(x => x.GrowthProfile)
-            .Include(x => x.CurrentGrowthStage)
-            .Include(x => x.AppliedRequirements)
-            .Include(x => x.StageTransitions)
-            .Include(x => x.FarmingSeason)
-            .AsNoTracking();
+        IQueryable<PlantingSeason> query = dbContext.PlantingSeasons;
 
         if (!isPlatformAdmin)
         {
             if (!tenantId.HasValue || tenantId.Value == Guid.Empty) return Forbid();
             query = query.Where(x => x.Zone.Field.Farm.TenantId == tenantId.Value);
+            if (User.IsInRole("Farmer"))
+            {
+                var userId = User.GetUserId();
+                query = query.Where(x => dbContext.UserZoneAccesses.Any(a => a.AppUserId == userId && a.ZoneId == x.ZoneId));
+            }
         }
 
         if (farmId.HasValue) query = query.Where(x => x.Zone.Field.FarmId == farmId.Value);
         if (zoneId.HasValue) query = query.Where(x => x.ZoneId == zoneId.Value);
         if (seasonId.HasValue) query = query.Where(x => x.FarmingSeasonId == seasonId.Value);
 
-        var batches = await query.OrderByDescending(x => x.StartDate).ToListAsync(ct);
-        return Ok(batches.Select(x => x.ToView()).ToList());
+        return Ok(await query.ReadViewsAsync(ct));
     }
 
     private static bool _seasonsSeedChecked;

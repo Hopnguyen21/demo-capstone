@@ -19,7 +19,7 @@ internal sealed partial class CropGrowthService
         if (await dbContext.PlantingSeasons.AnyAsync(x => x.ZoneId == zoneId && x.Status == PlantingSeasonStatus.InProgress, ct))
             throw new ResourceConflictException("Zone đã có vụ đang canh tác. Hãy kết thúc vụ hiện tại trước.");
         var zone = await dbContext.Zones.Include(x => x.Field).ThenInclude(x => x.Farm).SingleAsync(x => x.Id == zoneId, ct);
-        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, TimeZoneInfo.FindSystemTimeZoneById(zone.Field.Farm.TimeZone)));
+        var today = HarvestBatches.FarmToday(zone.Field.Farm.TimeZone, DateTime.UtcNow);
         if (season.StartDate > today) throw new ResourceConflictException("Chưa đến ngày bắt đầu vụ dự kiến.");
         if (season.ExpectedEndDate < today) throw new ResourceConflictException("Vụ dự kiến đã quá ngày kết thúc; hãy tạo vụ với thời gian phù hợp.");
         var profile = await ProfileWithScheduleQuery().SingleAsync(x => x.Id == season.GrowthProfileId && (x.TenantId == null || x.TenantId == tenantId), ct);
@@ -34,6 +34,7 @@ internal sealed partial class CropGrowthService
         // Starting the season explicitly applies its crop/profile to this Zone only.
         zone.CropId = season.CropId; zone.CropVarietyId = season.VarietyId; zone.GrowthProfileId = profile.Id;
         season.Status = PlantingSeasonStatus.InProgress; season.CurrentGrowthStageId = first.Id;
+        season.ActivatedAtUtc = DateTime.UtcNow;
         if (season.AppliedRequirements.Count == 0) ApplyRequirements(season, first);
         await dbContext.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);

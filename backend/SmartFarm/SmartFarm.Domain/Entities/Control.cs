@@ -61,6 +61,9 @@ public sealed class ActuatorCommand : AuditableEntity
     public Gateway Gateway { get; set; } = null!;
     public Guid? TriggeredByUserId { get; set; }
     public AppUser? TriggeredByUser { get; set; }
+    public DateTime? ScheduledAtUtc { get; set; }
+    public DateTime? ConfirmedStartedAtUtc { get; set; }
+    public DateTime? ConfirmedStoppedAtUtc { get; set; }
     public Guid? ScheduleId { get; set; }
     public ControlSchedule? Schedule { get; set; }
     public Guid? AutoRuleId { get; set; }

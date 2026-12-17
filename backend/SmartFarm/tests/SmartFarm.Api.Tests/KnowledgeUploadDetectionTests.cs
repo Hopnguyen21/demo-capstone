@@ -154,6 +154,17 @@ public sealed class KnowledgeUploadDetectionTests
 
         Assert.Contains(await RetrieveAsync(factory, "Vệ sinh dụng cụ như thế nào?", "Dưa leo"), p => p.DocumentId == id);
         Assert.DoesNotContain(await RetrieveAsync(factory, "Vệ sinh dụng cụ như thế nào?", "Xà lách"), p => p.DocumentId == id);
+
+        // Nhãn cây của chunk được cập nhật mà không nạp cả thực thể: phần còn lại của chunk phải giữ nguyên.
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+        var chunks = await db.AgricultureKnowledgeChunks.AsNoTracking().Where(c => c.DocumentId == id).ToListAsync();
+        Assert.NotEmpty(chunks);
+        Assert.All(chunks, c =>
+        {
+            Assert.False(string.IsNullOrWhiteSpace(c.Content));
+            Assert.Contains("Dưa leo", c.CropTags);
+        });
     }
 
     [Fact]

@@ -49,6 +49,63 @@ public sealed class TaskAssignmentTests
         return await Read<List<FarmTaskView>>(await s.Client.GetAsync($"/api/v1/farms/{s.Seed.FarmAId}/tasks"));
     }
 
+    private static readonly Guid SeedCrop = Guid.Parse("10000000-0000-0000-0000-000000000001");
+    private static readonly Guid SeedProfile = Guid.Parse("10000000-0000-0000-0000-000000000003");
+
+    private static async Task<Guid> AddSeasonAsync(Setup s, Guid zoneId, string name, PlantingSeasonStatus status)
+    {
+        using var scope = s.Factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+        var season = new PlantingSeason { ZoneId = zoneId, CropId = SeedCrop, GrowthProfileId = SeedProfile, Name = name, Status = status,
+            StartDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-5)), ExpectedEndDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(40)) };
+        db.PlantingSeasons.Add(season); await db.SaveChangesAsync(); return season.Id;
+    }
+
+    private static object NewSeasonTask(Guid zoneId, Guid? plantingSeasonId, string title, params Guid[] farmerIds) =>
+        new { zoneId, plantingSeasonId, title, dueAtUtc = DateTime.UtcNow.AddDays(1), farmerIds };
+
+    [Fact]
+    public async Task A_task_can_belong_to_a_season_of_its_own_zone_and_be_listed_per_season()
+    {
+        var s = await SetupAsync(); using var _ = s.Factory; using var __ = s.Client;
+        var season = await AddSeasonAsync(s, s.Seed.ZoneAId, "Vụ cải", PlantingSeasonStatus.InProgress);
+        var url = $"/api/v1/farms/{s.Seed.FarmAId}/tasks";
+
+        var created = await s.Client.PostAsJsonAsync(url, NewSeasonTask(s.Seed.ZoneAId, season, "Bón phân lần 1", s.A));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var task = await Read<FarmTaskView>(created);
+        Assert.Equal(season, task.PlantingSeasonId);
+        Assert.Equal("Vụ cải", task.PlantingSeasonName);
+        // Không chọn vụ: việc tự thuộc vụ đang chạy của Zone để nằm trong lịch sử mùa vụ.
+        var general = await CreateOk(s, s.A);
+        Assert.Equal(season, general.PlantingSeasonId);
+
+        var bySeason = await Read<List<FarmTaskView>>(await s.Client.GetAsync($"{url}?plantingSeasonId={season}"));
+        Assert.Equal(new[] { task.Id, general.Id }.Order(), bySeason.Select(x => x.Id).Order());
+        Assert.Equal(2, (await Read<List<FarmTaskView>>(await s.Client.GetAsync(url))).Count);
+
+        // Farmer chỉ thấy việc của mình, lọc theo vụ vẫn giữ quy tắc đó.
+        var farmerView = await ListAs(s, "farmer-a@example.com");
+        Assert.Contains(farmerView, x => x.Id == task.Id && x.PlantingSeasonId == season);
+    }
+
+    [Fact]
+    public async Task A_task_rejects_a_season_from_another_zone_tenant_or_a_finished_season()
+    {
+        var s = await SetupAsync(); using var _ = s.Factory; using var __ = s.Client;
+        var foreign = await AddSeasonAsync(s, s.Seed.ZoneBId, "Vụ tenant B", PlantingSeasonStatus.InProgress);
+        var finished = await AddSeasonAsync(s, s.Seed.ZoneAId, "Vụ đã xong", PlantingSeasonStatus.Completed);
+        var url = $"/api/v1/farms/{s.Seed.FarmAId}/tasks";
+
+        Assert.Equal(HttpStatusCode.NotFound, (await s.Client.PostAsJsonAsync(url, NewSeasonTask(s.Seed.ZoneAId, foreign, "Sai vụ", s.A))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await s.Client.PostAsJsonAsync(url, NewSeasonTask(s.Seed.ZoneAId, Guid.NewGuid(), "Không có vụ", s.A))).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await s.Client.PostAsJsonAsync(url, NewSeasonTask(s.Seed.ZoneAId, finished, "Vụ đã đóng", s.A))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await s.Client.GetAsync($"{url}?plantingSeasonId={foreign}")).StatusCode);
+
+        using var scope = s.Factory.Services.CreateScope();
+        Assert.False(await scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>().FarmTasks.AnyAsync());
+    }
+
     [Fact]
     public async Task Task_for_several_farmers_creates_one_assignment_and_one_notification_for_each()
     {

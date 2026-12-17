@@ -116,7 +116,7 @@ public sealed record FarmWeatherView(
 public sealed record DailyForecastView(DateTime Date, decimal? MaxTemperature, decimal? MinTemperature, decimal? PrecipitationProbability, string? Description);
 
 // ─── Farmer My-Tasks ──────────────────────────────────────────────────────────
-public sealed record FarmerCompleteTaskCommand(string? ResultNotes, IReadOnlyList<string>? ImageUrls = null);
+public sealed record FarmerCompleteTaskCommand(string? ResultNotes, IReadOnlyList<string>? ImageUrls = null, decimal? HarvestedKg = null, string? HarvestQualityGrade = null);
 
 // ─── Farmer Assigned Zones ────────────────────────────────────────────────────
 public sealed record FarmerZoneView(Guid ZoneId, string ZoneName, Guid FieldId, Guid FarmId, bool CanControl, DateTime GrantedAtUtc);
@@ -226,6 +226,12 @@ public interface IScheduleSyncService
 
     /// <summary>Đồng bộ lịch tưới của HỒ SƠ đang gắn trên Zone (không nhận cây tùy ý) thành ControlSchedule cho một thiết bị của Zone.</summary>
     Task<ProfileScheduleSyncResult> SyncFromProfileAsync(Guid ownerId, Guid tenantId, Guid zoneId, Guid actuatorId, Guid? growthStageId, CancellationToken ct);
+
+    /// <summary>
+    /// Đồng bộ hằng ngày: với mỗi vụ đang canh tác đã bật tự đồng bộ, thay lịch [AutoSync] của Zone bằng các ca của ngày hiện tại
+    /// trong lịch tưới theo ngày của vụ (không đổi gì nếu đã khớp). Lịch tạo tay không bị đụng tới. Trả về số vụ đã thay lịch.
+    /// </summary>
+    Task<int> SyncSeasonDailyPlansAsync(DateTime nowUtc, CancellationToken ct);
 }
 
 /// <summary>Source: Profile (ca lưu trong profile) hoặc Crop (profile chưa có ca nên dùng lịch mẫu của cây).</summary>

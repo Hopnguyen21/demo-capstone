@@ -137,6 +137,55 @@ public class BackupRestoreHardeningTests
     }
 
     [Fact]
+    public async Task Backup_and_restore_round_trip_keeps_device_components_and_knowledge_chunks()
+    {
+        await using var db = CreateInMemoryDb(Guid.NewGuid().ToString());
+        var admin = new AppUser { Id = Guid.NewGuid(), Email = $"admin_{Guid.NewGuid():N}@smartfarm.vn", FullName = "Admin", Role = UserRole.PlatformAdmin, Status = AccountStatus.Active };
+        var hardware = new PlatformHardwareItem { Id = Guid.NewGuid(), Code = "CABLE-01", Name = "Cáp tín hiệu", Category = "Accessory", Unit = "m", QuantityInStock = 8, Status = "InTechnicianStock" };
+        var device = new Device { Id = Guid.NewGuid(), FarmId = Guid.NewGuid(), GatewayId = Guid.NewGuid(), DeploymentRequestId = Guid.NewGuid(), HardwareAddress = "NODE-RT-01" };
+        var component = new DeviceComponent { Id = Guid.NewGuid(), DeviceId = device.Id, HardwareItemId = hardware.Id, ComponentType = "CABLE", Quantity = 2, Unit = "m" };
+        var document = new AgricultureDocument { Id = Guid.NewGuid(), Title = "Tài liệu", ContentText = "Nội dung" };
+        var chunk = new AgricultureKnowledgeChunk { Id = Guid.NewGuid(), DocumentId = document.Id, ChunkIndex = 0, Content = "Đoạn 1", Status = KnowledgeChunkStatus.Completed };
+        db.AddRange(admin, hardware, device, component, document, chunk);
+        await db.SaveChangesAsync();
+
+        var backupDir = Path.Combine(AppContext.BaseDirectory, "TestBackups_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(backupDir);
+        try
+        {
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["BackupStorage:Directory"] = backupDir,
+                ["BackupStorage:AllowLiveRestore"] = "true"
+            }).Build();
+            var service = new BackupService(db, config, NullLogger<BackupService>.Instance, TimeProvider.System);
+
+            var created = await service.CreateBackupAsync(admin.Id, CancellationToken.None);
+            Assert.True((await service.VerifyBackupAsync(created.FileName, admin.Id, CancellationToken.None)).IsValid);
+            // Dữ liệu thay đổi sau khi sao lưu: khôi phục phải đưa về đúng trạng thái lúc sao lưu.
+            db.DeviceComponents.Remove(component);
+            db.AgricultureKnowledgeChunks.Remove(chunk);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+
+            var restored = await service.RestoreBackupAsync(created.FileName, new RestoreBackupRequest(Confirm: true, OverwriteConfirmation: "CONFIRM_RESTORE"), admin.Id, CancellationToken.None);
+            Assert.True(restored.Success, restored.Message);
+
+            db.ChangeTracker.Clear();
+            var restoredComponent = await db.DeviceComponents.AsNoTracking().SingleAsync();
+            Assert.Equal((component.DeviceId, component.HardwareItemId, 2, "m"), (restoredComponent.DeviceId, restoredComponent.HardwareItemId, restoredComponent.Quantity, restoredComponent.Unit));
+            var restoredChunk = await db.AgricultureKnowledgeChunks.AsNoTracking().SingleAsync();
+            // Embedding không có trong model InMemory (SmartFarmDbContext bỏ qua ngoài PostgreSQL); đường ghi/đọc embedding
+            // dạng chữ khi chưa có pgvector được kiểm ở BackupEmbeddingTextTests và chạy thử trên PostgreSQL.
+            Assert.Equal(("Đoạn 1", KnowledgeChunkStatus.Completed), (restoredChunk.Content, restoredChunk.Status));
+        }
+        finally
+        {
+            if (Directory.Exists(backupDir)) Directory.Delete(backupDir, true);
+        }
+    }
+
+    [Fact]
     public async Task VerifyBackup_TamperedPayload_ShouldFailSha256ChecksumVerification()
     {
         var dbName = Guid.NewGuid().ToString();
@@ -581,6 +630,49 @@ public class BackupRestoreHardeningTests
         finally
         {
             if (Directory.Exists(backupDir)) Directory.Delete(backupDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task Legacy_backup_cannot_erase_current_season_history()
+    {
+        await using var db = CreateInMemoryDb(Guid.NewGuid().ToString("N"));
+        var admin = new AppUser
+        {
+            Email = "legacy-backup@example.test", NormalizedEmail = "LEGACY-BACKUP@EXAMPLE.TEST",
+            FullName = "Backup Admin", Role = UserRole.PlatformAdmin
+        };
+        var harvest = new SeasonActivityIndex
+        {
+            Kind = SeasonActivityKinds.YieldRecorded, SourceId = Guid.NewGuid(), ScopeId = Guid.NewGuid(),
+            OccurredAtUtc = DateTime.UtcNow, ActorUserId = admin.Id, Quantity = 5
+        };
+        db.AddRange(admin, harvest);
+        await db.SaveChangesAsync();
+
+        var directory = Path.Combine(AppContext.BaseDirectory, "TestBackups_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            const string fileName = "Legacy_Backup.sfbackup";
+            var (payload, counts) = CreateValidEmptyScope(admin);
+            CreateBackupZip(directory, fileName, admin.Email, payload, counts);
+            var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["BackupStorage:Directory"] = directory,
+                ["BackupStorage:AllowLiveRestore"] = "true"
+            }).Build();
+            var service = new BackupService(db, configuration, NullLogger<BackupService>.Instance, TimeProvider.System);
+
+            Assert.True((await service.VerifyBackupAsync(fileName, admin.Id, CancellationToken.None)).IsValid);
+            var error = await Assert.ThrowsAsync<RequestValidationException>(() => service.RestoreBackupAsync(
+                fileName, new RestoreBackupRequest(true, "CONFIRM_RESTORE"), admin.Id, CancellationToken.None));
+            Assert.Contains("SeasonActivityIndexes", error.Errors["backup"].Single());
+            Assert.Equal(harvest.SourceId, (await db.SeasonActivityIndexes.AsNoTracking().SingleAsync()).SourceId);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
         }
     }
 

@@ -115,7 +115,7 @@ internal sealed class AuthService(
         var hash = TokenHash.Create(refreshToken);
         var session = await dbContext.RefreshTokens
             .Include(x => x.AppUser)
-            .SingleOrDefaultAsync(x => x.TokenHash == hash, cancellationToken);
+            .SingleOrDefaultAsync(x => x.TokenHash == hash && x.AccessTokenJti != "PASSWORD_RESET_OTP", cancellationToken);
         var now = timeProvider.GetUtcNow().UtcDateTime;
         if (session is null || session.RevokedAtUtc.HasValue || session.ExpiresAtUtc <= now || session.AppUser.Status != AccountStatus.Active)
         {

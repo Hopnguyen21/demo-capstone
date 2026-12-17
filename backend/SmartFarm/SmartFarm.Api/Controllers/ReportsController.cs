@@ -12,7 +12,7 @@ public sealed class ReportsController(IReportService reports) : ControllerBase
     public async Task<ActionResult<FarmOverviewReport>> Overview(Guid farmId, CancellationToken ct) => Ok(await reports.OverviewAsync(User.GetUserId(), User.GetTenantId(), farmId, ct));
 
     [HttpGet("api/v1/zones/{zoneId:guid}/report/season-summary")] // API catalog #92
-    public async Task<ActionResult<SeasonSummaryReport>> Season(Guid zoneId, CancellationToken ct) => Ok(await reports.SeasonSummaryAsync(User.GetUserId(), User.GetTenantId(), zoneId, ct));
+    public async Task<ActionResult<SeasonSummaryReport>> Season(Guid zoneId, [FromQuery] Guid? seasonId, CancellationToken ct) => Ok(await reports.SeasonSummaryAsync(User.GetUserId(), User.GetTenantId(), zoneId, ct, seasonId));
 
     [HttpGet("api/v1/farms/{farmId:guid}/report/water-usage")] // API catalog #93
     public async Task<ActionResult<ResourceUsageReport>> Water(Guid farmId, DateTime? fromUtc, DateTime? toUtc, CancellationToken ct) => Ok(await reports.WaterAsync(User.GetUserId(), User.GetTenantId(), farmId, fromUtc, toUtc, ct));
@@ -47,9 +47,9 @@ public sealed class ReportsController(IReportService reports) : ControllerBase
     }
 
     [HttpGet("api/v1/zones/{zoneId:guid}/report/season-summary/excel")]
-    public async Task<IActionResult> ExportSeasonSummaryExcel(Guid zoneId, CancellationToken ct)
+    public async Task<IActionResult> ExportSeasonSummaryExcel(Guid zoneId, [FromQuery] Guid? seasonId, CancellationToken ct)
     {
-        var result = await reports.ExportSeasonSummaryExcelAsync(User.GetUserId(), User.GetTenantId(), zoneId, ct);
+        var result = await reports.ExportSeasonSummaryExcelAsync(User.GetUserId(), User.GetTenantId(), zoneId, ct, seasonId);
         return File(result.Content, result.ContentType, result.FileName);
     }
 

@@ -33,17 +33,64 @@ public sealed class ReportService(SmartFarmDbContext db, TimeProvider clock, ILo
             [new("alertsLast7Days", "count(alert.createdAtUtc >= generatedAtUtc - 7 days)", "alerts"), new("netCashFlowCurrentMonth", "sum(revenue) - sum(expense)", "finance_transactions")]);
     }
 
-    public async Task<SeasonSummaryReport> SeasonSummaryAsync(Guid owner, Guid tenant, Guid zoneId, CancellationToken ct)
+    public async Task<SeasonSummaryReport> SeasonSummaryAsync(Guid owner, Guid tenant, Guid zoneId, CancellationToken ct, Guid? seasonId = null)
     {
         await Owner(owner, tenant, ct); var zone = await db.Zones.AsNoTracking().Include(x => x.Field).SingleOrDefaultAsync(x => x.Id == zoneId && x.Field.Farm.TenantId == tenant && x.ArchivedAtUtc == null, ct) ?? throw new ResourceNotFoundException("Zone was not found in the authenticated Tenant.");
-        var seasons = await db.PlantingSeasons.AsNoTracking().Include(x => x.Crop).Include(x => x.Variety).Include(x => x.CurrentGrowthStage).Where(x => x.ZoneId == zoneId).OrderByDescending(x => x.Status == PlantingSeasonStatus.InProgress).ThenByDescending(x => x.StartDate).ToListAsync(ct);
-        var season = seasons.FirstOrDefault() ?? throw new ResourceNotFoundException("No Planting Season exists in this Zone."); var from = season.StartDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc); var toDate = season.ActualEndDate ?? season.ExpectedEndDate; var to = toDate.ToDateTime(TimeOnly.MaxValue, DateTimeKind.Utc); if (season.Status == PlantingSeasonStatus.InProgress) to = clock.GetUtcNow().UtcDateTime;
-        var commands = await Commands(zone.Field.FarmId, from, to, ct); var seasonCommands = commands.Where(x => x.ZoneId == zoneId).ToList(); var water = seasonCommands.Where(x => x.Actuator.FlowRateLitersPerMinute.HasValue).Sum(x => x.DurationSeconds / 60m * x.Actuator.FlowRateLitersPerMinute!.Value); var power = seasonCommands.Where(x => x.Actuator.RatedPowerWatt.HasValue).Sum(x => x.DurationSeconds / 3600m * x.Actuator.RatedPowerWatt!.Value / 1000m);
-        var previous = seasons.Where(x => x.Id != season.Id && x.Status == PlantingSeasonStatus.Completed).OrderByDescending(x => x.ActualEndDate).FirstOrDefault();
+        var seasons = await db.PlantingSeasons.AsNoTracking().Include(x => x.Crop).Include(x => x.Variety).Include(x => x.CurrentGrowthStage).Where(x => x.ZoneId == zoneId).OrderByDescending(x => x.Status == PlantingSeasonStatus.InProgress).ThenByDescending(x => x.Status == PlantingSeasonStatus.Completed).ThenByDescending(x => x.StartDate).ToListAsync(ct);
+        var season = seasonId.HasValue
+            ? seasons.SingleOrDefault(x => x.Id == seasonId.Value) ?? throw new ResourceNotFoundException("Planting Season was not found in this Zone.")
+            : seasons.FirstOrDefault() ?? throw new ResourceNotFoundException("No Planting Season exists in this Zone.");
+        var from = season.StartDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+        var toDate = season.ActualEndDate ?? season.ExpectedEndDate;
+        var to = toDate.ToDateTime(TimeOnly.MaxValue, DateTimeKind.Utc);
+        if (season.Status == PlantingSeasonStatus.InProgress) to = clock.GetUtcNow().UtcDateTime;
+        // Lệnh đã gắn trực tiếp với vụ thì lấy thẳng theo season_activity_index (tránh rơi lệnh đầu ngày do lệch múi giờ UTC+7);
+        // lệnh không gắn vụ (quạt, đèn, dữ liệu cũ) lấy theo khoảng ngày của vụ.
+        var seasonCommandIds = db.SeasonActivityIndexes.AsNoTracking()
+            .Where(x => x.Kind == SeasonActivityKinds.Run && x.ScopeId == season.Id)
+            .Select(x => x.SourceId);
+        var anyLinkedCommandIds = db.SeasonActivityIndexes.AsNoTracking()
+            .Where(x => x.Kind == SeasonActivityKinds.Run && x.ZoneId == zoneId)
+            .Select(x => x.SourceId);
+        var directCommands = await db.ActuatorCommands.AsNoTracking().Include(x => x.Actuator)
+            .Where(x => x.ZoneId == zoneId && seasonCommandIds.Contains(x.Id) && x.Action == ActuatorCommandAction.TurnOn && x.Status == ActuatorCommandStatus.Acknowledged && x.AcknowledgedAtUtc != null)
+            .ToListAsync(ct);
+        var linkedIdSet = (await anyLinkedCommandIds.ToListAsync(ct)).ToHashSet();
+        var legacyCommands = (await Commands(zone.Field.FarmId, from, to, ct))
+            .Where(x => x.ZoneId == zoneId && !linkedIdSet.Contains(x.Id))
+            .ToList();
+        var seasonCommands = directCommands.Concat(legacyCommands).ToList();
+        var water = seasonCommands.Where(x => x.Actuator.FlowRateLitersPerMinute.HasValue).Sum(x => x.DurationSeconds / 60m * x.Actuator.FlowRateLitersPerMinute!.Value);
+        var power = seasonCommands.Where(x => x.Actuator.RatedPowerWatt.HasValue).Sum(x => x.DurationSeconds / 3600m * x.Actuator.RatedPowerWatt!.Value / 1000m);
+        var previous = seasons
+            .Where(x => x.Status == PlantingSeasonStatus.Completed && x.StartDate < season.StartDate &&
+                (x.ActualEndDate ?? x.ExpectedEndDate) <= season.StartDate)
+            .OrderByDescending(x => x.ActualEndDate ?? x.ExpectedEndDate)
+            .ThenByDescending(x => x.StartDate)
+            .ThenBy(x => x.Id)
+            .FirstOrDefault();
+        var seasonTaskIds = db.SeasonActivityIndexes.AsNoTracking()
+            .Where(x => x.Kind == SeasonActivityKinds.TaskLink && x.ScopeId == season.Id)
+            .Select(x => x.SourceId);
+        var materialIssued = await (
+            from issue in db.InventoryTransactions
+            join task in db.FarmTasks on issue.FarmTaskId equals task.Id
+            where issue.TenantId == tenant && issue.ZoneId == zoneId && issue.MovementType == InventoryMovementType.Issue &&
+                task.TenantId == tenant && task.ZoneId == zoneId && seasonTaskIds.Contains(task.Id)
+            select issue.Quantity).SumAsync(ct);
+        // Cộng cả vật tư xuất thẳng cho Zone trong khoảng vụ chạy, khớp với tổng trong nhật ký mùa vụ.
+        if (season.Status is PlantingSeasonStatus.InProgress or PlantingSeasonStatus.Completed)
+        {
+            var runStart = season.ActivatedAtUtc ?? season.CreatedAtUtc;
+            materialIssued += await db.InventoryTransactions
+                .Where(x => x.TenantId == tenant && x.ZoneId == zoneId && x.FarmTaskId == null && x.MovementType == InventoryMovementType.Issue &&
+                    x.CreatedAtUtc >= runStart && (season.ClosedAtUtc == null || x.CreatedAtUtc <= season.ClosedAtUtc))
+                .SumAsync(x => x.Quantity, ct);
+        }
         return new(zone.Field.FarmId, zoneId, season.Id, season.Name, season.Crop.Name, season.Variety?.Name, season.CurrentGrowthStage.Name, season.Status, season.StartDate, season.ActualEndDate, season.ActualYieldKg,
             await db.Alerts.CountAsync(x => x.TenantId == tenant && x.PlantingSeasonId == season.Id, ct), seasonCommands.Count, water, power,
-            await db.InventoryTransactions.Where(x => x.TenantId == tenant && x.ZoneId == zoneId && x.MovementType == InventoryMovementType.Issue && x.CreatedAtUtc >= from && x.CreatedAtUtc <= to).SumAsync(x => x.Quantity, ct), previous?.ActualYieldKg,
-            [WaterFormula, ElectricityFormula, new("materialIssuedQuantity", "sum(issue.quantity during season)", "inventory_transactions")]);
+            materialIssued, previous?.ActualYieldKg,
+            [WaterFormula, ElectricityFormula, new("materialIssuedQuantity", "sum(issue.quantity for tasks linked to this season) + sum(zone issues without task within the season run window)", "inventory_transactions, farm_tasks")]);
     }
 
     public Task<ResourceUsageReport> WaterAsync(Guid owner, Guid tenant, Guid farm, DateTime? from, DateTime? to, CancellationToken ct) => Resource(owner, tenant, farm, from, to, true, ct);
@@ -111,13 +158,13 @@ public sealed class ReportService(SmartFarmDbContext db, TimeProvider clock, ILo
         return new(bytes, ReportExcelExporter.ContentType, fileName);
     }
 
-    public async Task<ReportExportResult> ExportSeasonSummaryExcelAsync(Guid owner, Guid tenant, Guid zoneId, CancellationToken ct)
+    public async Task<ReportExportResult> ExportSeasonSummaryExcelAsync(Guid owner, Guid tenant, Guid zoneId, CancellationToken ct, Guid? seasonId = null)
     {
         var sw = Stopwatch.StartNew();
         await Owner(owner, tenant, ct);
         var zone = await db.Zones.AsNoTracking().Include(x => x.Field).SingleOrDefaultAsync(x => x.Id == zoneId && x.Field.Farm.TenantId == tenant && x.ArchivedAtUtc == null, ct)
             ?? throw new ResourceNotFoundException("Zone was not found in the authenticated Tenant.");
-        var report = await SeasonSummaryAsync(owner, tenant, zoneId, ct);
+        var report = await SeasonSummaryAsync(owner, tenant, zoneId, ct, seasonId);
         var bytes = ReportExcelExporter.BuildSeasonSummaryReport(zone.Name, report);
         var fileName = ReportExcelExporter.GenerateFileName("TongKet_VuMua", zone.Name, null, null);
         sw.Stop();

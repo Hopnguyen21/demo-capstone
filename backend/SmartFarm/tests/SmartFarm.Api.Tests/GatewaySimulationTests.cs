@@ -114,17 +114,19 @@ public class GatewaySimulationTests
     }
 
     [Fact]
-    public async Task A_gateway_already_in_the_farm_can_be_used_by_a_new_request_but_not_one_from_another_farm()
+    public async Task A_gateway_serves_one_zone_a_new_request_of_the_same_zone_may_use_it_but_another_zone_or_farm_may_not()
     {
         using var factory = new TestApplicationFactory(); var seed = await factory.SeedAsync();
         var (depId, farmId) = await SetupAsync(factory, seed, depositPaid: true);
-        Guid ownFarmGateway, otherFarmGateway;
+        Guid sameZoneGateway, otherZoneGateway, otherFarmGateway;
         await using (var scope = factory.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
             var farmA = await db.Farms.SingleAsync(f => f.Id == seed.FarmAId);
             var farmB = await db.Farms.SingleAsync(f => f.Id == seed.FarmBId);
-            // Gateway của đợt lắp đặt TRƯỚC ở cùng trang trại và Gateway của trang trại khác
+            var zoneA2 = new Zone { FieldId = seed.FieldAId, Name = "Zone A2", AreaM2 = 50, ZoneType = "Greenhouse" };
+            db.Zones.Add(zoneA2);
+            // Gateway của đợt lắp đặt TRƯỚC: cùng Zone, Zone khác cùng trang trại, và trang trại khác
             Guid Old(Farm f, Guid zone, Guid owner, string tag)
             {
                 var d = new DeploymentRequest { TenantId = f.TenantId, FarmId = f.Id, ZoneId = zone, PlantingSeasonId = Guid.NewGuid(), OwnerUserId = owner, Status = DeploymentRequestStatus.Completed, RequiredParametersCsv = "SoilMoisture" };
@@ -133,7 +135,8 @@ public class GatewaySimulationTests
                 db.Gateways.Add(g);
                 return g.Id;
             }
-            ownFarmGateway = Old(farmA, seed.ZoneAId, seed.OwnerAId, "01");
+            sameZoneGateway = Old(farmA, seed.ZoneAId, seed.OwnerAId, "01");
+            otherZoneGateway = Old(farmA, zoneA2.Id, seed.OwnerAId, "03");
             otherFarmGateway = Old(farmB, seed.ZoneBId, seed.OwnerBId, "02");
             await db.SaveChangesAsync();
         }
@@ -141,12 +144,57 @@ public class GatewaySimulationTests
         await LoginAsync(client, "technician@example.com");
         object Body(Guid gateway) => new { deploymentRequestId = depId, gatewayId = gateway, farmId, nodes = new[] { new { hardwareAddress = "NODE-REUSE-1", deviceType = "SensorNode", deviceModelId = Guid.NewGuid() } } };
 
-        var other = await client.PostAsJsonAsync("/api/v1/devices/provision", Body(otherFarmGateway));
-        Assert.Equal(HttpStatusCode.NotFound, other.StatusCode); // Gateway của trang trại khác: không dùng được
+        var otherFarm = await client.PostAsJsonAsync("/api/v1/devices/provision", Body(otherFarmGateway));
+        Assert.Equal(HttpStatusCode.NotFound, otherFarm.StatusCode); // Gateway của trang trại khác: không dùng được
+        var otherZone = await client.PostAsJsonAsync("/api/v1/devices/provision", Body(otherZoneGateway));
+        Assert.Equal(HttpStatusCode.NotFound, otherZone.StatusCode); // Gateway đang phục vụ Zone khác: không dùng được
 
-        var own = await client.PostAsJsonAsync("/api/v1/devices/provision", Body(ownFarmGateway));
-        // Gateway cùng trang trại qua được bước kiểm tra Gateway (dừng ở quy tắc sau, không phải "Gateway was not found")
-        Assert.NotEqual(HttpStatusCode.NotFound, own.StatusCode);
-        Assert.DoesNotContain("Gateway was not found", await own.Content.ReadAsStringAsync());
+        var sameZone = await client.PostAsJsonAsync("/api/v1/devices/provision", Body(sameZoneGateway));
+        // Gateway của chính Zone này qua được bước kiểm tra Gateway (dừng ở quy tắc sau, không phải "Gateway was not found")
+        Assert.NotEqual(HttpStatusCode.NotFound, sameZone.StatusCode);
+        Assert.DoesNotContain("Gateway was not found", await sameZone.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Assigning_a_gateway_moves_it_to_a_new_request_of_the_same_zone_but_never_to_another_zone()
+    {
+        using var factory = new TestApplicationFactory(); var seed = await factory.SeedAsync();
+        var (depId, _) = await SetupAsync(factory, seed, depositPaid: true);
+        Guid sameZoneGateway, otherZoneGateway;
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+            var farmA = await db.Farms.SingleAsync(f => f.Id == seed.FarmAId);
+            var zoneA2 = new Zone { FieldId = seed.FieldAId, Name = "Zone A2", AreaM2 = 50, ZoneType = "Greenhouse" };
+            db.Zones.Add(zoneA2);
+            Guid Old(Guid zone, string tag)
+            {
+                var d = new DeploymentRequest { TenantId = farmA.TenantId, FarmId = farmA.Id, ZoneId = zone, PlantingSeasonId = Guid.NewGuid(), OwnerUserId = seed.OwnerAId, Status = DeploymentRequestStatus.Completed, RequiredParametersCsv = "SoilMoisture" };
+                db.DeploymentRequests.Add(d);
+                var g = new Gateway { DeploymentRequestId = d.Id, FarmId = farmA.Id, MacAddress = $"AA:BB:CC:00:01:{tag}", GatewaySerial = $"GW-ASSIGN-{tag}", FrequencyBand = "433MHz", FirmwareVersion = "v1", MqttClientId = $"gw-assign-{tag}", ClientCertificateFingerprint = new string('B', 62) + tag };
+                db.Gateways.Add(g);
+                return g.Id;
+            }
+            sameZoneGateway = Old(seed.ZoneAId, "01");
+            otherZoneGateway = Old(zoneA2.Id, "02");
+            await db.SaveChangesAsync();
+        }
+        using var client = factory.CreateClient();
+        await LoginAsync(client, "technician@example.com");
+
+        var otherZone = await client.PutAsJsonAsync($"/api/v1/platform/deployment-requests/{depId}/gateway", new { gatewayId = otherZoneGateway });
+        Assert.Equal(HttpStatusCode.Conflict, otherZone.StatusCode); // Gateway đang phục vụ Zone khác
+
+        var sameZone = await client.PutAsJsonAsync($"/api/v1/platform/deployment-requests/{depId}/gateway", new { gatewayId = sameZoneGateway });
+        Assert.True(sameZone.IsSuccessStatusCode, await sameZone.Content.ReadAsStringAsync());
+        await using var check = factory.Services.CreateAsyncScope();
+        var gw = await check.ServiceProvider.GetRequiredService<SmartFarmDbContext>().Gateways.SingleAsync(x => x.Id == sameZoneGateway);
+        Assert.Equal(depId, gw.DeploymentRequestId);
+
+        // Danh sách Gateway trả zoneId để giao diện chỉ cho chọn Gateway của đúng Zone.
+        using var list = JsonDocument.Parse(await client.GetStringAsync($"/api/v1/farms/{seed.FarmAId}/gateways"));
+        Guid? ZoneOf(Guid id) => list.RootElement.EnumerateArray().Single(x => x.GetProperty("gatewayId").GetGuid() == id).GetProperty("zoneId").GetGuid();
+        Assert.Equal(seed.ZoneAId, ZoneOf(sameZoneGateway));
+        Assert.NotEqual(seed.ZoneAId, ZoneOf(otherZoneGateway));
     }
 }

@@ -31,6 +31,12 @@ The source calls the field Quartz Cron but its examples are five-field expressio
 
 FarmOwner manages schedules. FarmOwner and an assigned Farmer may list them. Schedule execution creates ordinary actuator commands with source `Schedule`; rain postponement advances the next occurrence without claiming actuator execution.
 
+API #51 accepts an optional `plantingSeasonId`. A season schedule requires an InProgress season and an irrigation actuator in the same Zone, and uses a fixed daily hour and minute. API #50–#52 return the associated season and Farm timezone. Closing the season archives its schedules. When processing runs late (API restart, worker delay, waiting for the control gate), only the latest due occurrence may still run, and only if it is at most 15 minutes overdue. Older occurrences that a later one has superseded, and a latest occurrence more than 15 minutes overdue, are recorded with `SCHEDULE_MISSED` without dispatch. Safety blocks are recorded with `SCHEDULE_SKIPPED`.
+
+A schedule stores the plan. Each processed occurrence stores its own command keyed by schedule ID and due time. The run stores the season ID and separate timestamp fields for the scheduled time, confirmed start and confirmed stop. Verified feedback updates the existing command. Missed occurrences from an unbound Zone schedule remain in Zone history with a null season ID. A Zone pump schedule whose due time precedes the current season's activation is also recorded as missed without dispatch, including within the 15-minute grace period. Activation uses the recorded activation timestamp for planned seasons and falls back to the creation time where no activation timestamp exists.
+
+Web and Android read the [season activity endpoint](CROP_GROWTH_CONTRACT_V1.md#season-activity-season-activity-01) to show plans and runs together with other activity linked to that season.
+
 ## AutoRule contract
 
 AutoRule v1 supports `LessThan`, `LessThanOrEqual`, `GreaterThan` and `GreaterThanOrEqual` over a metric measured in the Zone. The condition must remain true for `conditionDurationMinutes` before firing. The action targets an actuator in the same Zone, respects a 30-minute maximum, interlock, rain delay and cooldown, and creates a command with source `AutoRule`.
@@ -42,6 +48,8 @@ Rules are evaluated after accepted telemetry. Rule CRUD never reports `syncedToG
 FarmOwner can control every Zone in the JWT Tenant. Farmer must belong to that Farm, be assigned to the Zone and have `can_control = true` for command/cancel operations; read-only status and history require Zone assignment. Cross-Tenant resources are returned as not found.
 
 `GET .../actuators/{actuatorId}/status` derives state only from acknowledged device feedback and its cutoff. `GET .../actuators/history` returns command source (`Manual`, `Schedule`, `AutoRule`, `AI_APPROVED`), actor, state transitions and failure details. AI-created commands require an Owner approval and retain the recommendation ID.
+
+`GET .../planting-seasons/{seasonId}/irrigation-history` lists scheduled and manually initiated irrigation runs recorded for that season. It takes `fromUtc`, `toUtc` and `limit` and includes the Farm timezone. The range is applied to the scheduled instant, or the request instant for manual commands. Start and stop timestamps come from confirmed device states. A scheduled cutoff cannot confirm a stop. Historic commands without a recorded season ID are outside this view.
 
 
 ## Return to automation

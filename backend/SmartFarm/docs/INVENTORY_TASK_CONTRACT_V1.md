@@ -36,12 +36,22 @@ If every assignment declined the task is `Failed` (needs the Owner); if every Fa
   A Farmer only receives tasks they are actively assigned to, and in those only their own
   assignment and the history events about themselves or the task in general (never another
   Farmer's result, note or events). Active past-due assignments are marked `Overdue`.
+  Optional `?plantingSeasonId=` returns only the tasks of that planting season; the season must
+  belong to a Zone of this Farm in the JWT Tenant, otherwise 404. Each task returns
+  `plantingSeasonId` and `plantingSeasonName` (both null for a general Zone task), and `taskType`.
 - `POST /api/v1/farms/{farmId}/tasks` (#100, Owner): body carries `farmerIds` (1-50, duplicates
   collapsed). Every Farmer must be an active member of that Farm **and** already have Zone access;
   otherwise the request fails with 409 naming the Farmers that lack access. Assigning work never
   grants Zone access or device control. The task and all assignments are saved in one transaction;
   one in-app notification per Farmer is sent only after the save and a notification failure never
   loses the task.
+  Optional `plantingSeasonId` links the task to a planting season. The season must belong to the
+  task's own Zone (404 otherwise, including another Tenant's season) and be `Planned` or
+  `InProgress` (409 for `Completed`/`Cancelled`). Without it the task joins the Zone's InProgress
+  season, if any; otherwise it is a general Zone task. The link is fixed at creation.
+  Optional `taskType` (`Fertilizing`, `Spraying`, `Weeding`, `Planting`, `Pruning`, `Harvesting`,
+  `Other`; default `Other`, unknown value 400) classifies the work for season-history filtering and
+  material totals. Tasks created before this field were classified from their title keywords.
 - `PUT /api/v1/farms/{farmId}/tasks/{taskId}` (#101): one explicit action.
   Farmer (own assignment only): `Accept`, `Decline` (Pending/Accepted), `Start`,
   `UpdateProgress` (`progressPercent` 0-100, moves Accepted → InProgress), `Complete` (needs `result`),
@@ -75,3 +85,11 @@ transition is retained as audit history (UTC) with the Farmer it concerns.
   Tenant/Farm, never creates Zone access, notifies the Owner and makes repeated or concurrent accepts fail with 409.
   A Farmer already in a Farm cannot accept. The Farmer needs a new token (refresh/sign in) to carry Tenant scope.
 - Owner: `GET .../invitations`, `POST /api/v1/farm-invitations/{id}/resend`, `.../cancel` (pending only).
+
+## Harvest quantity on task submission
+
+For `taskType = Harvesting`, the Farmer's `Complete` action (and `PUT /farmer/tasks/{taskId}/complete`) accepts optional
+`harvestedKg` (> 0) and `harvestQualityGrade`. The quantity becomes a harvest batch of the task's season (see
+`CROP_GROWTH_CONTRACT_V1.md`, "Harvest batches"); resubmitting updates the same batch. Not allowed for other task types or
+actions (400), or when the task's season is not InProgress (409).
+

@@ -5,6 +5,7 @@ using SmartFarm.Application.Common.Exceptions;
 using SmartFarm.Application.Features.CropGrowth;
 using SmartFarm.Domain.Entities;
 using SmartFarm.Domain.Enums;
+using SmartFarm.Infrastructure.Persistence;
 
 namespace SmartFarm.Infrastructure.CropGrowth;
 
@@ -83,6 +84,7 @@ internal sealed partial class CropGrowthService
         plan.GrowthProfileIdSnapshot = season.GrowthProfileId;
         plan.UpdatedByUserId = userId;
         plan.UpdatedAtUtc = now;
+        RecordIrrigationPlanEvent(seasonId, userId, SeasonIrrigationPlanEventType.DaysUpdated, parsed.Select(x => x.DayNumber));
         await dbContext.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return await BuildSeasonIrrigationViewAsync(zoneId, seasonId, UserRole.FarmOwner, ct);
@@ -97,19 +99,37 @@ internal sealed partial class CropGrowthService
         var plan = await dbContext.SeasonIrrigationPlans.Include(x => x.Days).SingleOrDefaultAsync(x => x.PlantingSeasonId == seasonId, ct);
         if (plan is not null)
         {
-            if (dayNumber is null) dbContext.SeasonIrrigationPlans.Remove(plan);
+            if (dayNumber is null)
+            {
+                dbContext.SeasonIrrigationPlans.Remove(plan);
+                RecordIrrigationPlanEvent(seasonId, userId, SeasonIrrigationPlanEventType.PlanReset, null);
+            }
             else
             {
                 var day = plan.Days.SingleOrDefault(x => x.DayNumber == dayNumber);
-                if (day is not null) dbContext.SeasonIrrigationDays.Remove(day);
-                plan.UpdatedByUserId = userId;
-                plan.UpdatedAtUtc = DateTime.UtcNow;
+                if (day is not null)
+                {
+                    dbContext.SeasonIrrigationDays.Remove(day);
+                    RecordIrrigationPlanEvent(seasonId, userId, SeasonIrrigationPlanEventType.DayReset, [dayNumber.Value]);
+                    if (plan.Days.Count <= 1)
+                    {
+                        dbContext.SeasonIrrigationPlans.Remove(plan);
+                    }
+                    else
+                    {
+                        plan.UpdatedByUserId = userId;
+                        plan.UpdatedAtUtc = DateTime.UtcNow;
+                    }
+                }
             }
             await dbContext.SaveChangesAsync(ct);
         }
         await tx.CommitAsync(ct);
         return await BuildSeasonIrrigationViewAsync(zoneId, seasonId, UserRole.FarmOwner, ct);
     }
+
+    private void RecordIrrigationPlanEvent(Guid seasonId, Guid userId, SeasonIrrigationPlanEventType type, IEnumerable<int>? dayNumbers) =>
+        SeasonLinkIndex.RecordIrrigationPlanEvent(dbContext, seasonId, userId, type, dayNumbers);
 
     /// <summary>Vụ thuộc đúng Zone và đúng Tenant của người gọi; chỉ vụ Planned/InProgress mới sửa/khôi phục được.</summary>
     private async Task<PlantingSeason> LoadEditableSeasonAsync(Guid tenantId, Guid zoneId, Guid seasonId, CancellationToken ct)
@@ -136,6 +156,13 @@ internal sealed partial class CropGrowthService
         return null;
     }
 
+    /// <summary>Như <see cref="StageForDay"/>, nhưng quá tổng số ngày của profile thì vẫn là giai đoạn cuối (vụ dài hơn profile vẫn được tưới).</summary>
+    internal static GrowthStage? StageForDayOrLast(IEnumerable<GrowthStage> stages, int dayNumber)
+    {
+        var ordered = stages.OrderBy(x => x.StageOrder).ToList();
+        return dayNumber < 1 ? null : StageForDay(ordered, dayNumber) ?? ordered.LastOrDefault();
+    }
+
     private async Task<SeasonIrrigationCalendarView> BuildSeasonIrrigationViewAsync(Guid zoneId, Guid seasonId, UserRole role, CancellationToken ct)
     {
         var season = await dbContext.PlantingSeasons.AsNoTracking().AsSplitQuery()
@@ -158,7 +185,7 @@ internal sealed partial class CropGrowthService
         var days = new List<SeasonIrrigationDayView>();
         for (var n = 1; n <= total; n++)
         {
-            var stage = StageForDay(stages, n);
+            var stage = StageForDayOrLast(stages, n);
             var date = season.StartDate.AddDays(n - 1);
             if (overrides.TryGetValue(n, out var o))
             {
@@ -200,6 +227,7 @@ internal sealed partial class CropGrowthService
         return new SeasonIrrigationCalendarView(
             season.Id, season.ZoneId, season.Name, season.Status.ToString(), season.GrowthProfileId, season.GrowthProfile.Name, season.StartDate, total, today, tz, "DAILY",
             plan is null ? "NoOverrides" : reasons.Count > 0 ? "Stale" : "Current", reasons, overrides.Count > 0, overrides.Count, editable,
-            plan?.UpdatedAtUtc ?? plan?.CreatedAtUtc, plan?.UpdatedByUserId, plan?.StartDateSnapshot, plan?.TotalDaysSnapshot, days);
+            plan?.UpdatedAtUtc ?? plan?.CreatedAtUtc, plan?.UpdatedByUserId, plan?.StartDateSnapshot, plan?.TotalDaysSnapshot, days,
+            season.Status == PlantingSeasonStatus.InProgress && season.IrrigationAutoSync);
     }
 }

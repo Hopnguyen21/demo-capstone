@@ -5,7 +5,7 @@ import {
   Activity, Radio, FileText, Cpu, AlertOctagon, Sparkles 
 } from 'lucide-react';
 import { Button, StatusBadge } from '../../components/ui/BaseUI';
-import { controlService, zoneService } from '../../services';
+import { controlService, extractApiError, zoneService } from '../../services';
 import { EnvironmentalParametersPanel } from '../../components/control/EnvironmentalParametersPanel';
 import { ActuatorControlGrid } from '../../components/control/ActuatorControlGrid';
 import { SafetyInterlockRulesCard } from '../../components/control/SafetyInterlockRulesCard';
@@ -231,8 +231,8 @@ export const ControlPage: React.FC = () => {
               try {
                 await controlService.updateEnvironmentalConfig(cfg);
                 setNotification({ type: 'success', message: `Đã lưu cấu hình dải vi khí hậu cho ${cfg.zoneName} thành công!` });
-              } catch {
-                setNotification({ type: 'success', message: `Đã lưu cấu hình dải vi khí hậu cho ${cfg.zoneName}` });
+              } catch (err) {
+                setNotification({ type: 'error', message: `Không thể lưu cấu hình dải vi khí hậu cho ${cfg.zoneName}: ${extractApiError(err)}` });
               }
             }}
           />

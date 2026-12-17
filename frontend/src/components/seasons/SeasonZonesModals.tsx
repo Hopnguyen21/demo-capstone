@@ -8,9 +8,10 @@ import { NO_CROP_LABEL, zoneCropLabel } from '../../utils/zoneCrop';
 /** Các Zone đang áp dụng một mùa vụ (mỗi Zone có một vụ trồng riêng) và nút đi tới Zone. */
 export const SeasonZonesModal: React.FC<{
   season: FarmingSeason | null;
+  zones?: Zone[];
   onClose: () => void;
   onOpenZone: (zoneId: string) => void;
-}> = ({ season, onClose, onOpenZone }) => {
+}> = ({ season, zones, onClose, onOpenZone }) => {
   const [items, setItems] = useState<any[] | null>(null);
   useEffect(() => {
     setItems(null);
@@ -27,9 +28,9 @@ export const SeasonZonesModal: React.FC<{
       ) : (
         <div className="space-y-2">
           {items.map((b: any) => (
-            <div key={b.plantingSeasonId ?? b.id} className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 text-sm">
+            <div key={b.seasonId ?? b.plantingSeasonId ?? b.id} className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 text-sm">
               <div>
-                <strong className="text-slate-900">{b.zoneName ?? 'Zone'}</strong>
+                <strong className="text-slate-900">{b.zoneName ?? zones?.find(z => z.zoneId === b.zoneId)?.name ?? 'Zone'}</strong>
                 <div className="text-xs text-slate-600">{b.cropName}{b.varietyName ? ` (${b.varietyName})` : ''} • {b.status} • {b.startDate} → {b.expectedEndDate}</div>
               </div>
               <button type="button" onClick={() => onOpenZone(b.zoneId)} className="text-[#119653] font-bold text-xs flex items-center gap-1 hover:underline">

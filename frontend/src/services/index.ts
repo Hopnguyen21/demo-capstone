@@ -4,6 +4,14 @@
 import { apiClient, setTokens, clearTokens, extractApiError } from './api';
 import type {
   FarmingSeason,
+  ControlSchedule,
+  SeasonScheduleRequest,
+  SeasonIrrigationHistory,
+  SeasonActivity,
+  SeasonHarvestView,
+  SaveSeasonHarvestInput,
+  SeasonActivityCategory,
+  FarmTaskType,
   PlantingSeason,
   CropVariety,
   AgricultureDocumentSummary,
@@ -716,6 +724,26 @@ export const cropService = {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 export const seasonService = {
+  getActivity: async (
+    zoneId: string,
+    seasonId: string,
+    category: SeasonActivityCategory | undefined,
+    offset: number,
+    signal: AbortSignal,
+    taskType?: FarmTaskType,
+    excludeCategories?: SeasonActivityCategory[],
+  ) => {
+    const res = await apiClient.get<SeasonActivity>(`/api/v1/zones/${zoneId}/planting-seasons/${seasonId}/activity`, {
+      params: {
+        category,
+        offset,
+        taskType,
+        excludeCategories: excludeCategories?.length ? excludeCategories.join(',') : undefined,
+      },
+      signal,
+    });
+    return res.data;
+  },
   /** GET /api/v1/zones/{zoneId}/planting-seasons */
   getSeasons: async (zoneId: string) => {
     if (!zoneId) throw new Error('Zone ID is required to load planting seasons.');
@@ -775,6 +803,28 @@ export const seasonService = {
   /** POST /api/v1/zones/{zoneId}/planting-seasons/{seasonId}/start */
   startSeason: async (zoneId: string, seasonId: string) => {
     const res = await apiClient.post(`/api/v1/zones/${zoneId}/planting-seasons/${seasonId}/start`);
+    return res.data;
+  },
+
+  /** GET /api/v1/zones/{zoneId}/planting-seasons/{seasonId}/harvests — các đợt thu hoạch, tổng và tổng theo phân loại. */
+  getHarvests: async (zoneId: string, seasonId: string): Promise<SeasonHarvestView> => {
+    const res = await apiClient.get(`/api/v1/zones/${zoneId}/planting-seasons/${seasonId}/harvests`);
+    return res.data;
+  },
+
+  addHarvest: async (zoneId: string, seasonId: string, data: SaveSeasonHarvestInput): Promise<SeasonHarvestView> => {
+    const res = await apiClient.post(`/api/v1/zones/${zoneId}/planting-seasons/${seasonId}/harvests`, data);
+    return res.data;
+  },
+
+  updateHarvest: async (zoneId: string, seasonId: string, batchId: string, data: SaveSeasonHarvestInput): Promise<SeasonHarvestView> => {
+    const res = await apiClient.put(`/api/v1/zones/${zoneId}/planting-seasons/${seasonId}/harvests/${batchId}`, data);
+    return res.data;
+  },
+
+  /** Xóa = lưu trữ đợt; tổng sản lượng của vụ được tính lại. */
+  deleteHarvest: async (zoneId: string, seasonId: string, batchId: string): Promise<SeasonHarvestView> => {
+    const res = await apiClient.delete(`/api/v1/zones/${zoneId}/planting-seasons/${seasonId}/harvests/${batchId}`);
     return res.data;
   },
 
@@ -845,7 +895,13 @@ export const farmingSeasonService = {
 
   getSeasonPlantingCrops: async (id: string) => {
     const res = await apiClient.get(`/api/v1/seasons/${id}/planting-crops`);
-    return res.data?.value ?? res.data ?? [];
+    const raw = res.data?.value ?? res.data ?? [];
+    const list = Array.isArray(raw) ? raw : [];
+    return list.map((s: any) => ({
+      ...s,
+      plantingSeasonId: s.plantingSeasonId || s.seasonId,
+      seasonId: s.seasonId || s.plantingSeasonId,
+    }));
   },
 };
 
@@ -1339,6 +1395,31 @@ export const alertService = {
 // 12. CONTROL SERVICE
 // ═══════════════════════════════════════════════════════════════════════════════
 
+type ScheduleResponse = Omit<ControlSchedule, 'startTime' | 'daysOfWeek'> & {
+  cronExpression?: string;
+  startTime?: string;
+  daysOfWeek?: string[];
+};
+
+function toControlSchedule(schedule: ScheduleResponse): ControlSchedule {
+  let startTime = schedule.startTime || '06:00';
+  let daysOfWeek = Array.isArray(schedule.daysOfWeek) ? schedule.daysOfWeek : ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
+  const parts = schedule.cronExpression?.trim().split(/\s+/) ?? [];
+  if (parts.length >= 2) {
+    startTime = `${parts[1].padStart(2, '0')}:${parts[0].padStart(2, '0')}`;
+  }
+  if (parts.length >= 5 && parts[4] !== '*') {
+    const dayMap: Record<string, string> = { '1': 'T2', '2': 'T3', '3': 'T4', '4': 'T5', '5': 'T6', '6': 'T7', '0': 'CN', '7': 'CN' };
+    daysOfWeek = parts[4].split(',').map(day => dayMap[day] || day);
+  }
+  return {
+    ...schedule,
+    startTime,
+    daysOfWeek,
+    durationMinutes: schedule.durationMinutes ?? (schedule.durationSeconds != null ? Math.round(schedule.durationSeconds / 60) : undefined),
+  };
+}
+
 export const controlService = {
   /** GET /api/v1/zones/{zoneId}/schedules */
   getSchedules: async (zoneId?: string) => {
@@ -1347,32 +1428,7 @@ export const controlService = {
       const res = await apiClient.get(`/api/v1/zones/${zoneId}/schedules`);
       const raw = res.data?.value ?? res.data ?? [];
       const list = Array.isArray(raw) ? raw : (raw ? [raw] : []);
-      return list.map((s: any) => {
-        let startTime = s.startTime || '06:00';
-        let daysOfWeek = Array.isArray(s.daysOfWeek) ? s.daysOfWeek : ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
-        if (s.cronExpression) {
-          const parts = String(s.cronExpression).trim().split(/\s+/);
-          if (parts.length >= 2) {
-            const min = parts[0].padStart(2, '0');
-            const hr = parts[1].padStart(2, '0');
-            startTime = `${hr}:${min}`;
-          }
-          if (parts.length >= 5 && parts[4] !== '*') {
-            const dayMap: Record<string, string> = { '1': 'T2', '2': 'T3', '3': 'T4', '4': 'T5', '5': 'T6', '6': 'T7', '0': 'CN', '7': 'CN' };
-            daysOfWeek = parts[4].split(',').map((d: string) => dayMap[d] || d);
-          }
-        }
-        return {
-          ...s,
-          startTime,
-          daysOfWeek,
-          durationMinutes: s.durationMinutes ?? (s.durationSeconds != null ? Math.round(s.durationSeconds / 60) : undefined),
-          actionType: s.actionType,
-          isActive: s.isActive,
-          zoneName: s.zoneName,
-          actuatorName: s.actuatorName,
-        };
-      });
+      return list.map(toControlSchedule);
     } catch {
       return [];
     }
@@ -1387,14 +1443,29 @@ export const controlService = {
     const data = isObj ? zoneIdOrData : maybeData;
     const zoneId = isObj ? zoneIdOrData.zoneId : zoneIdOrData;
     if (!zoneId) throw new Error('zoneId is required to create a schedule');
-    const res = await apiClient.post(`/api/v1/zones/${zoneId}/schedules`, data);
+    const res = await apiClient.post<ScheduleResponse>(`/api/v1/zones/${zoneId}/schedules`, data);
+    return toControlSchedule(res.data);
+  },
+
+  createPlantingSeasonSchedule: async (zoneId: string, request: SeasonScheduleRequest) => {
+    const res = await apiClient.post<ScheduleResponse>(
+      `/api/v1/zones/${zoneId}/schedules`, request
+    );
+    return toControlSchedule(res.data);
+  },
+
+  getSeasonIrrigationHistory: async (zoneId: string, seasonId: string, fromUtc: string, toUtc: string, signal: AbortSignal) => {
+    const res = await apiClient.get<SeasonIrrigationHistory>(
+      `/api/v1/zones/${zoneId}/planting-seasons/${seasonId}/irrigation-history`,
+      { params: { fromUtc, toUtc, limit: 200 }, signal }
+    );
     return res.data;
   },
 
   /** PUT /api/v1/zones/{zoneId}/schedules/{scheduleId} */
   updateSchedule: async (zoneId: string, scheduleId: string, data: Record<string, unknown>) => {
-    const res = await apiClient.put(`/api/v1/zones/${zoneId}/schedules/${scheduleId}`, data);
-    return res.data;
+    const res = await apiClient.put<ScheduleResponse>(`/api/v1/zones/${zoneId}/schedules/${scheduleId}`, data);
+    return toControlSchedule(res.data);
   },
 
   /** DELETE /api/v1/zones/{zoneId}/schedules/{scheduleId} */
@@ -1517,9 +1588,9 @@ export const controlService = {
    * may contain legacy actuator identifiers that are not the DeviceActuator
    * GUID required by the command endpoint.
    */
-  getActuators: async (zoneId?: string) => {
+  getActuators: async (zoneId?: string, signal?: AbortSignal) => {
     if (!zoneId) return [];
-    const res = await apiClient.get(`/api/v1/zones/${zoneId}/actuators`);
+    const res = await apiClient.get(`/api/v1/zones/${zoneId}/actuators`, { signal });
     return res.data?.value ?? res.data ?? [];
   },
 
@@ -2080,8 +2151,8 @@ export const supportService = {
   cancelServiceRequest: async (id: string, reason?: string) => (await apiClient.post(`/api/v1/service-requests/${id}/cancel`, { reason })).data,
 
   /** GET /api/v1/farms/{farmId}/tasks — Owner thấy mọi phân công; Farmer chỉ thấy phân công của chính mình. */
-  getTasks: async (farmId: string) => {
-    const res = await apiClient.get(`/api/v1/farms/${farmId}/tasks`);
+  getTasks: async (farmId: string, plantingSeasonId?: string) => {
+    const res = await apiClient.get(`/api/v1/farms/${farmId}/tasks`, { params: plantingSeasonId ? { plantingSeasonId } : undefined });
     return res.data?.value ?? res.data ?? [];
   },
 
@@ -2095,6 +2166,9 @@ export const supportService = {
       requirements?: string;
       dueAtUtc: string;
       farmerIds: string[];
+      /** Vụ trồng (Planned/InProgress) của chính Zone này; bỏ trống = việc chung của Zone. */
+      plantingSeasonId?: string;
+      taskType?: FarmTaskType;
     }
   ) => {
     const res = await apiClient.post(`/api/v1/farms/${farmId}/tasks`, data);
@@ -2109,7 +2183,7 @@ export const supportService = {
   updateTask: async (
     farmId: string,
     taskId: string,
-    data: { action: string; result?: string; failureReason?: string; farmerId?: string; progressPercent?: number; notes?: string; imageUrls?: string[] }
+    data: { action: string; result?: string; failureReason?: string; farmerId?: string; progressPercent?: number; notes?: string; imageUrls?: string[]; harvestedKg?: number; harvestQualityGrade?: string }
   ) => {
     const res = await apiClient.put(`/api/v1/farms/${farmId}/tasks/${taskId}`, data);
     return res.data;
@@ -2131,6 +2205,10 @@ export const supportService = {
   getInventory: async (farmId: string) => {
     const res = await apiClient.get(`/api/v1/farms/${farmId}/inventory`);
     return res.data?.value ?? res.data ?? [];
+  },
+
+  issueTaskMaterial: async (farmId: string, data: { inventoryItemId: string; zoneId: string; taskId: string; quantity: number }) => {
+    await apiClient.post(`/api/v1/farms/${farmId}/inventory/issues`, data);
   },
 
   /** GET /api/v1/farms/{farmId}/inventory/low-stock-alerts */
@@ -2638,6 +2716,25 @@ export const discountService = {
   create: async (data: any): Promise<any> => (await apiClient.post('/api/v1/discount-codes', data)).data?.value,
   update: async (id: string, data: any): Promise<any> => (await apiClient.put(`/api/v1/discount-codes/${id}`, data)).data?.value,
   delete: async (id: string): Promise<any> => (await apiClient.delete(`/api/v1/discount-codes/${id}`)).data?.value,
+};
+
+/** Phiếu xuất kho thiết bị IoT theo Farm: KTV tạo/gửi duyệt (web hoặc mobile), Admin duyệt và hoàn tất (chuyển thiết bị sang kho KTV). */
+export const stockOutService = {
+  getList: async (farmId: string, status?: string) => (await apiClient.get(`/api/v1/farms/${farmId}/stock-outs`, { params: status ? { status } : undefined })).data,
+  getById: async (farmId: string, id: string) => (await apiClient.get(`/api/v1/farms/${farmId}/stock-outs/${id}`)).data,
+  create: async (farmId: string, data: any) => (await apiClient.post(`/api/v1/farms/${farmId}/stock-outs`, data)).data,
+  update: async (farmId: string, id: string, data: any) => (await apiClient.put(`/api/v1/farms/${farmId}/stock-outs/${id}`, data)).data,
+  updateStatus: async (farmId: string, id: string, status: string | number, notes?: string) => (await apiClient.put(`/api/v1/farms/${farmId}/stock-outs/${id}/status`, { status, notes })).data,
+  delete: async (farmId: string, id: string) => (await apiClient.delete(`/api/v1/farms/${farmId}/stock-outs/${id}`)).data,
+};
+/** Phiếu nhập kho thiết bị IoT theo Farm. */
+export const stockInService = {
+  getList: async (farmId: string, status?: string) => (await apiClient.get(`/api/v1/farms/${farmId}/stock-ins`, { params: status ? { status } : undefined })).data,
+  getById: async (farmId: string, id: string) => (await apiClient.get(`/api/v1/farms/${farmId}/stock-ins/${id}`)).data,
+  create: async (farmId: string, data: any) => (await apiClient.post(`/api/v1/farms/${farmId}/stock-ins`, data)).data,
+  update: async (farmId: string, id: string, data: any) => (await apiClient.put(`/api/v1/farms/${farmId}/stock-ins/${id}`, data)).data,
+  updateStatus: async (farmId: string, id: string, status: string | number, notes?: string) => (await apiClient.put(`/api/v1/farms/${farmId}/stock-ins/${id}/status`, { status, notes })).data,
+  delete: async (farmId: string, id: string) => (await apiClient.delete(`/api/v1/farms/${farmId}/stock-ins/${id}`)).data,
 };
 
 export const billService = {

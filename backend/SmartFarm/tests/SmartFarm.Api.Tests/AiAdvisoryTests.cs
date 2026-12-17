@@ -832,6 +832,40 @@ public sealed class AiAdvisoryTests
     }
 
     [Fact]
+    public async Task Schedule_sync_with_another_pump_retires_the_previous_pumps_synced_schedules()
+    {
+        using var factory = new TestApplicationFactory();
+        var fixture = await PrepareActionableContextAsync(factory);
+        var cropId = Guid.Parse("10000000-0000-0000-0000-000000000001");
+        Guid secondPumpId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+            (await db.Crops.SingleAsync(c => c.Id == cropId)).CalendarIrrigationPlan =
+                """{"repeatType":"DAILY","sessions":[{"session":"MORNING","title":"Tưới sáng","startTime":"06:10","durationMinutes":7,"enabled":true}]}""";
+            var deviceId = (await db.DeviceActuators.SingleAsync(x => x.Id == fixture.PumpId)).DeviceId;
+            var second = new DeviceActuator { DeviceId = deviceId, ActuatorType = "WaterPump", RelayChannel = 2, MaxDurationMinutes = 30 };
+            db.DeviceActuators.Add(second);
+            await db.SaveChangesAsync();
+            secondPumpId = second.Id;
+        }
+        using var client = factory.CreateClient();
+        await Login(client, "owner-a@example.com");
+        var url = $"/api/v1/zones/{fixture.ZoneId}/schedules/sync-from-crop";
+
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(url, new { cropId, actuatorId = fixture.PumpId })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(url, new { cropId, actuatorId = secondPumpId })).StatusCode);
+
+        // Chỉ máy bơm đồng bộ sau cùng còn lịch [AutoSync] đang bật; lịch của máy bơm trước đã được lưu trữ, không còn tưới song song.
+        using var verify = factory.Services.CreateScope();
+        var synced = await verify.ServiceProvider.GetRequiredService<SmartFarmDbContext>().ControlSchedules.AsNoTracking()
+            .Where(x => x.ZoneId == fixture.ZoneId && x.Name.StartsWith("[AutoSync]")).ToListAsync();
+        var active = Assert.Single(synced, x => x.ArchivedAtUtc == null);
+        Assert.Equal(secondPumpId, active.ActuatorId);
+        Assert.All(synced.Where(x => x.ActuatorId == fixture.PumpId), x => { Assert.NotNull(x.ArchivedAtUtc); Assert.False(x.IsActive); });
+    }
+
+    [Fact]
     public async Task Schedule_sync_refuses_a_crop_without_an_irrigation_plan_instead_of_inventing_times()
     {
         using var factory = new TestApplicationFactory();

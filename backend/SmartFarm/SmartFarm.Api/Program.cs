@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.OpenApi.Models;
 using SmartFarm.Api.Middleware;
 using SmartFarm.Api.Extensions;
@@ -14,6 +15,7 @@ using SmartFarm.Infrastructure.Persistence;
 using SmartFarm.Infrastructure.Ai.Knowledge;
 using Microsoft.AspNetCore.RateLimiting;
 using System.Threading.RateLimiting;
+using System.Net;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -33,34 +35,51 @@ builder.Services.AddControllers().AddJsonOptions(options =>
     options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter(allowIntegerValues: false)));
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
+if (builder.Environment.IsDevelopment() && builder.Configuration.GetValue<bool>("SimulatedIot:Enabled") &&
+    builder.Configuration.GetValue<decimal?>("SimulatedIot:RainProbabilityPercent") is decimal simulatedRain)
+{
+    if (simulatedRain is < 0 or > 100)
+        throw new InvalidOperationException("SimulatedIot:RainProbabilityPercent must be between 0 and 100.");
+
+    builder.Services.AddSingleton<IAiWeatherProvider>(sp =>
+        new SimulatedWeatherProvider(simulatedRain, sp.GetRequiredService<TimeProvider>()));
+}
 builder.Services.AddSingleton<MqttBrokerHost>();
 builder.Services.AddSingleton<IActuatorCommandTransport>(sp => sp.GetRequiredService<MqttBrokerHost>());
 builder.Services.AddSingleton<IFirmwareOtaTransport>(sp => sp.GetRequiredService<MqttBrokerHost>());
 builder.Services.AddSmartFarmAuthentication(builder.Configuration, builder.Environment);
+var trustedProxy = builder.Configuration["ReverseProxy:TrustedAddress"];
+if (!string.IsNullOrWhiteSpace(trustedProxy))
+{
+    if (!IPAddress.TryParse(trustedProxy, out var proxyAddress))
+        throw new InvalidOperationException("ReverseProxy:TrustedAddress must be an IP address.");
+
+    builder.Services.Configure<ForwardedHeadersOptions>(options =>
+    {
+        options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+        options.ForwardLimit = 1;
+        options.KnownNetworks.Clear();
+        options.KnownProxies.Clear();
+        options.KnownProxies.Add(proxyAddress);
+    });
+}
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-    // Mỗi địa chỉ IP có hạn mức riêng để một client không thể chặn đăng nhập của mọi người khác.
-    options.AddPolicy("LoginPolicy", httpContext =>
+    void AddIpPolicy(string name, int permitLimit) => options.AddPolicy(name, httpContext =>
         RateLimitPartition.GetFixedWindowLimiter(
             httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
             _ => new FixedWindowRateLimiterOptions
             {
-                PermitLimit = 15,
+                PermitLimit = permitLimit,
                 Window = TimeSpan.FromMinutes(1),
                 QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
                 QueueLimit = 0
             }));
-    options.AddPolicy("GatewayHandshakePolicy", httpContext =>
-        RateLimitPartition.GetFixedWindowLimiter(
-            httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-            _ => new FixedWindowRateLimiterOptions
-            {
-                PermitLimit = 10,
-                Window = TimeSpan.FromMinutes(1),
-                QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
-                QueueLimit = 0
-            }));
+    AddIpPolicy("LoginPolicy", 15);
+    AddIpPolicy("RefreshPolicy", 15);
+    AddIpPolicy("PasswordRecoveryPolicy", 15);
+    AddIpPolicy("GatewayHandshakePolicy", 10);
 });
 builder.Services.AddHealthChecks();
 builder.Services.AddEndpointsApiExplorer();
@@ -91,7 +110,18 @@ builder.Services.AddHostedService<ControlAutomationWorker>();
 builder.Services.AddHostedService<MqttBrokerHost>(sp => sp.GetRequiredService<MqttBrokerHost>());
 builder.Services.AddHostedService<GatewayLivenessWorker>();
 builder.Services.AddHostedService<DeviceLivenessWorker>();
+builder.Services.AddSingleton<SimulationMonitorState>();
+builder.Services.AddSingleton(sp =>
+{
+    var monitor = sp.GetRequiredService<SimulationMonitorState>();
+    return new SmartFarm.Infrastructure.TelemetryAlerts.TelemetryReadOptions
+    {
+        AllowSimulation = builder.Configuration.GetValue<bool>("SimulatedIot:Enabled", false),
+        SendsSimulatedParameter = monitor.SendsParameter
+    };
+});
 builder.Services.AddHostedService<SimulatedIotTelemetryWorker>();
+builder.Services.AddHostedService<SimulatedMqttGatewayWorker>();
 builder.Services.AddHostedService<KnowledgeEmbeddingWorker>();
 builder.Services.AddHostedService<FirmwareReleaseReconciliationWorker>();
 builder.Services.AddHostedService<FirmwareJobTimeoutWorker>();
@@ -244,6 +274,7 @@ if (!app.Environment.IsEnvironment("Testing"))
     }
 }
 
+if (!string.IsNullOrWhiteSpace(trustedProxy)) app.UseForwardedHeaders();
 app.UseMiddleware<CorrelationIdMiddleware>();
 app.UseExceptionHandler();
 app.UseStatusCodePages();
@@ -279,6 +310,8 @@ app.MapHealthChecks("/health", new HealthCheckOptions
     }
 }).AllowAnonymous();
 app.MapControllers();
+if (app.Environment.IsDevelopment())
+    app.MapSimulationMonitor();
 
 app.Run();
 

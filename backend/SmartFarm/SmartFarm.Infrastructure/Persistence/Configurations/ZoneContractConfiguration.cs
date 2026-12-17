@@ -11,6 +11,16 @@ internal sealed class ZoneContractConfiguration : IEntityTypeConfiguration<ZoneC
         b.ToTable("ZoneContracts");
         b.HasKey(x => x.Id);
 
+        b.HasOne(x => x.Tenant)
+            .WithMany()
+            .HasForeignKey(x => x.TenantId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        b.HasOne(x => x.CreatedByOwner)
+            .WithMany()
+            .HasForeignKey(x => x.CreatedByOwnerId)
+            .OnDelete(DeleteBehavior.Restrict);
+
         b.HasOne(x => x.Farm)
             .WithMany()
             .HasForeignKey(x => x.FarmId)
@@ -35,6 +45,23 @@ internal sealed class ZoneContractConfiguration : IEntityTypeConfiguration<ZoneC
             .WithOne(x => x.Contract)
             .HasForeignKey(x => x.ContractId)
             .OnDelete(DeleteBehavior.Cascade);
+
+        b.HasIndex(x => new { x.Status, x.EndDate });
+    }
+}
+
+internal sealed class ZoneContractRenewalConfiguration : IEntityTypeConfiguration<ZoneContractRenewal>
+{
+    public void Configure(EntityTypeBuilder<ZoneContractRenewal> b)
+    {
+        b.ToTable("ZoneContractRenewals");
+        b.HasKey(x => x.Id);
+        b.Property(x => x.NewMonthlyRentVnd).HasPrecision(18, 2);
+        b.Property(x => x.RenewalValueVnd).HasPrecision(18, 2);
+        b.HasOne(x => x.CreatedByOwner)
+            .WithMany()
+            .HasForeignKey(x => x.CreatedByOwnerId)
+            .OnDelete(DeleteBehavior.Restrict);
     }
 }
 

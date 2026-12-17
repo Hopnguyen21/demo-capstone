@@ -623,8 +623,22 @@ public sealed class AgricultureDocumentService(
             {
                 document.CropScope = newCropScope;
                 // Nhãn cây của chunk kế thừa từ phạm vi tài liệu.
-                await foreach (var c in db.AgricultureKnowledgeChunks.Where(c => c.DocumentId == document.Id).AsAsyncEnumerable().WithCancellation(ct))
-                    c.CropTags = DetectCrops(c.Content, newCropScope);
+                // Chỉ đọc Id + nội dung: nạp cả thực thể sẽ đọc cột embedding, lỗi khi cột là text (máy chưa cài pgvector).
+                var chunkRows = await db.AgricultureKnowledgeChunks.AsNoTracking()
+                    .Where(c => c.DocumentId == document.Id)
+                    .Select(c => new { c.Id, c.Content })
+                    .ToListAsync(ct);
+                foreach (var row in chunkRows)
+                {
+                    var chunk = db.AgricultureKnowledgeChunks.Local.FirstOrDefault(x => x.Id == row.Id);
+                    if (chunk is null)
+                    {
+                        chunk = new AgricultureKnowledgeChunk { Id = row.Id };
+                        db.AgricultureKnowledgeChunks.Attach(chunk);
+                    }
+                    chunk.CropTags = DetectCrops(row.Content, newCropScope);
+                    db.Entry(chunk).Property(x => x.CropTags).IsModified = true;
+                }
             }
             if (detection is not null) document.MetadataDetectionJson = JsonSerializer.Serialize(detection, DetectionJsonOptions);
 
@@ -767,11 +781,14 @@ public sealed class AgricultureDocumentService(
               $"Thiếu: {string.Join("; ", verification.MissingRequirements)}";
         if (similar.Count > 0)
             reviewNote = $"{NearDuplicateNotePrefix} {string.Join("; ", similar.Select(s => $"\"{s.Title}\" ({s.Similarity:P0})"))}. {reviewNote}";
+        var effectiveTenantId = tenantId == Guid.Empty ? null : tenantId;
+        if (effectiveTenantId.HasValue && !await db.Tenants.AnyAsync(t => t.Id == effectiveTenantId.Value, ct))
+            throw new ResourceNotFoundException("Tenant không tồn tại.");
         var doc = new AgricultureDocument
         {
             Title = title, FileName = fileName, FileType = fileType, ContentText = text,
             AuthorOrganization = author, Category = category, CropScope = CropNames.NormalizeScope(cropScope),
-            Version = version, TenantId = tenantId, IsPublic = isPublic, DocumentType = documentType,
+            Version = version, TenantId = effectiveTenantId, IsPublic = isPublic, DocumentType = documentType,
             // Chủ đề khai báo (nếu có). Chủ đề nhận diện từ nội dung nằm trong MetadataDetectionJson, chỉ là gợi ý.
             Topics = TopicClassifier.NormalizeTopics([category, .. topics ?? []]),
             ContentHash = contentHash,

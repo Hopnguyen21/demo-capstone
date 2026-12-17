@@ -1,3 +1,4 @@
+using SmartFarm.Domain.Enums;
 using SmartFarm.Application.Features.CropGrowth;
 
 namespace SmartFarm.Application.Common.Interfaces;
@@ -29,7 +30,15 @@ public interface ICropGrowthService
     Task<BulkCreateSeasonsResult> BulkCreateSeasonsAsync(Guid userId, Guid tenantId, BulkCreateSeasonsCommand command, CancellationToken cancellationToken);
     Task<PlantingSeasonView> CreateSeasonAsync(Guid userId, Guid tenantId, Guid zoneId, CreatePlantingSeasonCommand command, CancellationToken cancellationToken);
     Task<PlantingSeasonView> GetSeasonAsync(Guid userId, Guid tenantId, Guid zoneId, Guid seasonId, CancellationToken cancellationToken);
+    /// <summary>Tự chuyển giai đoạn của các vụ đang canh tác theo số ngày (chỉ tiến). Trả về số vụ đã chuyển.</summary>
+    Task<int> AdvanceSeasonStagesByDayAsync(DateTime nowUtc, CancellationToken cancellationToken);
+    Task<SeasonActivityView> GetSeasonActivityAsync(Guid userId, Guid tenantId, Guid zoneId, Guid seasonId, SeasonActivityCategory? category, FarmTaskType? taskType, int offset, int limit, CancellationToken cancellationToken, IReadOnlyCollection<SeasonActivityCategory>? excludeCategories = null);
+    Task<SeasonActivityView> GetSeasonActivityPilotAsync(Guid userId, Guid tenantId, Guid zoneId, Guid seasonId, SeasonActivityCategory? category, FarmTaskType? taskType, int offset, int limit, string? cursor, CancellationToken cancellationToken);
     Task<PlantingSeasonView> TransitionStageAsync(Guid userId, Guid tenantId, Guid zoneId, Guid seasonId, TransitionStageCommand command, CancellationToken cancellationToken);
     Task<PlantingSeasonView> CloseSeasonAsync(Guid userId, Guid tenantId, Guid zoneId, Guid seasonId, CloseSeasonCommand command, CancellationToken cancellationToken);
+    Task<SeasonHarvestView> GetSeasonHarvestsAsync(Guid userId, Guid tenantId, Guid zoneId, Guid seasonId, CancellationToken cancellationToken);
+    Task<SeasonHarvestView> AddSeasonHarvestAsync(Guid userId, Guid tenantId, Guid zoneId, Guid seasonId, SaveSeasonHarvestCommand command, CancellationToken cancellationToken);
+    Task<SeasonHarvestView> UpdateSeasonHarvestAsync(Guid userId, Guid tenantId, Guid zoneId, Guid seasonId, Guid batchId, SaveSeasonHarvestCommand command, CancellationToken cancellationToken);
+    Task<SeasonHarvestView> DeleteSeasonHarvestAsync(Guid userId, Guid tenantId, Guid zoneId, Guid seasonId, Guid batchId, CancellationToken cancellationToken);
     Task<PlantingSeasonView> RecordSeasonYieldAsync(Guid userId, Guid tenantId, Guid zoneId, Guid seasonId, RecordSeasonYieldCommand command, CancellationToken cancellationToken);
 }
