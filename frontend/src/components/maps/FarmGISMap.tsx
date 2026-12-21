@@ -46,21 +46,34 @@ export const FarmGISMap: React.FC<{
   onSelectZone?: (id: string) => void;
   allowDragNodes?: boolean;
 }> = ({ height = '450px', selectedZoneId, onSelectZone, allowDragNodes = true }) => {
-  const { farms } = useAuth();
+  const { farms, zones, selectedFarmId } = useAuth();
   const [mapType, setMapType] = useState<'osm' | 'street' | 'satellite'>('osm');
   const [fitKey, setFitKey] = useState(0);
   const [nodesList, setNodesList] = useState<SensorNode[]>([]);
   const [gatewaysList, setGatewaysList] = useState<Gateway[]>([]);
 
-  useEffect(() => {
-    deviceService.getGateways().then(res => {
-      if (res && res.length > 0) setGatewaysList(res);
-    }).catch(() => {});
+  const activeFarmId = selectedFarmId || farms[0]?.farmId || '';
+  const activeZoneId = selectedZoneId || zones.find(z => z.farmId === activeFarmId)?.zoneId || zones[0]?.zoneId || '';
 
-    deviceService.getNodes().then(res => {
-      if (res && res.length > 0) setNodesList(res);
-    }).catch(() => {});
-  }, []);
+  useEffect(() => {
+    let cancelled = false;
+    if (activeFarmId) {
+      deviceService.getGateways(activeFarmId).then(res => {
+        if (!cancelled && Array.isArray(res)) setGatewaysList(res);
+      }).catch(() => {});
+    } else {
+      setGatewaysList([]);
+    }
+
+    if (activeZoneId) {
+      deviceService.getNodes(activeZoneId).then(res => {
+        if (!cancelled && Array.isArray(res)) setNodesList(res);
+      }).catch(() => {});
+    } else {
+      setNodesList([]);
+    }
+    return () => { cancelled = true; };
+  }, [activeFarmId, activeZoneId]);
 
   const farm = farms[0];
   const center: [number, number] = farm?.center || [11.9404, 108.4583];

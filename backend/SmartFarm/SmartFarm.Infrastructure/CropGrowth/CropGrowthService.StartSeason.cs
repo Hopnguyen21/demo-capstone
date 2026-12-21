@@ -19,12 +19,15 @@ internal sealed partial class CropGrowthService
         if (await dbContext.PlantingSeasons.AnyAsync(x => x.ZoneId == zoneId && x.Status == PlantingSeasonStatus.InProgress, ct))
             throw new ResourceConflictException("Zone đã có vụ đang canh tác. Hãy kết thúc vụ hiện tại trước.");
         var zone = await dbContext.Zones.Include(x => x.Field).ThenInclude(x => x.Farm).SingleAsync(x => x.Id == zoneId, ct);
+        if (zone.Status == ZoneStatus.Archived || zone.ArchivedAtUtc.HasValue)
+            throw new ResourceConflictException("Zone đã lưu trữ nên không thể tạo hoặc bắt đầu vụ trồng.");
         var today = HarvestBatches.FarmToday(zone.Field.Farm.TimeZone, DateTime.UtcNow);
         if (season.StartDate > today) throw new ResourceConflictException("Chưa đến ngày bắt đầu vụ dự kiến.");
         if (season.ExpectedEndDate < today) throw new ResourceConflictException("Vụ dự kiến đã quá ngày kết thúc; hãy tạo vụ với thời gian phù hợp.");
         var profile = await ProfileWithScheduleQuery().SingleAsync(x => x.Id == season.GrowthProfileId && (x.TenantId == null || x.TenantId == tenantId), ct);
         if (profile.CropId != season.CropId || profile.VarietyId != season.VarietyId) throw new ResourceConflictException("Hồ sơ không khớp cây và giống của vụ.");
-        if (profile.TenantId == null)
+        var isSharedProfile = profile.TenantId == null || await dbContext.PlantingSeasons.AnyAsync(x => x.Id != season.Id && x.GrowthProfileId == profile.Id, ct);
+        if (isSharedProfile)
         {
             profile = Clone(profile, userId, tenantId, $"{profile.Name[..Math.Min(profile.Name.Length, 100)]} · {Guid.NewGuid():N}", profile.Description, false);
             dbContext.GrowthProfiles.Add(profile);

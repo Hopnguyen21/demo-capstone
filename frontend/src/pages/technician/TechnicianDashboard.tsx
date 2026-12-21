@@ -14,17 +14,23 @@ export const TechnicianDashboard: React.FC = () => {
   const [nodes, setNodes] = useState<SensorNode[]>([]);
 
   useEffect(() => {
-    supportService.getServiceRequests().then(data => {
-      if (Array.isArray(data)) setRequests(data);
+    let cancelled = false;
+    supportService.getServiceRequests().then(async data => {
+      if (cancelled || !Array.isArray(data)) return;
+      setRequests(data);
+      const uniqueFarmIds = Array.from(new Set(data.map(r => r.farmId).filter((id): id is string => Boolean(id))));
+      const uniqueZoneIds = Array.from(new Set(data.map(r => r.zoneId).filter((id): id is string => Boolean(id))));
+      const [gwLists, nodeLists] = await Promise.all([
+        Promise.all(uniqueFarmIds.map(fid => deviceService.getGateways(fid).catch(() => []))),
+        Promise.all(uniqueZoneIds.map(zid => deviceService.getNodes(zid).catch(() => []))),
+      ]);
+      if (cancelled) return;
+      const dedupGateways = Array.from(new Map(gwLists.flat().map((g: any) => [g.gatewayId || g.id, g])).values());
+      const dedupNodes = Array.from(new Map(nodeLists.flat().map((n: any) => [n.deviceId || n.nodeId || n.id, n])).values());
+      setGateways(dedupGateways);
+      setNodes(dedupNodes);
     }).catch(err => console.error(err));
-
-    deviceService.getGateways().then(data => {
-      if (Array.isArray(data)) setGateways(data);
-    }).catch(err => console.error(err));
-
-    deviceService.getNodes().then(data => {
-      if (Array.isArray(data)) setNodes(data);
-    }).catch(err => console.error(err));
+    return () => { cancelled = true; };
   }, []);
 
   const weakSignalNodes = nodes.filter(n => typeof n.rssi === 'number' && n.rssi < -90);

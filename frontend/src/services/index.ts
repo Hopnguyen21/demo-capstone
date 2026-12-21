@@ -911,10 +911,9 @@ export const farmingSeasonService = {
 
 export const deviceService = {
   /** GET /api/v1/farms/{farmId}/gateways */
-  getGateways: async (farmId?: string) => {
+  getGateways: async (farmId: string) => {
     if (!farmId) return [];
-    const target = farmId;
-    const res = await apiClient.get(`/api/v1/farms/${target}/gateways`);
+    const res = await apiClient.get(`/api/v1/farms/${farmId}/gateways`);
     return res.data?.value ?? res.data ?? [];
   },
   assignGatewayToDeploymentRequest: async (requestId: string, gatewayId: string) => {
@@ -1003,7 +1002,7 @@ export const deviceService = {
   activateGatewayEnrollment: async (enrollmentId: string, body: { frequencyBand: string }) => (await apiClient.post(`/api/v1/gateway-enrollment/${enrollmentId}/activate`, body)).data,
 
   /** GET /api/v1/zones/{zoneId}/devices or /nodes */
-  getNodes: async (zoneId?: string) => {
+  getNodes: async (zoneId: string) => {
     if (!zoneId) return [];
     try {
       const url = `/api/v1/zones/${zoneId}/devices`;
@@ -1099,6 +1098,7 @@ export const deviceService = {
 
   /** GET /api/v1/zones/{zoneId}/sensors -> derived from zone devices */
   getSensors: async (zoneId?: string) => {
+    if (!zoneId) return [];
     try {
       const devices = await deviceService.getNodes(zoneId);
       // API trả danh sách cảm biến của node dưới dạng mảng tên loại (ví dụ "Temperature"), không phải object.
@@ -1125,6 +1125,7 @@ export const deviceService = {
 
   /** GET /api/v1/zones/{zoneId}/actuators -> derived from zone devices */
   getActuators: async (zoneId?: string) => {
+    if (!zoneId) return [];
     try {
       const devices = await deviceService.getNodes(zoneId);
       const allActuators = devices.flatMap((d: any) =>
@@ -1209,27 +1210,27 @@ export const telemetryService = {
       zoneId: raw?.zoneId ?? raw?.ZoneId ?? zoneId,
       devices: Array.isArray(devices)
         ? devices.map((device: any) => {
-            const metrics = device?.metrics ?? device?.Metrics ?? [];
-            return {
-              ...device,
-              deviceId: device?.deviceId ?? device?.DeviceId,
-              hardwareAddress: device?.hardwareAddress ?? device?.HardwareAddress,
-              status: device?.status ?? device?.Status,
-              batteryLevel: device?.batteryLevel ?? device?.BatteryLevel,
-              rssi: device?.rssi ?? device?.Rssi,
-              metrics: Array.isArray(metrics)
-                ? metrics.map((metric: any) => ({
-                    ...metric,
-                    parameterCode: metric?.parameterCode ?? metric?.ParameterCode,
-                    value: metric?.value ?? metric?.Value,
-                    unit: metric?.unit ?? metric?.Unit,
-                    capturedAtUtc: metric?.capturedAtUtc ?? metric?.CapturedAtUtc,
-                    receivedAtUtc: metric?.receivedAtUtc ?? metric?.ReceivedAtUtc,
-                    isFresh: metric?.isFresh ?? metric?.IsFresh,
-                  }))
-                : [],
-            };
-          })
+          const metrics = device?.metrics ?? device?.Metrics ?? [];
+          return {
+            ...device,
+            deviceId: device?.deviceId ?? device?.DeviceId,
+            hardwareAddress: device?.hardwareAddress ?? device?.HardwareAddress,
+            status: device?.status ?? device?.Status,
+            batteryLevel: device?.batteryLevel ?? device?.BatteryLevel,
+            rssi: device?.rssi ?? device?.Rssi,
+            metrics: Array.isArray(metrics)
+              ? metrics.map((metric: any) => ({
+                ...metric,
+                parameterCode: metric?.parameterCode ?? metric?.ParameterCode,
+                value: metric?.value ?? metric?.Value,
+                unit: metric?.unit ?? metric?.Unit,
+                capturedAtUtc: metric?.capturedAtUtc ?? metric?.CapturedAtUtc,
+                receivedAtUtc: metric?.receivedAtUtc ?? metric?.ReceivedAtUtc,
+                isFresh: metric?.isFresh ?? metric?.IsFresh,
+              }))
+              : [],
+          };
+        })
         : [],
     };
   },
@@ -1245,14 +1246,14 @@ export const telemetryService = {
       hasFreshTelemetry: raw?.hasFreshTelemetry ?? raw?.HasFreshTelemetry,
       metrics: Array.isArray(metrics)
         ? metrics.map((metric: any) => ({
-            ...metric,
-            parameterCode: metric?.parameterCode ?? metric?.ParameterCode,
-            value: metric?.value ?? metric?.Value,
-            unit: metric?.unit ?? metric?.Unit,
-            capturedAtUtc: metric?.capturedAtUtc ?? metric?.CapturedAtUtc,
-            receivedAtUtc: metric?.receivedAtUtc ?? metric?.ReceivedAtUtc,
-            isFresh: metric?.isFresh ?? metric?.IsFresh,
-          }))
+          ...metric,
+          parameterCode: metric?.parameterCode ?? metric?.ParameterCode,
+          value: metric?.value ?? metric?.Value,
+          unit: metric?.unit ?? metric?.Unit,
+          capturedAtUtc: metric?.capturedAtUtc ?? metric?.CapturedAtUtc,
+          receivedAtUtc: metric?.receivedAtUtc ?? metric?.ReceivedAtUtc,
+          isFresh: metric?.isFresh ?? metric?.IsFresh,
+        }))
         : [],
     };
   },
@@ -1323,10 +1324,9 @@ export const alertService = {
   },
 
   /** Alias for legacy getAlerts calls */
-  getAlerts: async (farmId?: string) => {
+  getAlerts: async (farmId: string) => {
     if (!farmId) return [];
-    const target = farmId;
-    return alertService.getFarmAlerts(target);
+    return alertService.getFarmAlerts(farmId);
   },
 
   /** GET /api/v1/alerts/{alertId} */
@@ -1523,14 +1523,14 @@ export const controlService = {
 
     const res = await apiClient.post(
       `/api/v1/zones/${zoneId}/actuators/${actuatorId}/command`,
-        {
-          action,
-          durationSeconds: action === "TurnOff" ? 1 : (durationMinutesOrSeconds ?? 15) * 60,
-          overrideActiveSchedules,
-          idempotencyKey: `${actuatorId}-${Date.now()}`,
-          notes: 'Manual command from SmartFarm dashboard',
-        }
-      );
+      {
+        action,
+        durationSeconds: action === "TurnOff" ? 1 : (durationMinutesOrSeconds ?? 15) * 60,
+        overrideActiveSchedules,
+        idempotencyKey: `${actuatorId}-${Date.now()}`,
+        notes: 'Manual command from SmartFarm dashboard',
+      }
+    );
     return res.data;
   },
 
@@ -1560,8 +1560,8 @@ export const controlService = {
         triggerSource: ({ Manual: 'MANUAL', Schedule: 'SCHEDULE', AutoRule: 'AUTO_RULE' } as Record<string, string>)[command.triggerSource] ?? command.triggerSource,
         executionStatus: command.errorCode === 'SCHEDULE_SKIPPED' ? 'SKIPPED'
           : ['Pending', 'Sent'].includes(command.status) ? 'PENDING'
-          : command.status === 'Acknowledged' || (command.status === 'Cancelled' && command.action === 'TurnOff') ? 'SUCCESS'
-          : command.status === 'Cancelled' ? 'CANCELLED' : 'FAILED',
+            : command.status === 'Acknowledged' || (command.status === 'Cancelled' && command.action === 'TurnOff') ? 'SUCCESS'
+              : command.status === 'Cancelled' ? 'CANCELLED' : 'FAILED',
       }));
     } catch {
       return [];

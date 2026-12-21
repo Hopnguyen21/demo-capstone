@@ -81,6 +81,7 @@ const toYieldInfo = (season: any, fallbackCrop?: string) => {
   return {
     seasonId: season.plantingSeasonId || season.seasonId,
     seasonName: season.name || season.seasonName || undefined,
+    startDate: season.startDate || undefined,
     actualYieldKg: season.actualYieldKg ?? undefined,
     harvestDate: season.actualEndDate || undefined,
     cropName: season.cropName || fallbackCrop || '',
@@ -132,6 +133,7 @@ export const FarmsPage: React.FC = () => {
   const [zoneYieldMap, setZoneYieldMap] = useState<Record<string, {
     seasonId?: string;
     seasonName?: string;
+    startDate?: string;
     actualYieldKg?: number;
     harvestDate?: string;
     cropName?: string;
@@ -154,17 +156,20 @@ export const FarmsPage: React.FC = () => {
 
   const loadData = async () => {
     try {
-      const [fData, fdData, zData, nData, farmerList, contractsData, batchesData, cropData, srsData] = await Promise.all([
+      const [fData, fdData, zData, farmerList, contractsData, batchesData, cropData, srsData] = await Promise.all([
         farmService.getFarms().catch(err => { console.warn('farmService.getFarms error:', err); return []; }),
         fieldService.getFields().catch(err => { console.warn('fieldService.getFields error:', err); return []; }),
         zoneService.getZones().catch(err => { console.warn('zoneService.getZones error:', err); return []; }),
-        deviceService.getNodes().catch(err => { console.warn('deviceService.getNodes error:', err); return []; }),
         userService.getFarmers().catch(err => { console.warn('userService.getFarmers error:', err); return []; }),
         zoneContractService.getAllContracts().catch(err => { console.warn('zoneContractService.getAllContracts error:', err); return []; }),
         seasonService.getAllPlantingBatches().catch(err => { console.warn('seasonService.getAllPlantingBatches error:', err); return []; }),
         cropService.getCrops().catch(err => { console.warn('cropService.getCrops error:', err); return []; }),
         supportService.getServiceRequests().catch(err => { console.warn('supportService.getServiceRequests error:', err); return []; }),
       ]);
+      const farmDevLists = Array.isArray(fData) && fData.length > 0
+        ? await Promise.all(fData.map((f: any) => deviceService.getFarmDevices(f.farmId).catch(() => [])))
+        : [];
+      const nData = farmDevLists.flat();
       if (Array.isArray(fData)) setFarms(fData);
       if (Array.isArray(fdData)) setFields(fdData);
       if (Array.isArray(zData)) {
@@ -345,7 +350,10 @@ export const FarmsPage: React.FC = () => {
 
       // Gateway phục vụ Zone: chỉ dùng để hiển thị trạng thái và cấu hình vận hành;
       // không cho đổi quan hệ Gateway–Node tại màn hình này.
-      deviceService.getGateways(selectedFarm?.farmId).then(async (items: any[]) => {
+      const gwFarmId = selectedZone.farmId || selectedFarm?.farmId;
+      if (!gwFarmId) {
+        setSelectedZoneGateway(null);
+      } else deviceService.getGateways(gwFarmId).then(async (items: any[]) => {
         const gateways = Array.isArray(items) ? items : [];
         const zoneNodes = await deviceService.getNodes(zid).catch(() => []);
         const gateway = gateways.find((g: any) =>
@@ -3802,6 +3810,7 @@ export const FarmsPage: React.FC = () => {
           zoneId={selectedZone.zoneId}
           seasonId={zoneYieldMap[selectedZone.zoneId]!.seasonId!}
           seasonName={zoneYieldMap[selectedZone.zoneId]?.seasonName}
+          startDate={zoneYieldMap[selectedZone.zoneId]?.startDate}
           zoneName={selectedZone.name}
           areaM2={Number(selectedZone.areaM2) || null}
           canCloseSeason

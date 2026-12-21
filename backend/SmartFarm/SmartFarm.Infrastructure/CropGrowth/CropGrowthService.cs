@@ -356,6 +356,15 @@ public async Task<GrowthProfileView> CreateProfileAsync(Guid userId, Guid? tenan
         if (command.FarmingSeasonId.HasValue && await dbContext.PlantingSeasons.AnyAsync(x => x.ZoneId == zoneId && x.FarmingSeasonId == command.FarmingSeasonId && x.Status != PlantingSeasonStatus.Cancelled, ct))
             throw new ResourceConflictException("Zone đã thuộc mùa vụ này.");
         var zone = await dbContext.Zones.SingleAsync(x => x.Id == zoneId, ct);
+        if (zone.Status == ZoneStatus.Archived || zone.ArchivedAtUtc.HasValue)
+            throw new ResourceConflictException("Zone đã lưu trữ nên không thể tạo hoặc bắt đầu vụ trồng.");
+        var latestCompletedEnd = await dbContext.PlantingSeasons.AsNoTracking()
+            .Where(x => x.ZoneId == zoneId && x.Status == PlantingSeasonStatus.Completed && x.ActualEndDate != null)
+            .OrderByDescending(x => x.ActualEndDate)
+            .Select(x => x.ActualEndDate)
+            .FirstOrDefaultAsync(ct);
+        if (latestCompletedEnd.HasValue && command.StartDate < latestCompletedEnd.Value)
+            throw new RequestValidationException(nameof(command.StartDate), $"Ngày bắt đầu vụ mới ({command.StartDate:dd/MM/yyyy}) không được trước ngày kết thúc của vụ đã hoàn thành gần nhất ({latestCompletedEnd.Value:dd/MM/yyyy}).");
         // Chỉ coi là khác cây khi khác loài cây, hoặc cả hai cùng nêu giống mà giống khác nhau. Vụ dùng hồ sơ chung của cây (không nêu giống) không mâu thuẫn với giống của Zone.
         var conflicts = zone.CropId != command.CropId || (zone.CropVarietyId.HasValue && command.VarietyId.HasValue && zone.CropVarietyId != command.VarietyId);
         var fillsVariety = zone.CropId == command.CropId && !zone.CropVarietyId.HasValue && command.VarietyId.HasValue;

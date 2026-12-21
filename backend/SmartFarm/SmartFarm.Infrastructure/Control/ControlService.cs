@@ -21,7 +21,9 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
         await EnsureZoneReadAsync(userId, tenantId, zoneId, ct);
         var items = await db.DeviceActuators
             .Include(x => x.Device)
-            .Where(x => x.Device.ZoneId == zoneId)
+            .Where(x => x.Device.ZoneId == zoneId
+                && x.Device.Status != DeviceStatus.Decommissioned
+                && x.Device.DecommissionedAtUtc == null)
             .OrderBy(x => x.RelayChannel)
             .ToListAsync(ct);
         var now = clock.GetUtcNow().UtcDateTime;
@@ -626,7 +628,8 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
                 var cron = CronSpec.Parse(schedule.CronExpression);
                 var timeZone = schedule.Zone.Field.Farm.TimeZone;
                 var actuator = await db.DeviceActuators.AsNoTracking().Include(x => x.Device)
-                    .SingleOrDefaultAsync(x => x.Id == schedule.ActuatorId && x.Device.ZoneId == schedule.ZoneId, ct);
+                    .SingleOrDefaultAsync(x => x.Id == schedule.ActuatorId && x.Device.ZoneId == schedule.ZoneId
+                        && x.Device.Status != DeviceStatus.Decommissioned && x.Device.DecommissionedAtUtc == null, ct);
                 if (actuator is null)
                 {
                     if (schedule.ArchivedAtUtc == null)
@@ -828,7 +831,8 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
             if (await HasActiveManualAsync(zoneId, now, ct)) continue;
 
             var actuator = await db.DeviceActuators.Include(x => x.Device)
-                .SingleOrDefaultAsync(x => x.Id == rule.ActionActuatorId && x.Device.ZoneId == zoneId, ct);
+                .SingleOrDefaultAsync(x => x.Id == rule.ActionActuatorId && x.Device.ZoneId == zoneId
+                    && x.Device.Status != DeviceStatus.Decommissioned && x.Device.DecommissionedAtUtc == null, ct);
             if (actuator is null) continue;
             var duration = rule.ActuatorAction == ActuatorCommandAction.TurnOff ? 1 : rule.ActionDurationSeconds;
             if (rule.ActuatorAction == ActuatorCommandAction.TurnOn &&
@@ -1019,7 +1023,7 @@ public sealed class ControlService(SmartFarmDbContext db, IActuatorCommandTransp
             .FirstOrDefaultAsync(ct);
     private async Task EnsureZoneControlAsync(Guid userId, Guid tenantId, Guid zoneId, CancellationToken ct) { await EnsureZoneReadAsync(userId, tenantId, zoneId, ct); var user = await db.AppUsers.AsNoTracking().SingleAsync(x => x.Id == userId, ct); if (user.Role == UserRole.Farmer && !await db.UserZoneAccesses.AnyAsync(x => x.AppUserId == userId && x.ZoneId == zoneId && x.CanControl, ct)) throw new AuthorizationException("Farmer does not have control permission for this Zone."); }
     private async Task<Zone> ZoneAsync(Guid zoneId, Guid tenantId, CancellationToken ct) => await db.Zones.Include(x => x.Field).ThenInclude(x => x.Farm).SingleOrDefaultAsync(x => x.Id == zoneId && x.Field.Farm.TenantId == tenantId, ct) ?? throw new ResourceNotFoundException("Zone was not found.");
-    private async Task<DeviceActuator> ActuatorAsync(Guid zoneId, Guid actuatorId, CancellationToken ct) => await db.DeviceActuators.Include(x => x.Device).SingleOrDefaultAsync(x => x.Id == actuatorId && x.Device.ZoneId == zoneId, ct) ?? throw new ResourceNotFoundException("Actuator was not found in this Zone.");
+    private async Task<DeviceActuator> ActuatorAsync(Guid zoneId, Guid actuatorId, CancellationToken ct) => await db.DeviceActuators.Include(x => x.Device).SingleOrDefaultAsync(x => x.Id == actuatorId && x.Device.ZoneId == zoneId && x.Device.Status != DeviceStatus.Decommissioned && x.Device.DecommissionedAtUtc == null, ct) ?? throw new ResourceNotFoundException("Actuator was not found in this Zone.");
     private async Task<ControlSchedule> ScheduleAsync(Guid zoneId, Guid id, CancellationToken ct) => await db.ControlSchedules.SingleOrDefaultAsync(x => x.Id == id && x.ZoneId == zoneId && x.ArchivedAtUtc == null, ct) ?? throw new ResourceNotFoundException("Schedule was not found.");
     private async Task<AutoControlRule> RuleAsync(Guid zoneId, Guid id, CancellationToken ct) => await db.AutoControlRules.SingleOrDefaultAsync(x => x.Id == id && x.ZoneId == zoneId && x.ArchivedAtUtc == null, ct) ?? throw new ResourceNotFoundException("Auto Rule was not found.");
     private async Task<ActuatorCommand> CommandAsync(Guid zoneId, Guid id, CancellationToken ct) => await db.ActuatorCommands.Include(x => x.Events).SingleOrDefaultAsync(x => x.Id == id && x.ZoneId == zoneId, ct) ?? throw new ResourceNotFoundException("Command was not found.");

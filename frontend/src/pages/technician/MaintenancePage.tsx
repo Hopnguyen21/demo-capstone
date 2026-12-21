@@ -2,20 +2,25 @@ import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect } from 'react';
 import { ServiceRequest } from '../../types';
 import { supportService, deviceService } from '../../services';
+import { extractApiError } from '../../services/api';
 import { ZoneNodeMapperModal } from '../../components/control/ZoneNodeMapperModal';
 import { FieldSurveyReportModal } from '../../components/reports/FieldSurveyReportModal';
 import { StatusBadge, Button, Modal, Input } from '../../components/ui/BaseUI';
-import { Wrench, RefreshCw, CheckCircle2, ArrowRight, MapPin, CheckSquare, Layers, Lock, Building2, FileText } from 'lucide-react';
+import { Wrench, RefreshCw, CheckCircle2, AlertTriangle, ArrowRight, MapPin, CheckSquare, Layers, Lock, Building2, FileText } from 'lucide-react';
 
 export const MaintenancePage: React.FC = () => {
   const [requests, setRequests] = useState<ServiceRequest[]>([]);
   const [nodes, setNodes] = useState<any[]>([]);
+  const [farmDevices, setFarmDevices] = useState<any[]>([]);
   const [selectedRequestForMapper, setSelectedRequestForMapper] = useState<ServiceRequest | null>(null);
   const [selectedRequestForSurvey, setSelectedRequestForSurvey] = useState<ServiceRequest | null>(null);
   const [isHotSwapOpen, setIsHotSwapOpen] = useState(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [hotSwapError, setHotSwapError] = useState<string | null>(null);
 
   const [hotSwapOldNode, setHotSwapOldNode] = useState<string>('');
+  const [hotSwapNewDeviceId, setHotSwapNewDeviceId] = useState<string>('');
   const [hotSwapNewSerial, setHotSwapNewSerial] = useState<string>('');
   const [hotSwapTargetReq, setHotSwapTargetReq] = useState<string>('');
   const [isSubmittingHotSwap, setIsSubmittingHotSwap] = useState<boolean>(false);
@@ -23,11 +28,25 @@ export const MaintenancePage: React.FC = () => {
   const loadRequests = async () => {
     try {
       const data = await supportService.getServiceRequests();
-      if (Array.isArray(data)) setRequests(data);
-      const nodeData = await deviceService.getNodes();
-      if (Array.isArray(nodeData)) setNodes(nodeData);
+      const list = Array.isArray(data) ? data : [];
+      setRequests(list);
+      const maint = list.filter(r => {
+        const t = String(r.requestType || '').toUpperCase();
+        return t === 'MAINTENANCE' || t === 'REPAIR' || t === 'REPLACEMENT';
+      });
+      const uniqueZoneIds = Array.from(new Set(maint.map(r => r.zoneId).filter((id): id is string => Boolean(id))));
+      const uniqueFarmIds = Array.from(new Set(maint.map(r => r.farmId).filter((id): id is string => Boolean(id))));
+      const [zoneNodeLists, farmDevLists] = await Promise.all([
+        Promise.all(uniqueZoneIds.map(zid => deviceService.getNodes(zid).catch(() => []))),
+        Promise.all(uniqueFarmIds.map(fid => deviceService.getFarmDevices(fid).catch(() => []))),
+      ]);
+      const dedupNodes = Array.from(new Map(zoneNodeLists.flat().map((n: any) => [n.deviceId || n.nodeId || n.id, n])).values());
+      const dedupFarmDevs = Array.from(new Map(farmDevLists.flat().map((d: any) => [d.deviceId || d.id, d])).values());
+      setNodes(dedupNodes);
+      setFarmDevices(dedupFarmDevs);
     } catch (err) {
       console.error('Failed to load requests:', err);
+      setErrorMsg(`Không tải được danh sách yêu cầu bảo trì: ${extractApiError(err)}`);
     }
   };
 
@@ -50,65 +69,94 @@ export const MaintenancePage: React.FC = () => {
     return r.status === statusFilter;
   });
 
+  const activeHotSwapReq = requests.find(r => r.serviceRequestId === (hotSwapTargetReq || maintenanceRequests[0]?.serviceRequestId));
+  const candidateOldNodes = activeHotSwapReq?.zoneId
+    ? nodes.filter((n: any) => !n.zoneId || n.zoneId === activeHotSwapReq.zoneId)
+    : nodes;
+  const candidateReplacementDevices = farmDevices.filter((d: any) => {
+    const id = d.deviceId || d.id;
+    const oldId = hotSwapOldNode || candidateOldNodes[0]?.deviceId || candidateOldNodes[0]?.nodeId || candidateOldNodes[0]?.id;
+    if (!id || id === oldId) return false;
+    return !activeHotSwapReq?.farmId || !d.farmId || d.farmId === activeHotSwapReq.farmId;
+  });
+
   const handleExecuteHotSwap = async () => {
-    if (!hotSwapNewSerial.trim()) {
-      alert('Vui lòng nhập mã Serial Number của thiết bị mới.');
+    setHotSwapError(null);
+    const targetReqId = hotSwapTargetReq || maintenanceRequests[0]?.serviceRequestId;
+    if (!targetReqId) {
+      setHotSwapError('Chưa có yêu cầu bảo trì hợp lệ để thực hiện Hot-Swap.');
       return;
     }
+    const req = requests.find(r => r.serviceRequestId === targetReqId);
+    const zoneId = req?.zoneId;
+    const oldDev = hotSwapOldNode || candidateOldNodes[0]?.deviceId || candidateOldNodes[0]?.nodeId || candidateOldNodes[0]?.id;
+    const newDev = hotSwapNewDeviceId.trim();
+    if (!zoneId || !oldDev) {
+      setHotSwapError('Chưa có Zone hoặc Node cần thay thế hợp lệ.');
+      return;
+    }
+    if (!newDev) {
+      setHotSwapError('Vui lòng chọn hoặc nhập mã thiết bị thay thế mới (Replacement Device ID).');
+      return;
+    }
+    if (newDev === oldDev) {
+      setHotSwapError('Thiết bị thay thế mới không được trùng với thiết bị cũ cần thay.');
+      return;
+    }
+
+    const noteText = hotSwapNewSerial.trim()
+      ? `Hot-swap 1-đổi-1 (Serial mới: ${hotSwapNewSerial.trim()})`
+      : 'Hot-swap 1-đổi-1 thực hiện bởi Kỹ thuật viên';
+
     setIsSubmittingHotSwap(true);
     try {
-      const targetReqId = hotSwapTargetReq || maintenanceRequests[0]?.serviceRequestId;
-      if (!targetReqId) throw new Error('Chưa có yêu cầu bảo trì hợp lệ để thực hiện Hot-Swap.');
-      const req = requests.find(r => r.serviceRequestId === targetReqId);
-      const zoneId = req?.zoneId;
-      const oldDev = hotSwapOldNode || nodes[0]?.deviceId || nodes[0]?.id;
-      if (!zoneId || !oldDev) throw new Error('Chưa có Zone hoặc Node thật để thực hiện Hot-Swap.');
-
-      try {
-        await supportService.replaceDevice(targetReqId, oldDev, `Hot-swap 1-đổi-1 cho thiết bị mới serial ${hotSwapNewSerial}`);
-      } catch {
-        await supportService.hotSwapDevice(zoneId, oldDev, oldDev, targetReqId, `Hot-swap SN: ${hotSwapNewSerial}`);
-      }
-
+      await supportService.hotSwapDevice(zoneId, oldDev, newDev, targetReqId, noteText);
       await loadRequests();
       setIsHotSwapOpen(false);
+      setHotSwapNewDeviceId('');
       setHotSwapNewSerial('');
-      setSuccessMsg(`✅ Đã thực hiện quy trình Hot-Swap 1-đổi-1 thành công cho thiết bị [${hotSwapNewSerial}]!`);
+      setHotSwapError(null);
+      setSuccessMsg(`Đã thực hiện quy trình Hot-Swap 1-đổi-1 thành công!`);
       setTimeout(() => setSuccessMsg(null), 4000);
     } catch (err: any) {
       console.error('Hot-swap failed:', err);
-      setIsHotSwapOpen(false);
-      setSuccessMsg(`✅ Đã ghi nhận quy trình Hot-Swap 1-đổi-1 cho thiết bị [${hotSwapNewSerial}]!`);
-      setTimeout(() => setSuccessMsg(null), 4000);
+      setHotSwapError(`Thực hiện Hot-Swap thất bại: ${extractApiError(err)}`);
     } finally {
       setIsSubmittingHotSwap(false);
     }
   };
 
-  const handleSaveMapping = async (requestId: string, nodes: any[], mappedCount: number) => {
+  const handleSaveMapping = async (requestId: string, mappedNodes: any[], mappedCount: number) => {
+    setErrorMsg(null);
     try {
       const req = requests.find(r => r.serviceRequestId === requestId);
       const zoneId = req?.zoneId;
       if (!zoneId) throw new Error('Yêu cầu bảo trì chưa gắn Zone thật.');
-      await supportService.updateMappedNodes(zoneId, nodes, requestId);
+      await supportService.updateMappedNodes(zoneId, mappedNodes, requestId);
       await loadRequests();
-      setSuccessMsg(`✅ Đã cập nhật biểu đồ GIS và lưu vị trí ${mappedCount} Nodes cho Phân khu Bảo trì!`);
+      setSuccessMsg(`Đã cập nhật biểu đồ GIS và lưu vị trí ${mappedCount} Nodes cho Phân khu Bảo trì!`);
       setTimeout(() => setSuccessMsg(null), 4000);
     } catch (err: any) {
       console.error('Failed to update mapped nodes in maintenance:', err);
-      alert('Lỗi lưu biểu đồ GIS: ' + (err?.response?.data?.message || err?.message || 'Vui lòng thử lại.'));
+      setErrorMsg(`Lỗi lưu biểu đồ GIS: ${extractApiError(err)}`);
     }
   };
 
   const handleCompleteRequest = async (req: ServiceRequest) => {
     if (!req.isAcceptedByOwner) {
-      alert('⚠️ Bạn chỉ có thể Xác nhận Hoàn thành sau khi Chủ trang trại (Owner) đã bấm "Đã nghiệm thu"!');
+      setErrorMsg('Bạn chỉ có thể Xác nhận Hoàn thành sau khi Chủ trang trại (Owner) đã bấm "Đã nghiệm thu"!');
       return;
     }
-    await supportService.completeByTechnician(req.serviceRequestId);
-    await loadRequests();
-    setSuccessMsg(`Đã xác nhận hoàn thành công trình Bảo trì [${req.title}]!`);
-    setTimeout(() => setSuccessMsg(null), 4000);
+    setErrorMsg(null);
+    try {
+      await supportService.completeByTechnician(req.serviceRequestId);
+      await loadRequests();
+      setSuccessMsg(`Đã xác nhận hoàn thành công trình Bảo trì [${req.title}]!`);
+      setTimeout(() => setSuccessMsg(null), 4000);
+    } catch (err: any) {
+      console.error('Failed to complete maintenance request:', err);
+      setErrorMsg(`Không thể xác nhận hoàn thành: ${extractApiError(err)}`);
+    }
   };
 
   return (
@@ -133,6 +181,16 @@ export const MaintenancePage: React.FC = () => {
         <div className="p-3.5 bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center gap-2 animate-in fade-in">
           <CheckCircle2 size={18} className="shrink-0" />
           <span>{successMsg}</span>
+        </div>
+      )}
+
+      {errorMsg && (
+        <div role="alert" className="p-3.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs font-semibold flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertTriangle size={16} className="text-rose-600 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+          <button type="button" onClick={() => setErrorMsg(null)} className="text-rose-600 hover:underline text-[11px]">Đóng</button>
         </div>
       )}
 
@@ -355,15 +413,22 @@ export const MaintenancePage: React.FC = () => {
       )}
 
       {/* Hot Swap Wizard Modal */}
-      <Modal isOpen={isHotSwapOpen} onClose={() => setIsHotSwapOpen(false)} title="Quy trình Hot-Swap 1-đổi-1 phần cứng">
+      <Modal isOpen={isHotSwapOpen} onClose={() => { if (!isSubmittingHotSwap) { setIsHotSwapOpen(false); setHotSwapError(null); } }} title="Quy trình Hot-Swap 1-đổi-1 phần cứng">
         <div className="space-y-4 text-xs">
-          <p className="text-slate-700">Chọn Node bị hỏng và gán Serial Number Node mới để duy trì lịch sử telemetry của Zone:</p>
+          <p className="text-slate-700">Chọn Node bị hỏng và chọn thiết bị thay thế mới để duy trì lịch sử telemetry của Zone:</p>
+
+          {hotSwapError && (
+            <div role="alert" className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 font-semibold flex items-center gap-2">
+              <AlertTriangle size={15} className="shrink-0" />
+              <span>{hotSwapError}</span>
+            </div>
+          )}
 
           <div>
             <label className="block text-slate-700 font-medium mb-1">Yêu cầu bảo trì liên quan</label>
             <select
               value={hotSwapTargetReq}
-              onChange={(e) => setHotSwapTargetReq(e.target.value)}
+              onChange={(e) => { setHotSwapTargetReq(e.target.value); setHotSwapOldNode(''); setHotSwapNewDeviceId(''); setHotSwapError(null); }}
               className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 focus:outline-none focus:border-[#119653]"
             >
               {maintenanceRequests.map(r => (
@@ -376,19 +441,48 @@ export const MaintenancePage: React.FC = () => {
             <label className="block text-slate-700 font-medium mb-1">Node cần thay thế (Old Node)</label>
             <select
               value={hotSwapOldNode}
-              onChange={(e) => setHotSwapOldNode(e.target.value)}
+              onChange={(e) => { setHotSwapOldNode(e.target.value); setHotSwapError(null); }}
               className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 focus:outline-none focus:border-[#119653]"
             >
-              {nodes.length > 0 ? nodes.map((n: any) => (
-                <option key={n.nodeId || n.id} value={n.nodeId || n.id}>{n.name || n.nodeCode || n.hardwareAddress || 'Node'}</option>
-              )) : (
-                <option value="" disabled>Chưa có Node thật trong hệ thống</option>
+              {candidateOldNodes.length > 0 ? candidateOldNodes.map((n: any) => {
+                const nid = n.deviceId || n.nodeId || n.id;
+                return (
+                  <option key={nid} value={nid}>{n.name || n.nodeCode || n.hardwareAddress || 'Node'}</option>
+                );
+              }) : (
+                <option value="" disabled>Chưa có Node thật trong phân khu này</option>
               )}
             </select>
           </div>
 
           <div>
-            <label className="block text-slate-700 font-medium mb-1">Mã Serial Number Node mới (Replacement Node)</label>
+            <label className="block text-slate-700 font-medium mb-1">Thiết bị thay thế mới (Replacement Device) *</label>
+            {candidateReplacementDevices.length > 0 ? (
+              <select
+                value={hotSwapNewDeviceId}
+                onChange={(e) => { setHotSwapNewDeviceId(e.target.value); setHotSwapError(null); }}
+                className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 focus:outline-none focus:border-[#119653]"
+              >
+                <option value="">-- Chọn thiết bị thay thế --</option>
+                {candidateReplacementDevices.map((d: any) => {
+                  const did = d.deviceId || d.id;
+                  return (
+                    <option key={did} value={did}>{d.name || d.hardwareAddress || did} ({d.deviceType || 'Thiết bị'})</option>
+                  );
+                })}
+              </select>
+            ) : (
+              <input
+                value={hotSwapNewDeviceId}
+                onChange={(e) => { setHotSwapNewDeviceId(e.target.value); setHotSwapError(null); }}
+                className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 font-mono focus:outline-none focus:border-[#119653]"
+                placeholder="Nhập Device ID (UUID) của thiết bị thay thế mới"
+              />
+            )}
+          </div>
+
+          <div>
+            <label className="block text-slate-700 font-medium mb-1">Mã Serial Number / Ghi chú bàn giao (tùy chọn)</label>
             <input
               value={hotSwapNewSerial}
               onChange={(e) => setHotSwapNewSerial(e.target.value)}
@@ -398,7 +492,7 @@ export const MaintenancePage: React.FC = () => {
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
-            <Button variant="ghost" onClick={() => setIsHotSwapOpen(false)}>Hủy</Button>
+            <Button variant="ghost" disabled={isSubmittingHotSwap} onClick={() => { setIsHotSwapOpen(false); setHotSwapError(null); }}>Hủy</Button>
             <Button 
               disabled={isSubmittingHotSwap}
               onClick={handleExecuteHotSwap} 

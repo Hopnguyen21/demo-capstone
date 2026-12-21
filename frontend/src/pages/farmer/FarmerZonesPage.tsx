@@ -17,7 +17,8 @@ import { Button, Modal } from '../../components/ui/BaseUI';
 import { GISLocationPicker, extractPolygonPoints, calculatePolygonAreaM2, getPolygonCenter } from '../../components/maps/GISLocationPicker';
 
 export const FarmerZonesPage: React.FC = () => {
-  const { zones } = useAuth();
+  const { user, zones, farms, selectedFarmId } = useAuth();
+  const activeFarmId = user?.farmId || selectedFarmId || zones[0]?.farmId || farms[0]?.farmId || '';
   const [searchParams] = useSearchParams();
   const requestedZoneId = searchParams.get('zoneId');
   const [selectedZoneId, setSelectedZoneId] = useState<string>(requestedZoneId || zones[0]?.zoneId || '');
@@ -40,10 +41,16 @@ export const FarmerZonesPage: React.FC = () => {
   const [harvestSeason, setHarvestSeason] = useState<PlantingSeason | null>(null);
 
   useEffect(() => {
-    alertService.getAlerts().then(res => {
-      if (res) setAlerts(res);
+    if (!activeFarmId) {
+      setAlerts([]);
+      return;
+    }
+    let cancelled = false;
+    alertService.getAlerts(activeFarmId).then(res => {
+      if (!cancelled && Array.isArray(res)) setAlerts(res);
     }).catch(() => { });
-  }, []);
+    return () => { cancelled = true; };
+  }, [activeFarmId]);
 
   useEffect(() => {
     if (requestedZoneId && zones.some(z => z.zoneId === requestedZoneId)) {

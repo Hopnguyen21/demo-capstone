@@ -130,6 +130,10 @@ const ZoneAlertDetails: React.FC<ZoneAlertCenterProps> = ({
       setInternalNodes(scoped);
       return;
     }
+    if (!zoneId) {
+      setInternalNodes([]);
+      return;
+    }
     deviceService.getNodes(zoneId).then(data => {
       if (Array.isArray(data)) {
         if (zoneId) {

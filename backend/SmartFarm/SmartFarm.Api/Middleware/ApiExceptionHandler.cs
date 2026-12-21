@@ -23,8 +23,9 @@ public sealed class ApiExceptionHandler(IProblemDetailsService problemDetailsSer
             DocumentInsufficientException => (StatusCodes.Status422UnprocessableEntity, "Document is insufficient"),
             DocumentVerificationUnavailableException => (StatusCodes.Status503ServiceUnavailable, "Document verification unavailable"),
             DuplicateDocumentException => (StatusCodes.Status409Conflict, "Duplicate document"),
-            // Vi phạm ràng buộc duy nhất của DB (vd. gửi lại wizard CF1 trùng tên farm) là xung đột dữ liệu, không phải lỗi máy chủ.
-            Microsoft.EntityFrameworkCore.DbUpdateException { InnerException: Npgsql.PostgresException { SqlState: "23505" } } => (StatusCodes.Status409Conflict, "Resource conflict"),
+            // Vi phạm ràng buộc duy nhất hoặc xung đột giao dịch đồng thời (40001) của DB là xung đột dữ liệu, không phải lỗi máy chủ.
+            Microsoft.EntityFrameworkCore.DbUpdateException { InnerException: Npgsql.PostgresException { SqlState: "23505" or "40001" } } => (StatusCodes.Status409Conflict, "Resource conflict"),
+            Npgsql.PostgresException { SqlState: "40001" } => (StatusCodes.Status409Conflict, "Resource conflict"),
             _ => (StatusCodes.Status500InternalServerError, "An unexpected error occurred")
         };
 

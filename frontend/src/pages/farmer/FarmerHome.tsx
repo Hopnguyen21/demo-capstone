@@ -88,7 +88,7 @@ export const FarmerHome: React.FC = () => {
     setIsRefreshing(true);
     try {
       const [alertsRes, tasksRes, zonesRes, weatherRes] = await Promise.all([
-        alertService.getAlerts().catch(() => []),
+        farmId ? alertService.getAlerts(farmId).catch(() => []) : Promise.resolve([]),
         farmerService.getMyTasks().catch(() => []),
         farmerService.getMyZones().catch(() => []),
         supportService.getWeather(farmId).catch(() => null)

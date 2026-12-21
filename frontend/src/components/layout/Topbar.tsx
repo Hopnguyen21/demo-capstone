@@ -17,7 +17,8 @@ interface TopbarProps {
 }
 
 export const Topbar: React.FC<TopbarProps> = ({ onToggleMobileMenu, isMobileMenuOpen }) => {
-  const { user, role, logout } = useAuth();
+  const { user, role, logout, selectedFarmId, farms } = useAuth();
+  const activeFarmId = user?.farmId || selectedFarmId || farms[0]?.farmId || '';
   const navigate = useNavigate();
   const [showNotificationMenu, setShowNotificationMenu] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
@@ -72,7 +73,9 @@ export const Topbar: React.FC<TopbarProps> = ({ onToggleMobileMenu, isMobileMenu
         notificationService.getUnreadCount().catch(() => 0),
         role !== 'FARMER' ? zoneContractService.getExpiringContracts(undefined, warningDays).catch(() => []) : Promise.resolve([]),
       ]);
-      const currentAlerts = await alertService.getAlerts().catch(() => []);
+      const currentAlerts = activeFarmId && role !== 'PLATFORM_TECHNICIAN'
+        ? await alertService.getAlerts(activeFarmId).catch(() => [])
+        : [];
       setAlerts(Array.isArray(currentAlerts) ? currentAlerts : []);
 
       // Deduplicate contracts by contractNumber and only show actively expiring ones (0 to warningDays)
@@ -166,13 +169,7 @@ export const Topbar: React.FC<TopbarProps> = ({ onToggleMobileMenu, isMobileMenu
       clearInterval(interval);
       window.removeEventListener('notification-refresh', handleRefresh);
     };
-  }, [user]);
-
-  useEffect(() => {
-    alertService.getAlerts().then(res => {
-      if (res) setAlerts(res);
-    }).catch(() => { });
-  }, []);
+  }, [user, activeFarmId]);
 
   const activeAlerts = alerts.filter(a => a.status === 'OPEN');
 

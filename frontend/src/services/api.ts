@@ -193,6 +193,20 @@ export function extractApiError(err: unknown): string {
     if (raw.includes('Cannot add a Zone to an archived parent')) {
       return 'Không thể thêm Zone vào Lô đất đã lưu trữ/xóa!';
     }
+    if (raw.includes('concurrent') || raw.includes('serialization')) {
+      return 'Dữ liệu vừa được cập nhật đồng thời. Vui lòng thử lại.';
+    }
+
+    const status = err.response?.status;
+    const isGeneric = !raw || /^Request failed with status code \d+$/i.test(raw) || /^(Conflict|Bad Request|Forbidden|Unauthorized|Not Found|Unprocessable Entity)$/i.test(raw.trim());
+    if (isGeneric) {
+      if (status === 400 || status === 422) return 'Dữ liệu gửi lên chưa hợp lệ. Vui lòng kiểm tra lại các trường thông tin.';
+      if (status === 401) return 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.';
+      if (status === 403) return 'Bạn không có quyền thực hiện thao tác này.';
+      if (status === 404) return 'Không tìm thấy dữ liệu yêu cầu.';
+      if (status === 409) return 'Thao tác bị xung đột với trạng thái hiện tại của dữ liệu.';
+      if (status && status >= 500) return 'Hệ thống đang gặp sự cố tạm thời. Vui lòng thử lại sau.';
+    }
     return raw;
   }
   return String(err);

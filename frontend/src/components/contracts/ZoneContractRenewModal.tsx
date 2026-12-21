@@ -22,8 +22,6 @@ export const ZoneContractRenewModal: React.FC<ZoneContractRenewModalProps> = ({
   contract,
   onSuccess,
 }) => {
-  if (!contract) return null;
-
   const businessParams = useBusinessParameters();
 
   // Danh sách gói dịch vụ gia hạn
@@ -33,6 +31,7 @@ export const ZoneContractRenewModal: React.FC<ZoneContractRenewModalProps> = ({
 
   // Chính sách giảm giá / chiết khấu
   const isSecondPurchaseInTwoMonths = React.useMemo(() => {
+    if (!contract) return false;
     const twoMonthsAgo = new Date();
     twoMonthsAgo.setDate(twoMonthsAgo.getDate() - 60);
 
@@ -55,7 +54,7 @@ export const ZoneContractRenewModal: React.FC<ZoneContractRenewModalProps> = ({
   const [showPayOSModal, setShowPayOSModal] = useState<boolean>(false);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !contract) return;
     setStep('FORM');
     setErrorMsg(null);
     setPendingBill(null);
@@ -78,7 +77,7 @@ export const ZoneContractRenewModal: React.FC<ZoneContractRenewModalProps> = ({
         setPackages([]);
       })
       .finally(() => setLoadingPackages(false));
-  }, [isOpen, contract.id, contract.contractPackageId]);
+  }, [isOpen, contract?.id, contract?.contractPackageId]);
 
   useEffect(() => {
     setDiscountPercent(
@@ -90,13 +89,16 @@ export const ZoneContractRenewModal: React.FC<ZoneContractRenewModalProps> = ({
   const monthsAdded = selectedPackage?.durationMonths || 0;
 
   const computedNewEndDate = React.useMemo(() => {
+    if (!contract) return '';
     if (!selectedPackage) return contract.endDate;
     const today = new Date();
     const currentEnd = contract.endDate ? new Date(contract.endDate) : today;
     const base = currentEnd > today ? new Date(currentEnd) : new Date(today);
     base.setMonth(base.getMonth() + Math.max(1, selectedPackage.durationMonths));
     return base.toISOString().split('T')[0];
-  }, [contract.endDate, selectedPackage]);
+  }, [contract?.endDate, selectedPackage]);
+
+  if (!contract) return null;
 
   const rawPackagePrice = selectedPackage ? Number(selectedPackage.price || 0) : 0;
   const calculatedDiscount = Math.round(rawPackagePrice * (discountPercent / 100));

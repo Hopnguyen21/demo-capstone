@@ -13,6 +13,7 @@ import {
   Package,
   RefreshCw,
   Sprout,
+  Thermometer,
   User,
   Wheat,
 } from 'lucide-react';
@@ -21,6 +22,7 @@ import type { FarmTaskType, PlantingSeason, SeasonActivity, SeasonActivityCatego
 import { farmTaskTypes } from '../../utils/taskTypes';
 import { Button, Modal } from '../ui/BaseUI';
 import { formatIrrigationTime } from './SeasonIrrigationHistoryModal';
+import { SeasonSensorRangesView } from './SeasonSensorRangesView';
 
 const categories: Record<SeasonActivityCategory, string> = {
   Irrigation: 'Tưới',
@@ -150,6 +152,8 @@ export function SeasonActivityModal({ season, onClose }: { season: PlantingSeaso
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<SeasonActivity | null>(null);
+  const [showSensors, setShowSensors] = useState(false);
+  const [sensorRevision, setSensorRevision] = useState(0);
   const topAnchorRef = useRef<HTMLDivElement>(null);
   const silentRefreshRef = useRef(false);
 
@@ -159,7 +163,7 @@ export function SeasonActivityModal({ season, onClose }: { season: PlantingSeaso
 
   // Tự động đồng bộ nền mỗi 15 giây khi đang xem trang đầu và tab đang hiển thị.
   useEffect(() => {
-    if (offset !== 0) return;
+    if (offset !== 0 || showSensors) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         silentRefreshRef.current = true;
@@ -167,9 +171,10 @@ export function SeasonActivityModal({ season, onClose }: { season: PlantingSeaso
       }
     }, 15_000);
     return () => window.clearInterval(timer);
-  }, [offset, season.zoneId, season.plantingSeasonId]);
+  }, [offset, showSensors, season.zoneId, season.plantingSeasonId]);
 
   useEffect(() => {
+    if (showSensors) return;
     const controller = new AbortController();
     const isSilent = silentRefreshRef.current;
     silentRefreshRef.current = false;
@@ -195,7 +200,7 @@ export function SeasonActivityModal({ season, onClose }: { season: PlantingSeaso
       .catch(err => { if (!controller.signal.aborted && !isSilent) setError(extractApiError(err)); })
       .finally(() => { if (!controller.signal.aborted && !isSilent) setLoading(false); });
     return () => controller.abort();
-  }, [season.zoneId, season.plantingSeasonId, category, taskType, offset, revision]);
+  }, [season.zoneId, season.plantingSeasonId, category, taskType, offset, revision, showSensors]);
 
   const displayedEntries = (result?.entries ?? []).filter(
     entry =>
@@ -206,6 +211,7 @@ export function SeasonActivityModal({ season, onClose }: { season: PlantingSeaso
   const page = Math.floor(offset / 30) + 1;
 
   const selectCategory = (next?: SeasonActivityCategory) => {
+    setShowSensors(false);
     setOffset(0);
     setCategory(next);
     if (next && next !== 'Task') setTaskType(undefined);
@@ -219,10 +225,10 @@ export function SeasonActivityModal({ season, onClose }: { season: PlantingSeaso
           <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Lọc theo loại hoạt động">
             <button
               type="button"
-              aria-pressed={category === undefined}
+              aria-pressed={!showSensors && category === undefined}
               onClick={() => selectCategory(undefined)}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 ${
-                category === undefined
+                !showSensors && category === undefined
                   ? 'bg-[#047857] text-white border-[#047857] shadow-xs'
                   : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
               }`}
@@ -232,7 +238,7 @@ export function SeasonActivityModal({ season, onClose }: { season: PlantingSeaso
             </button>
             {visibleCategories.map(cat => {
               const Icon = categoryMeta[cat].icon;
-              const selected = category === cat;
+              const selected = !showSensors && category === cat;
               return (
                 <button
                   key={cat}
@@ -250,11 +256,24 @@ export function SeasonActivityModal({ season, onClose }: { season: PlantingSeaso
                 </button>
               );
             })}
+            <button
+              type="button"
+              aria-pressed={showSensors}
+              onClick={() => setShowSensors(true)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 ${
+                showSensors
+                  ? 'bg-[#047857] text-white border-[#047857] shadow-xs'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <Thermometer size={13} aria-hidden="true" />
+              Cảm biến
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              {(!category || category === 'Task') && (
+              {!showSensors && (!category || category === 'Task') && (
                 <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
                   <Filter size={13} className="text-slate-500" aria-hidden="true" />
                   <span>Loại việc:</span>
@@ -280,17 +299,33 @@ export function SeasonActivityModal({ season, onClose }: { season: PlantingSeaso
               )}
             </div>
             <div className="flex items-center gap-2">
-              {offset === 0 && (
+              {!showSensors && offset === 0 && (
                 <span className="text-[11px] text-slate-400 hidden sm:inline">Tự làm mới 15s</span>
               )}
-              <Button size="sm" variant="outline" disabled={loading} onClick={() => { setOffset(0); setRevision(value => value + 1); }}>
-                <RefreshCw size={13} className={`mr-1.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!showSensors && loading}
+                onClick={() => {
+                  if (showSensors) {
+                    setSensorRevision(v => v + 1);
+                  } else {
+                    setOffset(0);
+                    setRevision(value => value + 1);
+                  }
+                }}
+              >
+                <RefreshCw size={13} className={`mr-1.5 ${!showSensors && loading ? 'animate-spin' : ''}`} aria-hidden="true" />
                 Làm mới
               </Button>
             </div>
           </div>
         </div>
 
+        {showSensors ? (
+          <SeasonSensorRangesView season={season} revision={sensorRevision} />
+        ) : (
+        <>
         {loading && !result && (
           <div role="status" className="py-10 text-center text-sm text-slate-500 flex flex-col items-center gap-2">
             <RefreshCw size={20} className="animate-spin text-emerald-600" aria-hidden="true" />
@@ -465,6 +500,8 @@ export function SeasonActivityModal({ season, onClose }: { season: PlantingSeaso
               </div>
             )}
           </div>
+        )}
+        </>
         )}
       </div>
     </Modal>
