@@ -2008,12 +2008,28 @@ export const supportService = {
         // is true only after the contract acceptance/payment milestone exists.
         const isAccepted = Boolean(acceptanceDetails?.isAcceptanceSigned || sr.isAcceptanceSigned || sr.isFullyPaid);
         const isContractSigned = Boolean(contractDetails?.isSignedByOwner && contractDetails?.is30PercentPaid);
+        const isInstallRequest = ['NEW_INSTALL', 'INSTALLATION'].includes(String(sr.failureCode || '').toUpperCase());
 
-        let derivedStatus: 'OPEN' | 'IN_PROGRESS' | 'CONTRACT_SENT' | 'CONTRACT_SIGNED_30PAID' | 'ACCEPTED_BY_OWNER' | 'RESOLVED' | 'CLOSED' = 'OPEN';
-        // Closed is the terminal Technician state. It must take precedence
-        // over the Owner-accepted flag, otherwise the UI keeps rendering the
-        // final completion button after the request is already closed.
-        if (sr.status === 'Closed') {
+        const rawStatusKey = String(sr.status || '').trim();
+        type DerivedStatus = 'OPEN' | 'ASSIGNED' | 'IN_PROGRESS' | 'DIAGNOSED' | 'WORK_COMPLETED' | 'VERIFIED' | 'RESOLVED' | 'CLOSED' | 'CANCELLED' | 'CONTRACT_SENT' | 'CONTRACT_SIGNED_30PAID' | 'ACCEPTED_BY_OWNER';
+        const maintenanceStatusMap: Record<string, DerivedStatus> = {
+          Open: 'OPEN',
+          Assigned: 'ASSIGNED',
+          InProgress: 'IN_PROGRESS',
+          Diagnosed: 'DIAGNOSED',
+          WorkCompleted: 'WORK_COMPLETED',
+          Verified: 'VERIFIED',
+          Resolved: 'RESOLVED',
+          Closed: 'CLOSED',
+          Cancelled: 'CANCELLED',
+        };
+
+        let derivedStatus: DerivedStatus = 'OPEN';
+        if (!isInstallRequest) {
+          derivedStatus = maintenanceStatusMap[rawStatusKey] ?? 'OPEN';
+        } else if (rawStatusKey === 'Cancelled') {
+          derivedStatus = 'CANCELLED';
+        } else if (rawStatusKey === 'Closed') {
           derivedStatus = 'CLOSED';
         } else if (isAccepted) {
           derivedStatus = 'ACCEPTED_BY_OWNER';
@@ -2021,7 +2037,9 @@ export const supportService = {
           derivedStatus = 'CONTRACT_SIGNED_30PAID';
         } else if (contractDetails) {
           derivedStatus = 'CONTRACT_SENT';
-        } else if (sr.status === 'Assigned' || sr.status === 'InProgress') {
+        } else if (rawStatusKey === 'Assigned') {
+          derivedStatus = 'ASSIGNED';
+        } else if (rawStatusKey === 'InProgress') {
           derivedStatus = 'IN_PROGRESS';
         }
 
@@ -2061,15 +2079,20 @@ export const supportService = {
           farmName: resolvedFarmName,
           zoneId: effectiveZoneId || sr.zoneId,
           zoneName: resolvedZoneName,
-          deviceId: sr.originalDeviceId || sr.currentDeviceId,
+          deviceId: sr.currentDeviceId || sr.originalDeviceId || sr.deviceId,
           deviceName: sr.failureCode || 'Cụm thiết bị IoT',
+          failureCode: sr.failureCode || '',
           title: sr.description?.split('.')[0] || sr.failureCode || 'Yêu cầu Hỗ trợ Kỹ thuật',
           description: sr.description || 'Yêu cầu kiểm tra và bảo dưỡng phần cứng tại nông trang.',
           // ServiceRequest hiện chưa có trường priority trong backend; không tự gán HIGH.
           priority: sr.priority || '',
           status: derivedStatus,
           serviceRequestStatus: String(sr.status || '').toUpperCase(),
-          requestType: (['NEW_INSTALL', 'INSTALLATION'].includes(String(sr.failureCode || '').toUpperCase()) ? 'INSTALLATION' : 'MAINTENANCE') as 'INSTALLATION' | 'MAINTENANCE',
+          requestType: (isInstallRequest ? 'INSTALLATION' : 'MAINTENANCE') as 'INSTALLATION' | 'MAINTENANCE',
+          inspectionNotes: sr.inspectionNotes || undefined,
+          diagnosis: sr.diagnosis || undefined,
+          resolutionAction: sr.resolutionAction || undefined,
+          workPerformed: sr.workPerformed || undefined,
           requestedBy: sr.createdByOwnerId || '',
           assignedTechnicianName: sr.assignedTechnicianName || sr.assignedTechnicianId || '',
           assignedOwnerName: sr.createdByOwnerName || '',
@@ -2105,22 +2128,31 @@ export const supportService = {
     const farmId = isObj ? farmIdOrData.farmId : farmIdOrData;
     if (!farmId) throw new Error('Thiếu Farm ID thật để tạo yêu cầu dịch vụ.');
 
-    // Lookup an available device for this farm / zone
-    let deviceId = data.deviceId;
-    if (!deviceId && !data.skipDeviceLookup) {
+    const failureCode = data.failureCode || (data.requestType === 'INSTALLATION' ? 'NEW_INSTALL' : 'OTHER');
+    const isInstall = ['NEW_INSTALL', 'INSTALLATION'].includes(String(failureCode).toUpperCase());
+
+    // Only auto-pick a device for maintenance if the exact Zone has a single active device.
+    // Never guess a device from another Zone or a Decommissioned device.
+    let deviceId = data.deviceId || null;
+    if (!deviceId && !isInstall && !data.skipDeviceLookup && data.zoneId) {
       try {
         const devRes = await apiClient.get(`/api/v1/farms/${farmId}/devices`);
         const devList = devRes.data?.value ?? devRes.data ?? [];
-        if (Array.isArray(devList) && devList.length > 0) {
-          const match = devList.find((d: any) => d.zoneId === data.zoneId) || devList[0];
-          deviceId = match.deviceId || match.id;
+        if (Array.isArray(devList)) {
+          const activeZoneDevices = devList.filter((d: any) =>
+            String(d.zoneId || '') === String(data.zoneId)
+            && !['Decommissioned', 'Retired'].includes(String(d.status || ''))
+          );
+          if (activeZoneDevices.length === 1) {
+            deviceId = activeZoneDevices[0].deviceId || activeZoneDevices[0].id || null;
+          }
         }
       } catch { }
     }
     const res = await apiClient.post(`/api/v1/farms/${farmId}/service-requests`, {
       zoneId: data.zoneId,
-      deviceId: deviceId || null,
-      failureCode: data.failureCode || data.requestType || 'NEW_INSTALL',
+      deviceId,
+      failureCode,
       description: data.description || data.title || 'Yêu cầu lắp đặt thiết bị IoT từ Owner Portal',
       ...(data.deploymentRequestId ? { deploymentRequestId: data.deploymentRequestId } : {}),
     });
@@ -2133,13 +2165,41 @@ export const supportService = {
     return res.data;
   },
 
-  /** POST /api/v1/service-requests/{id}/replacement (Technician only) */
-  replaceDevice: async (id: string, newDeviceId: string, notes?: string) => {
-    const res = await apiClient.post(`/api/v1/service-requests/${id}/replacement`, {
-      serviceRequestId: id,
-      newDeviceId,
-      notes,
-    });
+  /** POST /api/v1/service-requests/{id}/accept  (Technician only) */
+  acceptServiceRequest: async (id: string) => {
+    const res = await apiClient.post(`/api/v1/service-requests/${id}/accept`);
+    return res.data;
+  },
+
+  /** POST /api/v1/service-requests/{id}/diagnosis  (Technician only) */
+  diagnoseServiceRequest: async (
+    id: string,
+    payload: { inspectionNotes: string; diagnosis: string; resolutionAction: 'Maintenance' | 'Repair' }
+  ) => {
+    const res = await apiClient.post(`/api/v1/service-requests/${id}/diagnosis`, payload);
+    return res.data;
+  },
+
+  /** POST /api/v1/service-requests/{id}/work  (Technician only) */
+  recordServiceWork: async (id: string, workPerformed: string) => {
+    const res = await apiClient.post(`/api/v1/service-requests/${id}/work`, { workPerformed });
+    return res.data;
+  },
+
+  /** POST /api/v1/service-requests/{id}/connection-tests  (Technician only) */
+  recordConnectionTest: async (
+    id: string,
+    payload: {
+      succeeded: boolean;
+      rssi?: number;
+      snr?: number;
+      roundTripLatencyMs?: number;
+      observedAtUtc: string;
+      errorCode?: string;
+      errorMessage?: string;
+    }
+  ) => {
+    const res = await apiClient.post(`/api/v1/service-requests/${id}/connection-tests`, payload);
     return res.data;
   },
 

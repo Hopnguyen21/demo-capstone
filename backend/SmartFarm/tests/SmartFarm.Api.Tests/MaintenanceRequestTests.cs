@@ -95,4 +95,77 @@ public sealed class MaintenanceRequestTests
         (await c.PostAsJsonAsync($"/api/v1/service-requests/{second.Id}/cancel", new { reason = "Nhầm" })).EnsureSuccessStatusCode();
         Assert.Equal(DeviceStatus.Online, await StatusOfAsync(f, d));
     }
+
+    [Fact]
+    public async Task Maintenance_rejects_zone_with_no_active_devices_and_full_lifecycle_notifies_and_restores_device()
+    {
+        using var f = new TestApplicationFactory(); using var c = f.CreateClient(); var s = await f.SeedAsync();
+        await InstalledZoneAsync(f, s, 0);
+        await Login(c, "owner-a@example.com");
+        // Zone có 0 thiết bị hoạt động -> từ chối ngay khi tạo để tránh kẹt ở bước test kết nối.
+        Assert.Equal(HttpStatusCode.BadRequest, (await Create(c, s.FarmAId, s.ZoneAId, null)).StatusCode);
+
+        // Cấp 1 thiết bị hoạt động và chạy trọn vẹn 5 bước bảo trì với WorkPerformed tối đa 2000 ký tự.
+        var devices = await InstalledZoneAsync(f, s, 1);
+        var createdRes = await Create(c, s.FarmAId, s.ZoneAId, devices[0]);
+        createdRes.EnsureSuccessStatusCode();
+        var req = (await createdRes.Content.ReadFromJsonAsync<ServiceRequestView>(Json))!;
+
+        await Login(c, "admin@example.com");
+        (await c.PostAsJsonAsync($"/api/v1/service-requests/{req.Id}/assign", new { technicianUserId = s.TechnicianId, notes = "Phân công kiểm tra" })).EnsureSuccessStatusCode();
+
+        await Login(c, "technician@example.com");
+        (await c.PostAsync($"/api/v1/service-requests/{req.Id}/accept", null)).EnsureSuccessStatusCode();
+        (await c.PostAsJsonAsync($"/api/v1/service-requests/{req.Id}/diagnosis", new { inspectionNotes = "Kiểm tra dây nguồn", diagnosis = "Lỏng giắc", resolutionAction = "Repair" })).EnsureSuccessStatusCode();
+        var longWork = new string('A', 2000);
+        (await c.PostAsJsonAsync($"/api/v1/service-requests/{req.Id}/work", new { workPerformed = longWork })).EnsureSuccessStatusCode();
+        (await c.PostAsJsonAsync($"/api/v1/service-requests/{req.Id}/connection-tests", new { succeeded = true, rssi = -60, roundTripLatencyMs = 80, observedAtUtc = DateTime.UtcNow })).EnsureSuccessStatusCode();
+        var closedRes = await c.PostAsync($"/api/v1/service-requests/{req.Id}/close", null);
+        closedRes.EnsureSuccessStatusCode();
+        var closed = (await closedRes.Content.ReadFromJsonAsync<ServiceRequestView>(Json))!;
+
+        Assert.Equal(ServiceRequestStatus.Closed, closed.Status);
+        Assert.Equal(DeviceStatus.Online, await StatusOfAsync(f, devices[0]));
+
+        using var scope = f.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+        var ownerNotifs = await db.Notifications.AsNoTracking()
+            .Where(n => n.UserId == s.OwnerAId && n.ReferenceId == req.Id.ToString())
+            .ToListAsync();
+        Assert.Contains(ownerNotifs, n => n.Title.Contains("tiếp nhận yêu cầu bảo trì"));
+        Assert.Contains(ownerNotifs, n => n.Title.Contains("bảo trì đã hoàn thành") && n.Message.Length <= 2000);
+    }
+
+    [Fact]
+    public async Task Maintenance_allows_device_assigned_to_zone_under_same_farm_deployment_link()
+    {
+        using var f = new TestApplicationFactory(); using var c = f.CreateClient(); var s = await f.SeedAsync();
+        Guid secondZoneId;
+        Guid deviceId;
+        using (var scope = f.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<SmartFarmDbContext>();
+            var farm = await db.Farms.SingleAsync(x => x.Id == s.FarmAId);
+            var secondZone = new Zone { FieldId = s.FieldAId, Name = "Zone C3", AreaM2 = 200, ZoneType = "Greenhouse", Status = ZoneStatus.Operating };
+            db.Zones.Add(secondZone);
+            await db.SaveChangesAsync();
+            secondZoneId = secondZone.Id;
+
+            // Đợt triển khai gắn với Zone A, nhưng thiết bị hiện nằm ở Zone C3 (cùng Farm & Tenant).
+            var dep = new DeploymentRequest { TenantId = farm.TenantId, FarmId = s.FarmAId, ZoneId = s.ZoneAId, PlantingSeasonId = Guid.NewGuid(), OwnerUserId = s.OwnerAId, Status = DeploymentRequestStatus.Completed, RequiredParametersCsv = "SoilMoisture" };
+            var gateway = new Gateway { FarmId = s.FarmAId, DeploymentRequest = dep, MacAddress = "AA:BB:CC:DD:EE:66", GatewaySerial = $"MT-{Guid.NewGuid():N}", FrequencyBand = "433MHz", FirmwareVersion = "v1", MqttClientId = $"mt-{Guid.NewGuid():N}", ClientCertificateFingerprint = new string('F', 64), Status = GatewayStatus.Online, LastSeenAtUtc = DateTime.UtcNow };
+            var dev = new Device { FarmId = s.FarmAId, Gateway = gateway, DeploymentRequest = dep, ZoneId = secondZoneId, HardwareAddress = $"MT-C3-{Guid.NewGuid():N}", DeviceType = DeviceType.SensorNode, Status = DeviceStatus.Online };
+            db.AddRange(dep, gateway, dev);
+            await db.SaveChangesAsync();
+            deviceId = dev.Id;
+        }
+
+        await Login(c, "owner-a@example.com");
+        var res = await Create(c, s.FarmAId, secondZoneId, deviceId);
+        res.EnsureSuccessStatusCode();
+        var view = (await res.Content.ReadFromJsonAsync<ServiceRequestView>(Json))!;
+        Assert.Equal(deviceId, view.CurrentDeviceId);
+        Assert.Equal(secondZoneId, view.ZoneId);
+        Assert.Equal(DeviceStatus.MaintenanceRequired, await StatusOfAsync(f, deviceId));
+    }
 }

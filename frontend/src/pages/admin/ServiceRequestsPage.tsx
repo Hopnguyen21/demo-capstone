@@ -246,12 +246,14 @@ export const ServiceRequestsPage: React.FC = () => {
             const isPending = req.status === 'OPEN';
             const isCancelled = (req as any).serviceRequestStatus === 'CANCELLED' || ['CANCELLED', 'Cancelled'].includes(req.status as string);
             const isInstallation = req.requestType === 'INSTALLATION' || req.requestType === 'INITIAL_SETUP';
-            const isCompleted = ['RESOLVED', 'Resolved', 'CLOSED', 'Closed', 'WORK_COMPLETED', 'WorkCompleted', 'VERIFIED', 'Verified', 'COMPLETED', 'Completed'].includes(req.status as string)
-              || Boolean(req.isAcceptedByOwner || req.acceptanceDetails?.isAcceptanceSigned || (req.status as any) === 'ACCEPTED_BY_OWNER')
-              || req.deploymentStatus === 'Completed'
-              || req.deploymentStatus === 'COMPLETED'
-              || req.quotationStatus === 'Completed'
-              || req.quotationStatus === 'COMPLETED';
+            const isCompleted = isInstallation
+              ? (['RESOLVED', 'Resolved', 'CLOSED', 'Closed', 'COMPLETED', 'Completed'].includes(req.status as string)
+                || Boolean(req.isAcceptedByOwner || req.acceptanceDetails?.isAcceptanceSigned || (req.status as any) === 'ACCEPTED_BY_OWNER')
+                || req.deploymentStatus === 'Completed'
+                || req.deploymentStatus === 'COMPLETED'
+                || req.quotationStatus === 'Completed'
+                || req.quotationStatus === 'COMPLETED')
+              : ['RESOLVED', 'Resolved', 'CLOSED', 'Closed'].includes(req.status as string);
 
             const techObj = technicians.find(t => t.userId === req.assignedTechnician || t.fullName === req.assignedTechnicianName);
             const techDisplayName = techObj 
@@ -279,11 +281,11 @@ export const ServiceRequestsPage: React.FC = () => {
                           ĐÃ HỦY
                         </span>
                       )}
-                      {req.isAcceptedByOwner ? (
+                      {isInstallation && req.isAcceptedByOwner ? (
                         <span className="px-2 py-0.5 rounded bg-emerald-500 text-white font-bold text-[10px] flex items-center gap-1">
                           <CheckSquare size={11} /> OWNER ĐÃ NGHIỆM THU
                         </span>
-                      ) : (['WORK_COMPLETED', 'WorkCompleted', 'VERIFIED', 'Verified'].includes(req.status as string) || req.deploymentStatus === 'Completed') ? (
+                      ) : isInstallation && req.deploymentStatus === 'Completed' ? (
                         <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold border border-amber-300">
                           Chờ Owner Nghiệm thu
                         </span>
@@ -407,7 +409,7 @@ export const ServiceRequestsPage: React.FC = () => {
                 className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 font-bold focus:outline-none focus:border-[#119653]"
               >
                 <option value="INSTALLATION">⚡ Lắp đặt Thiết bị Mới & Chấm Node</option>
-                <option value="MAINTENANCE">🛠️ Bảo trì & Hot-Swap Phần cứng</option>
+                <option value="MAINTENANCE">🛠️ Bảo trì &amp; Sửa chữa Thiết bị</option>
               </select>
             </div>
 

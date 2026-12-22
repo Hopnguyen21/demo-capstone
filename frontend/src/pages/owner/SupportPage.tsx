@@ -13,7 +13,7 @@ import { ServiceRequestStatus, serviceStatusLabels, deploymentLabels } from '../
 import { useBusinessParameters, contractDepositPercent } from '../../services/businessParameters';
 import { NO_CROP_LABEL, zoneCropLabel, zoneStageLabel } from '../../utils/zoneCrop';
 import { ServiceRequest, ZoneContract } from '../../types';
-import { supportService, zoneContractService } from '../../services';
+import { supportService, zoneContractService, deviceService } from '../../services';
 import { FieldSurveyReportModal } from '../../components/reports/FieldSurveyReportModal';
 import { useAuth } from '@/app/providers/AuthContext';
 import { Button, StatusBadge, Modal, Input } from '../../components/ui/BaseUI';
@@ -62,9 +62,12 @@ export const SupportPage: React.FC = () => {
 
   // Modal Owner Create Support / Maintenance Request
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [zoneDevices, setZoneDevices] = useState<Array<{ id: string; name: string; code: string; deviceType?: string }>>([]);
   const [newReq, setNewReq] = useState({
     farmId: '',
     zoneId: '',
+    deviceId: '',
+    failureCode: 'SENSOR_OFFLINE',
     requestType: 'MAINTENANCE' as 'INSTALLATION' | 'MAINTENANCE',
     title: '',
     description: '',
@@ -79,6 +82,52 @@ export const SupportPage: React.FC = () => {
       setNewReq(prev => ({ ...prev, zoneId: zones[0].zoneId }));
     }
   }, [farms, zones, newReq.farmId, newReq.zoneId]);
+
+  useEffect(() => {
+    if (!isModalOpen || newReq.requestType !== 'MAINTENANCE' || !newReq.zoneId) {
+      setZoneDevices([]);
+      return;
+    }
+    const targetZone = zones.find(z => z.zoneId === newReq.zoneId);
+    const targetFarmId = targetZone?.farmId || newReq.farmId;
+    if (!targetFarmId) {
+      setZoneDevices([]);
+      return;
+    }
+    let cancelled = false;
+    deviceService.getFarmDevices(targetFarmId).then((list: any) => {
+      if (cancelled) return;
+      const arr = Array.isArray(list) ? list : [];
+      const active = arr
+        .filter((d: any) =>
+          String(d.zoneId || '') === String(newReq.zoneId)
+          && !['Decommissioned', 'Retired'].includes(String(d.status || ''))
+        )
+        .map((d: any) => {
+          const typeLabel = d.deviceType === 'SensorNode' ? 'Cảm biến' : d.deviceType === 'ActuatorNode' ? 'Thiết bị chấp hành' : (d.deviceType || 'Thiết bị IoT');
+          const addr = String(d.hardwareAddress || d.serialNumber || d.deviceCode || d.macAddress || '');
+          const name = String(d.name || d.deviceName || '').trim();
+          return {
+            id: String(d.deviceId || d.id || ''),
+            name: name || (addr ? `${typeLabel} · ${addr}` : typeLabel),
+            code: name ? addr : '',
+            deviceType: d.deviceType,
+          };
+        })
+        .filter((d: any) => d.id);
+      setZoneDevices(active);
+      setNewReq(prev => ({
+        ...prev,
+        farmId: targetFarmId,
+        deviceId: active.some(d => d.id === prev.deviceId)
+          ? prev.deviceId
+          : (active.length === 1 ? active[0].id : ''),
+      }));
+    }).catch(() => {
+      if (!cancelled) setZoneDevices([]);
+    });
+    return () => { cancelled = true; };
+  }, [isModalOpen, newReq.requestType, newReq.zoneId, newReq.farmId, zones]);
 
   // State for Payment Success Screen / Receipt Modal
   interface PaymentSuccessModalData {
@@ -171,6 +220,14 @@ export const SupportPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const targetId = params.get('requestId');
+    if (targetId) {
+      setExpandedRequestIds(prev => ({ ...prev, [targetId]: true }));
+    }
+  }, [location.search]);
+
+  useEffect(() => {
     if (location.state && (location.state as any).createRequest) {
       const state = location.state as any;
       const { farmId, zoneId, zoneName, requestType, title, description, priority, deviceName } = state;
@@ -182,10 +239,10 @@ export const SupportPage: React.FC = () => {
         zoneId: zoneId || prev.zoneId,
         requestType: targetReqType,
         title: title || (targetReqType === 'MAINTENANCE'
-          ? `Yêu cầu thay thế / bảo trì thiết bị ${deviceName ? `: ${deviceName}` : `tại ${zoneName || 'phân khu'}`}`
+          ? `Yêu cầu bảo trì / sửa chữa thiết bị ${deviceName ? `: ${deviceName}` : `tại ${zoneName || 'phân khu'}`}`
           : `Khảo sát & Báo giá Hợp đồng thiết bị IoT cho ${zoneName || 'Phân khu'}`),
         description: description || (targetReqType === 'MAINTENANCE'
-          ? `Kính gửi phòng Kỹ thuật: Đề nghị kiểm tra và thực hiện bảo trì, thay thế thiết bị phần cứng ${deviceName || ''} tại ${zoneName || 'Zone'}.`
+          ? `Kính gửi phòng Kỹ thuật: Đề nghị kiểm tra và thực hiện bảo trì, sửa chữa thiết bị ${deviceName || ''} tại ${zoneName || 'Zone'}.`
           : `Kính gửi phòng Kỹ thuật: Trang trại đề nghị khảo sát thực địa, báo giá thiết bị IoT và lập Hợp đồng phân khu cho ${zoneName || 'Zone'}.`),
         priority: priority || 'HIGH'
       }));
@@ -308,18 +365,28 @@ export const SupportPage: React.FC = () => {
       return;
     }
 
+    if (newReq.requestType === 'MAINTENANCE' && zoneDevices.length > 1 && !newReq.deviceId) {
+      alert('Zone có nhiều thiết bị. Vui lòng chọn thiết bị cần bảo trì trước khi gửi yêu cầu.');
+      return;
+    }
+
     setIsCreating(true);
     setErrorMsg(null);
 
     try {
-      const farm = farms.find(f => f.farmId === newReq.farmId);
       const zone = zones.find(z => z.zoneId === newReq.zoneId);
+      const effectiveFarmId = zone?.farmId || newReq.farmId;
+      const farm = farms.find(f => f.farmId === effectiveFarmId);
 
       await supportService.createServiceRequest({
-        farmId: newReq.farmId,
+        farmId: effectiveFarmId,
         farmName: farm?.name || '',
         zoneId: newReq.zoneId,
         zoneName: zone?.name || '',
+        deviceId: newReq.requestType === 'MAINTENANCE'
+          ? (newReq.deviceId || (zoneDevices.length === 1 ? zoneDevices[0].id : undefined))
+          : undefined,
+        failureCode: newReq.requestType === 'MAINTENANCE' ? (newReq.failureCode || 'OTHER') : 'NEW_INSTALL',
         requestType: newReq.requestType,
         title: newReq.title,
         description: newReq.description,
@@ -333,6 +400,8 @@ export const SupportPage: React.FC = () => {
       setNewReq({
         farmId: farms[0]?.farmId || '',
         zoneId: zones[0]?.zoneId || '',
+        deviceId: '',
+        failureCode: 'SENSOR_OFFLINE',
         requestType: 'MAINTENANCE',
         title: '',
         description: '',
@@ -382,18 +451,23 @@ export const SupportPage: React.FC = () => {
     let completed = 0;
 
     requests.forEach(r => {
+      const isInst = r.requestType === 'INSTALLATION' || r.requestType === 'INITIAL_SETUP';
+      const isCancelledReq = (r as any).serviceRequestStatus === 'CANCELLED' || ['CANCELLED', 'Cancelled'].includes(r.status as string);
+      if (isCancelledReq) return;
       const contract = r.contractDetails;
       const isSigned = Boolean((contract?.isSignedByOwner && contract?.is30PercentPaid) || r.isContractSigned || r.isDepositPaid || r.isFullyPaid);
-      const isDone = Boolean(
-        r.isAcceptedByOwner ||
-        r.acceptanceDetails?.isAcceptanceSigned ||
-        (r.status as any) === 'ACCEPTED_BY_OWNER' ||
-        ['RESOLVED', 'Resolved', 'CLOSED', 'Closed', 'COMPLETED', 'Completed'].includes(r.status as string)
-      );
+      const isDone = isInst
+        ? Boolean(
+            r.isAcceptedByOwner ||
+            r.acceptanceDetails?.isAcceptanceSigned ||
+            (r.status as any) === 'ACCEPTED_BY_OWNER' ||
+            ['RESOLVED', 'Resolved', 'CLOSED', 'Closed', 'COMPLETED', 'Completed'].includes(r.status as string)
+          )
+        : ['RESOLVED', 'Resolved', 'CLOSED', 'Closed'].includes(r.status as string);
 
       if (isDone) {
         completed++;
-      } else if (!isSigned && contract && contract.totalAmount > 0) {
+      } else if (isInst && !isSigned && contract && contract.totalAmount > 0) {
         pendingDeposit++;
       } else {
         inProgress++;
@@ -561,7 +635,7 @@ export const SupportPage: React.FC = () => {
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <span>🛠️ Bảo trì & Thay thế</span>
+              <span>🛠️ Bảo trì &amp; Sửa chữa</span>
               <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${
                 activeTabFilter === 'MAINTENANCE' ? 'bg-amber-700 text-white' : 'bg-slate-200 text-slate-700'
               }`}>
@@ -639,12 +713,14 @@ export const SupportPage: React.FC = () => {
             const isContractSigned = Boolean((contract?.isSignedByOwner && contract?.is30PercentPaid) || req.isContractSigned || req.isDepositPaid || req.isFullyPaid);
             const isAcceptanceDone = Boolean(req.isAcceptedByOwner || req.acceptanceDetails?.isAcceptanceSigned || (req.status as any) === 'ACCEPTED_BY_OWNER');
             const isTechnicianAcceptanceDone = String(req.deploymentStatus || '').toUpperCase() === 'COMPLETED';
-            const isCompleted = Boolean(
-              isAcceptanceDone ||
-              ['RESOLVED', 'Resolved', 'CLOSED', 'Closed', 'WORK_COMPLETED', 'WorkCompleted', 'VERIFIED', 'Verified', 'COMPLETED', 'Completed'].includes(req.status as string) ||
-              req.deploymentStatus === 'Completed' ||
-              req.deploymentStatus === 'COMPLETED'
-            );
+            const isCompleted = isInstallation
+              ? Boolean(
+                  isAcceptanceDone ||
+                  ['RESOLVED', 'Resolved', 'CLOSED', 'Closed', 'COMPLETED', 'Completed'].includes(req.status as string) ||
+                  req.deploymentStatus === 'Completed' ||
+                  req.deploymentStatus === 'COMPLETED'
+                )
+              : ['RESOLVED', 'Resolved', 'CLOSED', 'Closed'].includes(req.status as string);
             const isCancelled = (req as any).serviceRequestStatus === 'CANCELLED' || ['CANCELLED', 'Cancelled'].includes(req.status as string);
             const isExpanded = !!expandedRequestIds[req.serviceRequestId];
             const isTechAssigned = Boolean(req.assignedTechnicianName && ['ASSIGNED', 'ASSIGNED'].includes((req as any).serviceRequestStatus || req.status));
@@ -718,7 +794,7 @@ export const SupportPage: React.FC = () => {
                           ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                           : 'bg-amber-50 text-amber-800 border border-amber-200'
                       }`}>
-                        {isInstallation ? '⚡ Lắp đặt mới' : '🛠️ Bảo trì & Thay thế'}
+                        {isInstallation ? '⚡ Lắp đặt mới' : '🛠️ Bảo trì & Sửa chữa'}
                       </span>
 
                       <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${priorityColor}`}>
@@ -732,7 +808,7 @@ export const SupportPage: React.FC = () => {
                         </span>
                       ) : isCompleted ? (
                         <span className="px-2.5 py-0.5 rounded-full bg-emerald-600 text-white font-bold text-[10px] flex items-center gap-1 shadow-2xs">
-                          <CheckCircle2 size={12} /> Đã Nghiệm Thu 100%
+                          <CheckCircle2 size={12} /> {isInstallation ? 'Đã Nghiệm Thu 100%' : 'Đã Hoàn Thành'}
                         </span>
                       ) : !isContractSigned && contract && contract.totalAmount > 0 ? (
                         <span className="px-2.5 py-0.5 rounded-full bg-amber-500 text-white font-bold text-[10px] flex items-center gap-1 shadow-2xs animate-pulse">
@@ -924,6 +1000,87 @@ export const SupportPage: React.FC = () => {
                       </div>
                     )}
 
+                    {/* ─── MAINTENANCE 5-STEP PROGRESS (NO PAYMENT / CONTRACT) ─── */}
+                    {!isInstallation ? (
+                      <div className="space-y-4">
+                        <div className="p-4 bg-slate-50 border border-slate-200/90 rounded-2xl space-y-3">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
+                              <Wrench size={14} className="text-amber-600" />
+                              <span>Tiến độ xử lý Bảo trì &amp; Sửa chữa</span>
+                            </div>
+                            <span className="text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">
+                              Bảo trì trong phạm vi hợp đồng IoT · Không phát sinh thanh toán
+                            </span>
+                          </div>
+
+                          {(() => {
+                            const steps = ['Tiếp nhận', 'Chẩn đoán', 'Sửa chữa', 'Kiểm tra kết nối', 'Hoàn thành'];
+                            const st = String(req.status || '').toUpperCase();
+                            const idx =
+                              st === 'ASSIGNED' ? 0 :
+                              st === 'IN_PROGRESS' ? 1 :
+                              st === 'DIAGNOSED' ? 2 :
+                              st === 'WORK_COMPLETED' ? 3 :
+                              st === 'VERIFIED' ? 4 :
+                              (st === 'CLOSED' || st === 'RESOLVED') ? 5 : -1;
+                            return (
+                              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                                {steps.map((label, i) => {
+                                  const done = idx > i;
+                                  const active = idx === i;
+                                  return (
+                                    <div
+                                      key={label}
+                                      className={`p-2.5 rounded-xl border text-xs flex items-center gap-2 ${
+                                        done
+                                          ? 'bg-emerald-50 border-emerald-200 text-emerald-900 font-semibold'
+                                          : active
+                                          ? 'bg-amber-50 border-amber-300 text-amber-950 font-bold'
+                                          : 'bg-white border-slate-200 text-slate-400'
+                                      }`}
+                                    >
+                                      <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 ${
+                                        done ? 'bg-emerald-600 text-white' : active ? 'bg-amber-500 text-white' : 'bg-slate-200 text-slate-500'
+                                      }`}>
+                                        {done ? <Check size={12} /> : i + 1}
+                                      </span>
+                                      <span className="truncate">{label}</span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            );
+                          })()}
+                        </div>
+
+                        {(req.inspectionNotes || req.diagnosis || req.workPerformed) && (
+                          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                            {req.inspectionNotes && (
+                              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl">
+                                <span className="text-[10px] font-bold uppercase text-slate-500 block mb-1">Ghi chú kiểm tra</span>
+                                <p className="text-slate-800 leading-relaxed">{req.inspectionNotes}</p>
+                              </div>
+                            )}
+                            {req.diagnosis && (
+                              <div className="p-3.5 bg-sky-50/70 border border-sky-200 rounded-xl">
+                                <span className="text-[10px] font-bold uppercase text-sky-700 block mb-1">
+                                  Kết luận chẩn đoán {req.resolutionAction ? `(${req.resolutionAction === 'Maintenance' ? 'Bảo trì' : req.resolutionAction === 'Repair' ? 'Sửa chữa' : req.resolutionAction})` : ''}
+                                </span>
+                                <p className="text-slate-800 leading-relaxed">{req.diagnosis}</p>
+                              </div>
+                            )}
+                            {req.workPerformed && (
+                              <div className="p-3.5 bg-emerald-50/70 border border-emerald-200 rounded-xl">
+                                <span className="text-[10px] font-bold uppercase text-emerald-700 block mb-1">Kết quả xử lý của KTV</span>
+                                <p className="text-slate-800 leading-relaxed">{req.workPerformed}</p>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                    <>
                     {/* ─── 3-STEP PIPELINE PROGRESS STEPPER ─── */}
                     <div className="p-4 bg-slate-50 border border-slate-200/90 rounded-2xl space-y-3">
                       <div className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
@@ -1546,6 +1703,8 @@ export const SupportPage: React.FC = () => {
                         </div>
                       )}
                     </div>
+                    </>
+                    )}
 
                     {/* Collapse Button At Bottom */}
                     <div className="flex justify-center pt-2">
@@ -1612,14 +1771,14 @@ export const SupportPage: React.FC = () => {
               >
                 <div className="flex items-center justify-between mb-1">
                   <span className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
-                    <span>🛠️</span> Bảo Trì & Thay Thế
+                    <span>🛠️</span> Bảo Trì &amp; Sửa Chữa
                   </span>
                   {newReq.requestType === 'MAINTENANCE' && (
                     <CheckCircle2 size={16} className="text-amber-600" />
                   )}
                 </div>
                 <p className="text-[11px] text-slate-500 leading-snug">
-                  Khắc phục sự cố cảm biến, thay thế van/bơm hoặc sửa chữa trạm node.
+                  Khắc phục sự cố cảm biến, kiểm tra van/bơm hoặc sửa chữa trạm node.
                 </p>
               </button>
             </div>
@@ -1636,6 +1795,7 @@ export const SupportPage: React.FC = () => {
                 setNewReq(prev => ({
                   ...prev,
                   zoneId: zid,
+                  deviceId: '',
                   requestType: c && prev.requestType === 'INSTALLATION' ? 'MAINTENANCE' : prev.requestType
                 }));
               }}
@@ -1651,6 +1811,50 @@ export const SupportPage: React.FC = () => {
               })}
             </select>
           </div>
+
+          {/* Maintenance Incident Code & Device Selector */}
+          {newReq.requestType === 'MAINTENANCE' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-slate-700 font-bold mb-1">Loại sự cố *</label>
+                <select
+                  value={newReq.failureCode}
+                  onChange={e => setNewReq(prev => ({ ...prev, failureCode: e.target.value }))}
+                  className="w-full bg-white border border-slate-300 rounded-xl p-2.5 text-slate-900 text-xs focus:outline-none focus:border-[#119653]"
+                >
+                  <option value="SENSOR_OFFLINE">Cảm biến mất kết nối</option>
+                  <option value="SENSOR_INACCURATE">Cảm biến đo sai</option>
+                  <option value="ACTUATOR_FAULT">Thiết bị chấp hành lỗi</option>
+                  <option value="GATEWAY_OFFLINE">Gateway mất kết nối</option>
+                  <option value="OTHER">Sự cố khác</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-slate-700 font-bold mb-1">
+                  Thiết bị cần bảo trì {zoneDevices.length > 1 ? '*' : ''}
+                </label>
+                {zoneDevices.length === 0 ? (
+                  <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-[11px] text-slate-500">
+                    Chưa có thiết bị hoạt động trong Zone này
+                  </div>
+                ) : (
+                  <select
+                    required={zoneDevices.length > 1}
+                    value={newReq.deviceId}
+                    onChange={e => setNewReq(prev => ({ ...prev, deviceId: e.target.value }))}
+                    className="w-full bg-white border border-slate-300 rounded-xl p-2.5 text-slate-900 text-xs focus:outline-none focus:border-[#119653]"
+                  >
+                    {zoneDevices.length > 1 && <option value="">-- Chọn thiết bị --</option>}
+                    {zoneDevices.map(d => (
+                      <option key={d.id} value={d.id}>
+                        {d.name}{d.code ? ` (${d.code})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Existing contract notice */}
           {(() => {
@@ -1675,7 +1879,7 @@ export const SupportPage: React.FC = () => {
                   </button>
                 </div>
                 <p className="text-[11px] text-slate-500">
-                  Phân khu này đang có hợp đồng hoạt động. Hệ thống hỗ trợ <strong>🛠️ Bảo trì & Thay thế Phần cứng</strong> hoặc <strong>Tái kí hợp đồng</strong>.
+                  Phân khu này đang có hợp đồng hoạt động. Hệ thống hỗ trợ <strong>🛠️ Bảo trì &amp; Sửa chữa Thiết bị</strong> hoặc <strong>Tái kí hợp đồng</strong>.
                 </p>
               </div>
             );

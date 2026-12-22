@@ -79,11 +79,11 @@ export const StatusBadge: React.FC<{ status?: string | null; label?: string }> =
   const upper = String(safeStatus).toUpperCase();
   let color = 'bg-slate-100 text-slate-700 border-slate-200';
   
-  if (['ACTIVE', 'ONLINE', 'VALID', 'ACCEPTED', 'COMPLETED', 'RESOLVED', 'ON', 'OPERATING'].includes(upper)) {
+  if (['ACTIVE', 'ONLINE', 'VALID', 'ACCEPTED', 'COMPLETED', 'RESOLVED', 'VERIFIED', 'CLOSED', 'ON', 'OPERATING'].includes(upper)) {
     color = 'bg-emerald-50 text-emerald-800 border-emerald-200';
-  } else if (['ASSIGNED'].includes(upper)) {
+  } else if (['ASSIGNED', 'DIAGNOSED'].includes(upper)) {
     color = 'bg-sky-50 text-sky-800 border-sky-300';
-  } else if (['WARNING', 'PENDING', 'PROPOSED', 'IN_PROGRESS', 'ACKNOWLEDGED'].includes(upper)) {
+  } else if (['WARNING', 'PENDING', 'PROPOSED', 'IN_PROGRESS', 'WORK_COMPLETED', 'ACKNOWLEDGED'].includes(upper)) {
     color = 'bg-amber-50 text-amber-800 border-amber-200';
   } else if (['CRITICAL', 'DANGER', 'OFFLINE', 'SUSPENDED', 'CANCELLED', 'ERROR', 'ANOMALY'].includes(upper)) {
     color = 'bg-rose-50 text-rose-800 border-rose-200';

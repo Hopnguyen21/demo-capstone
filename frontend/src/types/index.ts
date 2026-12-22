@@ -729,7 +729,9 @@ export interface ServiceRequest {
   zoneName?: string;
   gatewayId?: string;
   nodeId?: string;
+  deviceId?: string;
   deviceName: string;
+  failureCode?: string;
   requestedBy: string;
   assignedOwnerName?: string;
   assignedTechnician?: string;
@@ -737,8 +739,13 @@ export interface ServiceRequest {
   title: string;
   description: string;
   priority: '' | 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
-  status: 'OPEN' | 'ASSIGNED' | 'IN_PROGRESS' | 'DIAGNOSED' | 'WORK_COMPLETED' | 'VERIFIED' | 'RESOLVED' | 'CLOSED' | 'CONTRACT_SENT' | 'CONTRACT_SIGNED_30PAID' | 'ACCEPTED_BY_OWNER';
+  status: 'OPEN' | 'ASSIGNED' | 'IN_PROGRESS' | 'DIAGNOSED' | 'WORK_COMPLETED' | 'VERIFIED' | 'RESOLVED' | 'CLOSED' | 'CANCELLED' | 'CONTRACT_SENT' | 'CONTRACT_SIGNED_30PAID' | 'ACCEPTED_BY_OWNER';
+  serviceRequestStatus?: string;
   requestType: 'INSTALLATION' | 'MAINTENANCE' | 'REPAIR' | 'REPLACEMENT' | 'INITIAL_SETUP';
+  inspectionNotes?: string;
+  diagnosis?: string;
+  resolutionAction?: 'Maintenance' | 'Repair' | 'Replacement' | string;
+  workPerformed?: string;
   isAcceptedByOwner?: boolean;
   acceptedAtByOwner?: string;
   completedAtByTech?: string;

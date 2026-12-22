@@ -1,5 +1,6 @@
 import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { ServiceRequest } from '../../types';
 import { supportService, deviceService } from '../../services';
 import { ZoneNodeMapperModal } from '../../components/control/ZoneNodeMapperModal';
@@ -29,6 +30,7 @@ const savedEstimateSnapshot = (deployment: any) => {
 };
 
 export const ProvisioningPage: React.FC = () => {
+  const navigate = useNavigate();
   const [requests, setRequests] = useState<ServiceRequest[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [deploymentRequests, setDeploymentRequests] = useState<any[]>([]);
@@ -312,7 +314,7 @@ export const ProvisioningPage: React.FC = () => {
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <span>🛠️ Bảo trì & Thay thế</span>
+            <span>🛠️ Bảo trì &amp; Sửa chữa</span>
             <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${
               activeTabFilter === 'MAINTENANCE' ? 'bg-amber-700 text-white' : 'bg-slate-200 text-slate-700'
             }`}>
@@ -413,7 +415,7 @@ export const ProvisioningPage: React.FC = () => {
                       <span className={`px-2.5 py-0.5 rounded text-[10px] font-bold ${
                         isInstallation ? 'bg-emerald-100 text-emerald-900 border border-emerald-300' : 'bg-amber-100 text-amber-900 border border-amber-300'
                       }`}>
-                        {isInstallation ? '⚡ LẮP ĐẶT THIẾT BỊ MỚI' : '🛠️ BẢO TRÌ & THAY THẾ'}
+                        {isInstallation ? '⚡ LẮP ĐẶT THIẾT BỊ MỚI' : '🛠️ BẢO TRÌ & SỬA CHỮA'}
                       </span>
                       <StatusBadge status={req.status} />
 
@@ -547,6 +549,26 @@ export const ProvisioningPage: React.FC = () => {
                     )}
 
                     {/* Interactive Actions for Technician */}
+                    {!isInstallation ? (
+                      <div className="p-3.5 bg-amber-50 border border-amber-200 text-slate-800 rounded-xl shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+                        <div className="flex items-center gap-2">
+                          <Wrench size={16} className="text-amber-600 shrink-0" />
+                          <div>
+                            <span className="text-amber-800 block text-[10px] uppercase font-bold tracking-wide">Quy trình Bảo trì &amp; Sửa chữa 5 bước</span>
+                            <span className="text-slate-700 font-semibold">
+                              Thực hiện Nhận việc ➔ Chẩn đoán ➔ Sửa chữa ➔ Kiểm tra kết nối ➔ Đóng yêu cầu tại trang Yêu cầu bảo trì
+                            </span>
+                          </div>
+                        </div>
+                        <Button
+                          onClick={() => navigate('/technician/maintenance')}
+                          className="bg-amber-600 hover:bg-amber-700 text-white font-bold flex items-center gap-1.5 shadow-sm shrink-0"
+                        >
+                          <Wrench size={14} />
+                          <span>Mở luồng Bảo trì</span>
+                        </Button>
+                      </div>
+                    ) : (
                     <div className="p-3.5 bg-emerald-50 border border-emerald-200 text-slate-800 rounded-xl shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
                       <div className="flex items-center gap-2">
                         <MapPin size={16} className="text-emerald-600 shrink-0" />
@@ -650,6 +672,7 @@ export const ProvisioningPage: React.FC = () => {
                         )}
                       </div>
                     </div>
+                    )}
                   </div>
                 )}
               </div>

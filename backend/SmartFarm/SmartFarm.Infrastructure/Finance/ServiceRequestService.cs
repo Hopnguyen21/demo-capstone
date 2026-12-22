@@ -68,6 +68,8 @@ public sealed class ServiceRequestService(SmartFarmDbContext db, TimeProvider cl
         if (d == null && !DeploymentSupport.IsInstallationCode(c.FailureCode))
         {
             var zoneDevices = await db.Devices.Where(x => x.ZoneId == zoneId && x.FarmId == farm && x.Status != DeviceStatus.Decommissioned).Take(2).ToListAsync(ct);
+            if (zoneDevices.Count == 0)
+                throw new RequestValidationException("deviceId", "Zone hiện không có thiết bị hoạt động để tạo yêu cầu bảo trì.");
             if (zoneDevices.Count > 1)
                 throw new RequestValidationException("deviceId", "Zone có nhiều thiết bị, hãy chọn thiết bị cần bảo trì.");
             d = zoneDevices.FirstOrDefault();
@@ -83,9 +85,39 @@ public sealed class ServiceRequestService(SmartFarmDbContext db, TimeProvider cl
         }
         else if (d != null)
         {
-            if (!await db.DeploymentRequests.AnyAsync(x => x.Id == d.DeploymentRequestId && x.TenantId == tenant && x.FarmId == farm && x.ZoneId == zoneId, ct))
+            if (await db.DeploymentRequests.AnyAsync(x => x.Id == d.DeploymentRequestId && x.TenantId == tenant && x.FarmId == farm && x.ZoneId == zoneId, ct))
+            {
+                deploymentRequestId = d.DeploymentRequestId;
+            }
+            else if (!DeploymentSupport.IsInstallationCode(c.FailureCode))
+            {
+                // Bảo trì thiết bị đã nằm đúng Farm & Zone của Tenant:
+                // ưu tiên đợt triển khai của chính Zone này; nếu không có (thiết bị được gắn từ đợt triển khai chung của cùng Farm/Tenant)
+                // thì cho phép bám đúng đợt triển khai cùng Farm & Tenant của thiết bị đó để không chặn bảo trì.
+                var zoneDep = await db.DeploymentRequests.AsNoTracking()
+                    .Where(x => x.TenantId == tenant && x.FarmId == farm && x.ZoneId == zoneId && x.Status != DeploymentRequestStatus.Cancelled)
+                    .OrderByDescending(x => x.Status == DeploymentRequestStatus.Completed || x.Status == DeploymentRequestStatus.MaintenanceRequired)
+                    .ThenByDescending(x => x.CreatedAtUtc)
+                    .FirstOrDefaultAsync(ct);
+
+                if (zoneDep != null)
+                {
+                    deploymentRequestId = zoneDep.Id;
+                    d.DeploymentRequestId = zoneDep.Id;
+                }
+                else if (await db.DeploymentRequests.AnyAsync(x => x.Id == d.DeploymentRequestId && x.TenantId == tenant && x.FarmId == farm, ct))
+                {
+                    deploymentRequestId = d.DeploymentRequestId;
+                }
+                else
+                {
+                    throw new ResourceConflictException("Liên kết đợt triển khai của thiết bị không thuộc trang trại này. Vui lòng kiểm tra lại hồ sơ thiết bị trước khi bảo trì.");
+                }
+            }
+            else
+            {
                 throw new ResourceConflictException("Device deployment does not match the requested Farm and Zone. Repair the deployment link before creating service work.");
-            deploymentRequestId = d.DeploymentRequestId;
+            }
             d.Status = DeviceStatus.MaintenanceRequired;
         }
         else
@@ -150,6 +182,17 @@ public sealed class ServiceRequestService(SmartFarmDbContext db, TimeProvider cl
         };
         db.ServiceRequests.Add(r); 
         Add(r, owner, ServiceHistoryEventType.Created, ServiceRequestStatus.Open, ServiceRequestStatus.Open, r.Description); 
+        if (caller.Role == UserRole.FarmOwner)
+        {
+            var isInstall = DeploymentSupport.IsInstallationCode(r.FailureCode);
+            var descPreview = r.Description.Length > 200 ? r.Description[..200] + "..." : r.Description;
+            await FlowNotifications.AddForAdminsAsync(
+                db,
+                isInstall ? "Có yêu cầu lắp đặt mới chờ phân công" : "Có yêu cầu bảo trì mới chờ phân công",
+                $"Chủ trang trại {targetFarm.Name} ({zone.Name}) vừa gửi yêu cầu: “{descPreview}”.",
+                NotificationType.Service, r.Id.ToString(), ct,
+                "/admin/requests", AlertSeverity.Info);
+        }
         await db.SaveChangesAsync(ct); 
         return await Load(r.Id, ct);
     }
@@ -227,7 +270,23 @@ public sealed class ServiceRequestService(SmartFarmDbContext db, TimeProvider cl
             AlertSeverity.Info,
             $"/technician/dashboard?requestId={r.Id}");
         await db.SaveChangesAsync(ct); return await Load(id, ct); }
-    public async Task<ServiceRequestView> AcceptAsync(Guid tech, Guid id, CancellationToken ct) { var r = await Assigned(tech, id, ct); Move(r, tech, ServiceRequestStatus.Assigned, ServiceRequestStatus.InProgress, ServiceHistoryEventType.Accepted, null); r.AcceptedAtUtc = clock.GetUtcNow().UtcDateTime; await db.SaveChangesAsync(ct); return await Load(id, ct); }
+    public async Task<ServiceRequestView> AcceptAsync(Guid tech, Guid id, CancellationToken ct)
+    {
+        var r = await Assigned(tech, id, ct);
+        Move(r, tech, ServiceRequestStatus.Assigned, ServiceRequestStatus.InProgress, ServiceHistoryEventType.Accepted, null);
+        r.AcceptedAtUtc = clock.GetUtcNow().UtcDateTime;
+        var isInstall = DeploymentSupport.IsInstallationCode(r.FailureCode);
+        var techName = r.AssignedTechnician?.FullName ?? "Kỹ thuật viên";
+        var where = string.IsNullOrWhiteSpace(r.Zone?.Name) ? (r.Farm?.Name ?? "Trang trại") : $"{r.Zone.Name} ({r.Farm?.Name ?? "Trang trại"})";
+        await FlowNotifications.AddForOwnersAsync(
+            db, r.TenantId, r.CreatedByOwnerId ?? r.DeploymentRequest?.OwnerUserId,
+            isInstall ? "Kỹ thuật viên đã tiếp nhận yêu cầu lắp đặt" : "Kỹ thuật viên đã tiếp nhận yêu cầu bảo trì",
+            $"{techName} đã tiếp nhận và bắt đầu xử lý yêu cầu tại {where}.",
+            NotificationType.Service, r.Id.ToString(), ct,
+            AlertSeverity.Info, $"/owner/support?requestId={r.Id}");
+        await db.SaveChangesAsync(ct);
+        return await Load(id, ct);
+    }
     public async Task<ServiceRequestView> DiagnoseAsync(Guid tech, Guid id, DiagnoseServiceRequestCommand c, CancellationToken ct) { var r = await Assigned(tech, id, ct); Move(r, tech, ServiceRequestStatus.InProgress, ServiceRequestStatus.Diagnosed, ServiceHistoryEventType.Diagnosed, c.Diagnosis); r.InspectionNotes = FinanceService.Required(c.InspectionNotes, "inspectionNotes", 2000); r.Diagnosis = FinanceService.Required(c.Diagnosis, "diagnosis", 2000); r.ResolutionAction = c.ResolutionAction; await db.SaveChangesAsync(ct); return await Load(id, ct); }
     public async Task<ServiceRequestView> RecordWorkAsync(Guid tech, Guid id, RecordServiceWorkCommand c, CancellationToken ct) { var r = await Assigned(tech, id, ct); if (r.ResolutionAction == ServiceResolutionAction.Replacement) throw new ResourceConflictException("Use replacement for a Replacement diagnosis."); Move(r, tech, ServiceRequestStatus.Diagnosed, ServiceRequestStatus.WorkCompleted, ServiceHistoryEventType.WorkRecorded, c.WorkPerformed); r.WorkPerformed = FinanceService.Required(c.WorkPerformed, "workPerformed", 2000); await db.SaveChangesAsync(ct); return await Load(id, ct); }
     public Task<ServiceRequestView> HotSwapAsync(Guid tech, Guid zone, Guid old, Guid request, ReplaceServiceDeviceCommand c, CancellationToken ct) => ReplaceInternal(tech, request, c, zone, old, ct);
@@ -293,6 +352,17 @@ public sealed class ServiceRequestService(SmartFarmDbContext db, TimeProvider cl
         var reason = string.IsNullOrWhiteSpace(c.Reason) ? "Chủ động hủy yêu cầu" : c.Reason.Trim();
         Add(r, userId, ServiceHistoryEventType.Cancelled, from, r.Status, $"Hủy bởi {u.Role}: {reason}");
 
+        if (r.AssignedTechnicianId is { } assignedTechId)
+        {
+            var where = string.IsNullOrWhiteSpace(r.Zone?.Name) ? (r.Farm?.Name ?? "Trang trại") : $"{r.Zone.Name} ({r.Farm?.Name ?? "Trang trại"})";
+            var reasonPreview = reason.Length > 200 ? reason[..200] + "..." : reason;
+            FlowNotifications.Add(
+                db, assignedTechId, null,
+                "Yêu cầu kỹ thuật đã bị hủy",
+                $"Yêu cầu tại {where} đã bị hủy bởi {(u.Role == UserRole.PlatformAdmin ? "Admin" : "Chủ trang trại")}. Lý do: {reasonPreview}",
+                NotificationType.Service, r.Id.ToString(), AlertSeverity.Warning, "/technician/maintenance");
+        }
+
         if (dep != null)
         {
             var old = dep.Status;
@@ -325,6 +395,20 @@ public sealed class ServiceRequestService(SmartFarmDbContext db, TimeProvider cl
         }
         var from = r.Status; r.Status = ServiceRequestStatus.Closed; r.ClosedAtUtc = clock.GetUtcNow().UtcDateTime;
         Add(r, tech, ServiceHistoryEventType.Closed, from, r.Status, installationAfterAcceptance ? "Technician xác nhận hoàn thành sau khi Owner nghiệm thu." : null);
+        var techName = r.AssignedTechnician?.FullName ?? "Kỹ thuật viên";
+        var where = string.IsNullOrWhiteSpace(r.Zone?.Name) ? (r.Farm?.Name ?? "Trang trại") : $"{r.Zone.Name} ({r.Farm?.Name ?? "Trang trại"})";
+        var workPreview = string.IsNullOrWhiteSpace(r.WorkPerformed)
+            ? ""
+            : r.WorkPerformed.Length > 300 ? r.WorkPerformed[..300] + "..." : r.WorkPerformed;
+        var summary = string.IsNullOrWhiteSpace(workPreview) ? "" : $" Kết quả: {workPreview}";
+        await FlowNotifications.AddForOwnersAsync(
+            db, r.TenantId, r.CreatedByOwnerId ?? r.DeploymentRequest?.OwnerUserId,
+            installationAfterAcceptance ? "Yêu cầu lắp đặt đã hoàn tất" : "Yêu cầu bảo trì đã hoàn thành",
+            installationAfterAcceptance
+                ? $"{techName} đã xác nhận hoàn tất và đóng phiếu lắp đặt tại {where}."
+                : $"{techName} đã hoàn thành bảo trì, kiểm tra kết nối đạt và đóng phiếu tại {where}.{summary}",
+            NotificationType.Service, r.Id.ToString(), ct,
+            AlertSeverity.Info, $"/owner/support?requestId={r.Id}");
         await db.SaveChangesAsync(ct); return await Load(id, ct);
     }
     // Farm/Zone nạp kèm để trả tên trang trại và Zone: kỹ thuật viên mất quyền đọc Zone của trang trại khi phiếu đã đóng nên client không tự tra tên được.

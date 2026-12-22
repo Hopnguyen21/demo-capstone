@@ -1,52 +1,102 @@
 import { PageHeader, pageTitleClassName } from "../../components/ui/PageHeader";
 import React, { useState, useEffect } from 'react';
 import { ServiceRequest } from '../../types';
-import { supportService, deviceService } from '../../services';
+import { supportService } from '../../services';
 import { extractApiError } from '../../services/api';
 import { ZoneNodeMapperModal } from '../../components/control/ZoneNodeMapperModal';
 import { FieldSurveyReportModal } from '../../components/reports/FieldSurveyReportModal';
-import { StatusBadge, Button, Modal, Input } from '../../components/ui/BaseUI';
-import { Wrench, RefreshCw, CheckCircle2, AlertTriangle, ArrowRight, MapPin, CheckSquare, Layers, Lock, Building2, FileText } from 'lucide-react';
+import { StatusBadge, Button, Modal } from '../../components/ui/BaseUI';
+import {
+  Wrench, CheckCircle2, AlertTriangle, MapPin, Building2, FileText,
+  Play, Stethoscope, ClipboardCheck, Wifi, Lock, RefreshCw
+} from 'lucide-react';
+
+const MAINTENANCE_STEPS = [
+  { key: 'ASSIGNED', label: 'Tiếp nhận' },
+  { key: 'IN_PROGRESS', label: 'Chẩn đoán' },
+  { key: 'DIAGNOSED', label: 'Sửa chữa' },
+  { key: 'WORK_COMPLETED', label: 'Kiểm tra kết nối' },
+  { key: 'VERIFIED', label: 'Đóng phiếu' },
+] as const;
+
+const RESOLUTION_LABELS: Record<string, string> = {
+  Maintenance: 'Bảo trì',
+  Repair: 'Sửa chữa',
+};
+
+const STATUS_LABELS: Record<string, string> = {
+  OPEN: 'Mới tạo',
+  ASSIGNED: 'Chờ nhận việc',
+  IN_PROGRESS: 'Đang xử lý',
+  DIAGNOSED: 'Đã chẩn đoán',
+  WORK_COMPLETED: 'Đã sửa xong',
+  VERIFIED: 'Đã kiểm tra kết nối',
+  RESOLVED: 'Đã giải quyết',
+  CLOSED: 'Đã đóng',
+  CANCELLED: 'Đã hủy',
+};
+
+function getStepIndex(status: string): number {
+  switch (status) {
+    case 'ASSIGNED': return 0;
+    case 'IN_PROGRESS': return 1;
+    case 'DIAGNOSED': return 2;
+    case 'WORK_COMPLETED': return 3;
+    case 'VERIFIED': return 4;
+    case 'CLOSED':
+    case 'RESOLVED':
+      return 5;
+    default:
+      return -1;
+  }
+}
 
 export const MaintenancePage: React.FC = () => {
   const [requests, setRequests] = useState<ServiceRequest[]>([]);
-  const [nodes, setNodes] = useState<any[]>([]);
-  const [farmDevices, setFarmDevices] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busyId, setBusyId] = useState<string | null>(null);
   const [selectedRequestForMapper, setSelectedRequestForMapper] = useState<ServiceRequest | null>(null);
   const [selectedRequestForSurvey, setSelectedRequestForSurvey] = useState<ServiceRequest | null>(null);
-  const [isHotSwapOpen, setIsHotSwapOpen] = useState(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [hotSwapError, setHotSwapError] = useState<string | null>(null);
 
-  const [hotSwapOldNode, setHotSwapOldNode] = useState<string>('');
-  const [hotSwapNewDeviceId, setHotSwapNewDeviceId] = useState<string>('');
-  const [hotSwapNewSerial, setHotSwapNewSerial] = useState<string>('');
-  const [hotSwapTargetReq, setHotSwapTargetReq] = useState<string>('');
-  const [isSubmittingHotSwap, setIsSubmittingHotSwap] = useState<boolean>(false);
+  // Modals for maintenance workflow steps
+  const [diagnoseReq, setDiagnoseReq] = useState<ServiceRequest | null>(null);
+  const [diagForm, setDiagForm] = useState<{
+    inspectionNotes: string;
+    diagnosis: string;
+    resolutionAction: 'Maintenance' | 'Repair';
+  }>({ inspectionNotes: '', diagnosis: '', resolutionAction: 'Repair' });
+
+  const [workReq, setWorkReq] = useState<ServiceRequest | null>(null);
+  const [workPerformed, setWorkPerformed] = useState('');
+
+  const [testReq, setTestReq] = useState<ServiceRequest | null>(null);
+  const [testForm, setTestForm] = useState({
+    succeeded: true,
+    rssi: '',
+    roundTripLatencyMs: '',
+    errorCode: '',
+    errorMessage: '',
+  });
+  const [closeReq, setCloseReq] = useState<ServiceRequest | null>(null);
+
+  const showSuccess = (msg: string) => {
+    setSuccessMsg(msg);
+    setTimeout(() => setSuccessMsg(null), 4500);
+  };
 
   const loadRequests = async () => {
+    setLoading(true);
     try {
       const data = await supportService.getServiceRequests();
       const list = Array.isArray(data) ? data : [];
       setRequests(list);
-      const maint = list.filter(r => {
-        const t = String(r.requestType || '').toUpperCase();
-        return t === 'MAINTENANCE' || t === 'REPAIR' || t === 'REPLACEMENT';
-      });
-      const uniqueZoneIds = Array.from(new Set(maint.map(r => r.zoneId).filter((id): id is string => Boolean(id))));
-      const uniqueFarmIds = Array.from(new Set(maint.map(r => r.farmId).filter((id): id is string => Boolean(id))));
-      const [zoneNodeLists, farmDevLists] = await Promise.all([
-        Promise.all(uniqueZoneIds.map(zid => deviceService.getNodes(zid).catch(() => []))),
-        Promise.all(uniqueFarmIds.map(fid => deviceService.getFarmDevices(fid).catch(() => []))),
-      ]);
-      const dedupNodes = Array.from(new Map(zoneNodeLists.flat().map((n: any) => [n.deviceId || n.nodeId || n.id, n])).values());
-      const dedupFarmDevs = Array.from(new Map(farmDevLists.flat().map((d: any) => [d.deviceId || d.id, d])).values());
-      setNodes(dedupNodes);
-      setFarmDevices(dedupFarmDevs);
     } catch (err) {
       console.error('Failed to load requests:', err);
       setErrorMsg(`Không tải được danh sách yêu cầu bảo trì: ${extractApiError(err)}`);
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -56,73 +106,128 @@ export const MaintenancePage: React.FC = () => {
 
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
 
-  // Filter ONLY maintenance, repair, and replacement requests
   const maintenanceRequests = requests.filter(r =>
     r.requestType === 'MAINTENANCE' || r.requestType === 'REPAIR' || r.requestType === 'REPLACEMENT'
   );
 
   const displayedRequests = maintenanceRequests.filter(r => {
     if (statusFilter === 'ALL') return true;
-    if (statusFilter === 'ACCEPTED') return Boolean(r.isAcceptedByOwner) && r.status !== 'RESOLVED' && r.status !== 'CLOSED';
-    if (statusFilter === 'WAITING_ACCEPTANCE') return !r.isAcceptedByOwner && r.status !== 'RESOLVED' && r.status !== 'CLOSED';
+    if (statusFilter === 'ASSIGNED') return r.status === 'ASSIGNED' || r.status === 'OPEN';
+    if (statusFilter === 'IN_PROGRESS') return ['IN_PROGRESS', 'DIAGNOSED', 'WORK_COMPLETED'].includes(r.status);
+    if (statusFilter === 'VERIFIED') return r.status === 'VERIFIED';
     if (statusFilter === 'COMPLETED') return r.status === 'RESOLVED' || r.status === 'CLOSED';
     return r.status === statusFilter;
   });
 
-  const activeHotSwapReq = requests.find(r => r.serviceRequestId === (hotSwapTargetReq || maintenanceRequests[0]?.serviceRequestId));
-  const candidateOldNodes = activeHotSwapReq?.zoneId
-    ? nodes.filter((n: any) => !n.zoneId || n.zoneId === activeHotSwapReq.zoneId)
-    : nodes;
-  const candidateReplacementDevices = farmDevices.filter((d: any) => {
-    const id = d.deviceId || d.id;
-    const oldId = hotSwapOldNode || candidateOldNodes[0]?.deviceId || candidateOldNodes[0]?.nodeId || candidateOldNodes[0]?.id;
-    if (!id || id === oldId) return false;
-    return !activeHotSwapReq?.farmId || !d.farmId || d.farmId === activeHotSwapReq.farmId;
-  });
-
-  const handleExecuteHotSwap = async () => {
-    setHotSwapError(null);
-    const targetReqId = hotSwapTargetReq || maintenanceRequests[0]?.serviceRequestId;
-    if (!targetReqId) {
-      setHotSwapError('Chưa có yêu cầu bảo trì hợp lệ để thực hiện Hot-Swap.');
-      return;
-    }
-    const req = requests.find(r => r.serviceRequestId === targetReqId);
-    const zoneId = req?.zoneId;
-    const oldDev = hotSwapOldNode || candidateOldNodes[0]?.deviceId || candidateOldNodes[0]?.nodeId || candidateOldNodes[0]?.id;
-    const newDev = hotSwapNewDeviceId.trim();
-    if (!zoneId || !oldDev) {
-      setHotSwapError('Chưa có Zone hoặc Node cần thay thế hợp lệ.');
-      return;
-    }
-    if (!newDev) {
-      setHotSwapError('Vui lòng chọn hoặc nhập mã thiết bị thay thế mới (Replacement Device ID).');
-      return;
-    }
-    if (newDev === oldDev) {
-      setHotSwapError('Thiết bị thay thế mới không được trùng với thiết bị cũ cần thay.');
-      return;
-    }
-
-    const noteText = hotSwapNewSerial.trim()
-      ? `Hot-swap 1-đổi-1 (Serial mới: ${hotSwapNewSerial.trim()})`
-      : 'Hot-swap 1-đổi-1 thực hiện bởi Kỹ thuật viên';
-
-    setIsSubmittingHotSwap(true);
+  const handleAccept = async (req: ServiceRequest) => {
+    setErrorMsg(null);
+    setBusyId(req.serviceRequestId);
     try {
-      await supportService.hotSwapDevice(zoneId, oldDev, newDev, targetReqId, noteText);
+      await supportService.acceptServiceRequest(req.serviceRequestId);
       await loadRequests();
-      setIsHotSwapOpen(false);
-      setHotSwapNewDeviceId('');
-      setHotSwapNewSerial('');
-      setHotSwapError(null);
-      setSuccessMsg(`Đã thực hiện quy trình Hot-Swap 1-đổi-1 thành công!`);
-      setTimeout(() => setSuccessMsg(null), 4000);
-    } catch (err: any) {
-      console.error('Hot-swap failed:', err);
-      setHotSwapError(`Thực hiện Hot-Swap thất bại: ${extractApiError(err)}`);
+      showSuccess(`Đã nhận việc bảo trì [${req.title}]. Bạn có thể tiến hành chẩn đoán.`);
+    } catch (err) {
+      setErrorMsg(`Không thể nhận việc: ${extractApiError(err)}`);
     } finally {
-      setIsSubmittingHotSwap(false);
+      setBusyId(null);
+    }
+  };
+
+  const handleSubmitDiagnosis = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!diagnoseReq) return;
+    if (!diagForm.inspectionNotes.trim() || !diagForm.diagnosis.trim()) {
+      setErrorMsg('Vui lòng nhập đầy đủ Ghi chú kiểm tra và Kết luận chẩn đoán.');
+      return;
+    }
+    setErrorMsg(null);
+    setBusyId(diagnoseReq.serviceRequestId);
+    try {
+      await supportService.diagnoseServiceRequest(diagnoseReq.serviceRequestId, {
+        inspectionNotes: diagForm.inspectionNotes.trim(),
+        diagnosis: diagForm.diagnosis.trim(),
+        resolutionAction: diagForm.resolutionAction,
+      });
+      setDiagnoseReq(null);
+      setDiagForm({ inspectionNotes: '', diagnosis: '', resolutionAction: 'Repair' });
+      await loadRequests();
+      showSuccess('Đã ghi nhận chẩn đoán. Bước tiếp theo: Ghi kết quả sửa chữa.');
+    } catch (err) {
+      setErrorMsg(`Không thể lưu chẩn đoán: ${extractApiError(err)}`);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSubmitWork = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!workReq) return;
+    if (!workPerformed.trim()) {
+      setErrorMsg('Vui lòng mô tả công việc sửa chữa / bảo trì đã thực hiện.');
+      return;
+    }
+    setErrorMsg(null);
+    setBusyId(workReq.serviceRequestId);
+    try {
+      await supportService.recordServiceWork(workReq.serviceRequestId, workPerformed.trim());
+      setWorkReq(null);
+      setWorkPerformed('');
+      await loadRequests();
+      showSuccess('Đã ghi nhận kết quả sửa chữa. Bước tiếp theo: Kiểm tra kết nối thiết bị.');
+    } catch (err) {
+      setErrorMsg(`Không thể ghi nhận công việc: ${extractApiError(err)}`);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSubmitConnectionTest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!testReq) return;
+    setErrorMsg(null);
+    setBusyId(testReq.serviceRequestId);
+    try {
+      const rssiNum = testForm.rssi.trim() !== '' ? Number(testForm.rssi.trim()) : undefined;
+      const latencyNum = testForm.roundTripLatencyMs.trim() !== '' ? parseInt(testForm.roundTripLatencyMs.trim(), 10) : undefined;
+      await supportService.recordConnectionTest(testReq.serviceRequestId, {
+        succeeded: testForm.succeeded,
+        observedAtUtc: new Date().toISOString(),
+        ...(Number.isFinite(rssiNum) ? { rssi: rssiNum } : {}),
+        ...(Number.isFinite(latencyNum) ? { roundTripLatencyMs: latencyNum } : {}),
+        ...(!testForm.succeeded && testForm.errorCode.trim() ? { errorCode: testForm.errorCode.trim() } : {}),
+        ...(!testForm.succeeded && testForm.errorMessage.trim() ? { errorMessage: testForm.errorMessage.trim() } : {}),
+      });
+      setTestReq(null);
+      setTestForm({ succeeded: true, rssi: '', roundTripLatencyMs: '', errorCode: '', errorMessage: '' });
+      await loadRequests();
+      showSuccess(
+        testForm.succeeded
+          ? 'Kiểm tra kết nối thành công! Phiếu đã sẵn sàng để Đóng yêu cầu.'
+          : 'Đã ghi nhận kết quả kiểm tra kết nối thất bại. Hãy kiểm tra lại thiết bị trước khi đóng.'
+      );
+    } catch (err) {
+      setErrorMsg(`Không thể lưu kết quả kiểm tra kết nối: ${extractApiError(err)}`);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleCloseRequest = async (req: ServiceRequest) => {
+    if (req.status !== 'VERIFIED') {
+      setErrorMsg('Cần hoàn tất kiểm tra kết nối thành công (Verified) trước khi đóng phiếu bảo trì.');
+      return;
+    }
+    setErrorMsg(null);
+    setBusyId(req.serviceRequestId);
+    try {
+      await supportService.completeByTechnician(req.serviceRequestId);
+      setCloseReq(null);
+      await loadRequests();
+      showSuccess(`Đã đóng phiếu bảo trì [${req.title}], khôi phục thiết bị Online và gửi thông báo cho Chủ trang trại!`);
+    } catch (err) {
+      setErrorMsg(`Không thể đóng yêu cầu: ${extractApiError(err)}`);
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -134,30 +239,17 @@ export const MaintenancePage: React.FC = () => {
       if (!zoneId) throw new Error('Yêu cầu bảo trì chưa gắn Zone thật.');
       await supportService.updateMappedNodes(zoneId, mappedNodes, requestId);
       await loadRequests();
-      setSuccessMsg(`Đã cập nhật biểu đồ GIS và lưu vị trí ${mappedCount} Nodes cho Phân khu Bảo trì!`);
-      setTimeout(() => setSuccessMsg(null), 4000);
-    } catch (err: any) {
+      showSuccess(`Đã cập nhật sơ đồ GIS và lưu vị trí ${mappedCount} Nodes cho Phân khu Bảo trì!`);
+    } catch (err) {
       console.error('Failed to update mapped nodes in maintenance:', err);
-      setErrorMsg(`Lỗi lưu biểu đồ GIS: ${extractApiError(err)}`);
+      setErrorMsg(`Lỗi lưu sơ đồ GIS: ${extractApiError(err)}`);
     }
   };
 
-  const handleCompleteRequest = async (req: ServiceRequest) => {
-    if (!req.isAcceptedByOwner) {
-      setErrorMsg('Bạn chỉ có thể Xác nhận Hoàn thành sau khi Chủ trang trại (Owner) đã bấm "Đã nghiệm thu"!');
-      return;
-    }
-    setErrorMsg(null);
-    try {
-      await supportService.completeByTechnician(req.serviceRequestId);
-      await loadRequests();
-      setSuccessMsg(`Đã xác nhận hoàn thành công trình Bảo trì [${req.title}]!`);
-      setTimeout(() => setSuccessMsg(null), 4000);
-    } catch (err: any) {
-      console.error('Failed to complete maintenance request:', err);
-      setErrorMsg(`Không thể xác nhận hoàn thành: ${extractApiError(err)}`);
-    }
-  };
+  const countAssigned = maintenanceRequests.filter(r => r.status === 'ASSIGNED' || r.status === 'OPEN').length;
+  const countInProgress = maintenanceRequests.filter(r => ['IN_PROGRESS', 'DIAGNOSED', 'WORK_COMPLETED'].includes(r.status)).length;
+  const countVerified = maintenanceRequests.filter(r => r.status === 'VERIFIED').length;
+  const countCompleted = maintenanceRequests.filter(r => r.status === 'RESOLVED' || r.status === 'CLOSED').length;
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-10">
@@ -168,17 +260,21 @@ export const MaintenancePage: React.FC = () => {
             Yêu cầu bảo trì
           </h1>
           <p className="text-xs text-slate-600 mt-1">
-            Kỹ thuật viên xử lý yêu cầu bảo trì ➔ Vào Zone để chấm/định vị lại các Node thay thế ➔ Chờ Owner bấm **"Đã nghiệm thu"** ➔ Bấm **"Xác nhận hoàn thành"**.
+            Quy trình bảo trì &amp; sửa chữa: Nhận việc ➔ Ghi chẩn đoán ➔ Ghi kết quả sửa chữa ➔ Kiểm tra kết nối ➔ Đóng yêu cầu.
           </p>
         </div>
-
-        <Button onClick={() => setIsHotSwapOpen(true)} className="bg-amber-400 hover:bg-amber-300 text-amber-950 font-bold shrink-0 shadow-sm">
-          <RefreshCw size={16} className="mr-1.5" /> Hot-Swap Thay 1-Đổi-1
+        <Button
+          onClick={loadRequests}
+          disabled={loading}
+          className="bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-semibold text-xs flex items-center gap-1.5"
+        >
+          <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+          <span>Làm mới</span>
         </Button>
       </PageHeader>
 
       {successMsg && (
-        <div className="p-3.5 bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center gap-2 animate-in fade-in">
+        <div className="p-3.5 bg-emerald-600 text-white rounded-xl text-xs font-bold flex items-center gap-2">
           <CheckCircle2 size={18} className="shrink-0" />
           <span>{successMsg}</span>
         </div>
@@ -190,17 +286,17 @@ export const MaintenancePage: React.FC = () => {
             <AlertTriangle size={16} className="text-rose-600 shrink-0" />
             <span>{errorMsg}</span>
           </div>
-          <button type="button" onClick={() => setErrorMsg(null)} className="text-rose-600 hover:underline text-[11px]">Đóng</button>
+          <button type="button" onClick={() => setErrorMsg(null)} className="text-rose-600 hover:underline text-[11px] cursor-pointer">Đóng</button>
         </div>
       )}
 
-      {/* Filter and Overview */}
+      {/* Filter Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-3 border border-slate-200 rounded-2xl shadow-xs">
-        <div className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-xl">
+        <div className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-xl flex-wrap">
           <button
             type="button"
             onClick={() => setStatusFilter('ALL')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
               statusFilter === 'ALL' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
@@ -208,50 +304,56 @@ export const MaintenancePage: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={() => setStatusFilter('WAITING_ACCEPTANCE')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
-              statusFilter === 'WAITING_ACCEPTANCE' ? 'bg-amber-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+            onClick={() => setStatusFilter('ASSIGNED')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+              statusFilter === 'ASSIGNED' ? 'bg-amber-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <span>⏳ Chờ Owner Nghiệm thu</span>
+            <span>Chờ nhận việc</span>
             <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-              statusFilter === 'WAITING_ACCEPTANCE' ? 'bg-amber-700 text-white' : 'bg-slate-200 text-slate-700'
-            }`}>
-              {maintenanceRequests.filter(r => !r.isAcceptedByOwner && r.status !== 'RESOLVED' && r.status !== 'CLOSED').length}
-            </span>
+              statusFilter === 'ASSIGNED' ? 'bg-amber-700 text-white' : 'bg-slate-200 text-slate-700'
+            }`}>{countAssigned}</span>
           </button>
           <button
             type="button"
-            onClick={() => setStatusFilter('ACCEPTED')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
-              statusFilter === 'ACCEPTED' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+            onClick={() => setStatusFilter('IN_PROGRESS')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+              statusFilter === 'IN_PROGRESS' ? 'bg-sky-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <span>✅ Sẵn sàng hoàn tất</span>
+            <span>Đang xử lý</span>
             <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-              statusFilter === 'ACCEPTED' ? 'bg-emerald-700 text-white' : 'bg-slate-200 text-slate-700'
-            }`}>
-              {maintenanceRequests.filter(r => Boolean(r.isAcceptedByOwner) && r.status !== 'RESOLVED' && r.status !== 'CLOSED').length}
-            </span>
+              statusFilter === 'IN_PROGRESS' ? 'bg-sky-700 text-white' : 'bg-slate-200 text-slate-700'
+            }`}>{countInProgress}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setStatusFilter('VERIFIED')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+              statusFilter === 'VERIFIED' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <span>Sẵn sàng đóng</span>
+            <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+              statusFilter === 'VERIFIED' ? 'bg-emerald-700 text-white' : 'bg-slate-200 text-slate-700'
+            }`}>{countVerified}</span>
           </button>
           <button
             type="button"
             onClick={() => setStatusFilter('COMPLETED')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
               statusFilter === 'COMPLETED' ? 'bg-slate-800 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
             <span>Đã hoàn thành</span>
             <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${
               statusFilter === 'COMPLETED' ? 'bg-slate-700 text-white' : 'bg-slate-200 text-slate-700'
-            }`}>
-              {maintenanceRequests.filter(r => r.status === 'RESOLVED' || r.status === 'CLOSED').length}
-            </span>
+            }`}>{countCompleted}</span>
           </button>
         </div>
 
         <span className="text-xs text-slate-500 font-mono hidden md:inline">
-          Chức năng Chấm Node hoạt động ở cả 2 phần Lắp đặt & Bảo trì
+          Đồng bộ 5 bước bảo trì giữa Web &amp; Mobile
         </span>
       </div>
 
@@ -263,114 +365,220 @@ export const MaintenancePage: React.FC = () => {
           </div>
         ) : (
           displayedRequests.map(req => {
-            const isAccepted = Boolean(req.isAcceptedByOwner);
+            const isBusy = busyId === req.serviceRequestId;
             const isCompleted = req.status === 'RESOLVED' || req.status === 'CLOSED';
+            const isCancelled = req.status === 'CANCELLED';
+            const stepIdx = getStepIndex(req.status);
 
             return (
               <div key={req.serviceRequestId} className="p-5 bg-white border border-slate-200 rounded-2xl shadow-xs space-y-4 hover:border-slate-300 transition-all">
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                   <div className="space-y-1">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 font-bold text-[10px]">
-                        🛠️ YÊU CẦU BẢO TRÌ / HOT-SWAP NODE
+                      <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 font-bold text-[10px] flex items-center gap-1">
+                        <Wrench size={11} /> YÊU CẦU BẢO TRÌ / SỬA CHỮA
                       </span>
-                      <StatusBadge status={req.status} />
-                      {isAccepted ? (
-                        <span className="px-2.5 py-0.5 rounded-full bg-emerald-500 text-white font-bold text-[10px] flex items-center gap-1">
-                          <CheckSquare size={12} /> OWNER ĐÃ NGHIỆM THU
-                        </span>
-                      ) : (
-                        <span className="px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800 text-[10px] font-bold border border-amber-200">
-                          Chờ Owner Nghiệm thu
+                      <StatusBadge status={req.status} label={STATUS_LABELS[req.status] ?? req.status} />
+                      {req.failureCode && (
+                        <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 font-mono text-[10px] font-semibold">
+                          {req.failureCode}
                         </span>
                       )}
-                      <span className="text-[10px] text-slate-400 font-mono">#{req.serviceRequestId}</span>
+                      {req.resolutionAction && (
+                        <span className="px-2 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 font-semibold text-[10px]">
+                          Hướng xử lý: {RESOLUTION_LABELS[req.resolutionAction] ?? req.resolutionAction}
+                        </span>
+                      )}
+                      <span className="text-[10px] text-slate-400 font-mono">#{req.serviceRequestId.substring(0, 8)}</span>
                     </div>
 
                     <h3 className="text-base font-bold text-slate-900 mt-1">{req.title}</h3>
-                    <p className="text-xs text-slate-500 flex items-center gap-2">
+                    <p className="text-xs text-slate-500 flex items-center gap-2 flex-wrap">
                       <span className="font-semibold text-emerald-800 flex items-center gap-1">
                         <Building2 size={13} /> {req.farmName} ({req.zoneName})
                       </span>
-                      <span>•</span>
-                      <span>Yêu cầu bởi: {req.requestedBy}</span>
+                      {req.assignedOwnerName && (
+                        <>
+                          <span>•</span>
+                          <span>Chủ trang trại: {req.assignedOwnerName}</span>
+                        </>
+                      )}
                     </p>
                   </div>
 
                   <div className="text-right text-xs shrink-0 font-mono">
-                    <span className="text-slate-400 block text-[10px]">Tiến độ Node</span>
+                    <span className="text-slate-400 block text-[10px]">Vị trí GIS</span>
                     <strong className="text-amber-700 font-bold">{req.mappedNodesCount || 0} Nodes đã chấm</strong>
                   </div>
                 </div>
+
+                {/* 5-step Maintenance Progress */}
+                {!isCancelled && stepIdx >= 0 && (
+                  <div className="grid grid-cols-5 gap-1.5 pt-1">
+                    {MAINTENANCE_STEPS.map((step, i) => {
+                      const done = stepIdx > i;
+                      const active = stepIdx === i;
+                      return (
+                        <div
+                          key={step.key}
+                          className={`px-2 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 ${
+                            done
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                              : active
+                              ? 'bg-amber-50 border-amber-300 text-amber-900'
+                              : 'bg-slate-50 border-slate-200 text-slate-400'
+                          }`}
+                        >
+                          <span className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 ${
+                            done
+                              ? 'bg-emerald-600 text-white'
+                              : active
+                              ? 'bg-amber-500 text-white'
+                              : 'bg-slate-200 text-slate-500'
+                          }`}>
+                            {done ? '✓' : i + 1}
+                          </span>
+                          <span className="truncate">{step.label}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
 
                 <p className="text-xs text-slate-700 p-3 bg-slate-50 border border-slate-100 rounded-xl leading-relaxed">
                   {req.description}
                 </p>
 
+                {/* Recorded Maintenance Details */}
+                {(req.inspectionNotes || req.diagnosis || req.workPerformed) && (
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
+                    {req.inspectionNotes && (
+                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl">
+                        <span className="text-[10px] font-bold uppercase text-slate-500 block mb-0.5">Ghi chú kiểm tra</span>
+                        <p className="text-slate-800">{req.inspectionNotes}</p>
+                      </div>
+                    )}
+                    {req.diagnosis && (
+                      <div className="p-3 bg-sky-50/70 border border-sky-200 rounded-xl">
+                        <span className="text-[10px] font-bold uppercase text-sky-700 block mb-0.5">Kết luận chẩn đoán</span>
+                        <p className="text-slate-800">{req.diagnosis}</p>
+                      </div>
+                    )}
+                    {req.workPerformed && (
+                      <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-xl">
+                        <span className="text-[10px] font-bold uppercase text-emerald-700 block mb-0.5">Công việc đã thực hiện</span>
+                        <p className="text-slate-800">{req.workPerformed}</p>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Interactive Actions for Technician */}
                 <div className="p-3.5 bg-emerald-900 border border-emerald-700/80 text-white rounded-xl shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
                   <div className="flex items-center gap-2">
-                    <MapPin size={16} className="text-amber-300 shrink-0" />
+                    <Wrench size={16} className="text-amber-300 shrink-0" />
                     <div>
                       <span className="text-emerald-200 block text-[10px] uppercase font-bold tracking-wide">Thao tác Thực địa Bảo trì</span>
-                      <span className="text-emerald-50 font-semibold">Chấm lại Node trên sơ đồ GIS hoặc thực hiện Hot-Swap 1-đổi-1</span>
+                      <span className="text-emerald-50 font-semibold">
+                        Thực hiện tuần tự từng bước bảo trì, kiểm tra kết nối và đóng phiếu
+                      </span>
                     </div>
                   </div>
 
                   <div className="flex items-center gap-2 flex-wrap">
-                    {/* Survey report button */}
+                    {/* Secondary field tools */}
                     <Button
                       onClick={() => setSelectedRequestForSurvey(req)}
                       className="bg-emerald-800 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5 shadow-sm border border-emerald-600/50"
                       title="Lập hoặc xem Phiếu khảo sát thực địa hiện trạng thiết bị"
                     >
                       <FileText size={14} className="text-emerald-300" />
-                      <span>📋 Khảo sát Thực địa</span>
+                      <span>Khảo sát Thực địa</span>
                     </Button>
 
-                    {/* Hot Swap Quick Trigger for this specific request */}
-                    <Button
-                      onClick={() => {
-                        setHotSwapTargetReq(req.serviceRequestId);
-                        setIsHotSwapOpen(true);
-                      }}
-                      className="bg-emerald-950/80 hover:bg-emerald-950 text-amber-300 border border-emerald-600/60 font-bold"
-                    >
-                      <RefreshCw size={14} className="mr-1.5" /> Hot-Swap Node
-                    </Button>
-
-                    {/* Button 1: Vào Zone Chấm Node */}
                     <Button
                       onClick={() => setSelectedRequestForMapper(req)}
-                      className="bg-amber-600 hover:bg-amber-500 text-white font-bold"
+                      className="bg-emerald-800 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5 border border-emerald-600/50"
                     >
-                      <MapPin size={15} className="mr-1.5" /> Vào Zone Chấm Node
+                      <MapPin size={14} className="text-amber-300" />
+                      <span>Xem / Chấm Node</span>
                     </Button>
 
-                    {/* Button 2: Xác nhận hoàn thành (Enabled only if Owner accepted) */}
-                    {isCompleted ? (
+                    {/* Primary Maintenance Workflow Action Button */}
+                    {req.status === 'ASSIGNED' && (
+                      <Button
+                        disabled={isBusy}
+                        onClick={() => handleAccept(req)}
+                        className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold flex items-center gap-1.5 shadow-md"
+                      >
+                        <Play size={14} />
+                        <span>{isBusy ? 'Đang xử lý...' : 'Nhận việc'}</span>
+                      </Button>
+                    )}
+
+                    {req.status === 'IN_PROGRESS' && (
+                      <Button
+                        disabled={isBusy}
+                        onClick={() => {
+                          setDiagForm({ inspectionNotes: '', diagnosis: '', resolutionAction: 'Repair' });
+                          setDiagnoseReq(req);
+                        }}
+                        className="bg-sky-400 hover:bg-sky-300 text-slate-950 font-bold flex items-center gap-1.5 shadow-md"
+                      >
+                        <Stethoscope size={14} />
+                        <span>Ghi chẩn đoán</span>
+                      </Button>
+                    )}
+
+                    {req.status === 'DIAGNOSED' && (
+                      <Button
+                        disabled={isBusy}
+                        onClick={() => {
+                          setWorkPerformed('');
+                          setWorkReq(req);
+                        }}
+                        className="bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold flex items-center gap-1.5 shadow-md"
+                      >
+                        <ClipboardCheck size={14} />
+                        <span>Ghi kết quả sửa chữa</span>
+                      </Button>
+                    )}
+
+                    {req.status === 'WORK_COMPLETED' && (
+                      <Button
+                        disabled={isBusy}
+                        onClick={() => {
+                          setTestForm({ succeeded: true, rssi: '', roundTripLatencyMs: '', errorCode: '', errorMessage: '' });
+                          setTestReq(req);
+                        }}
+                        className="bg-teal-400 hover:bg-teal-300 text-slate-950 font-bold flex items-center gap-1.5 shadow-md"
+                      >
+                        <Wifi size={14} />
+                        <span>Kiểm tra kết nối</span>
+                      </Button>
+                    )}
+
+                    {req.status === 'VERIFIED' && (
+                      <Button
+                        disabled={isBusy}
+                        onClick={() => setCloseReq(req)}
+                        className="bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold flex items-center gap-1.5 shadow-md"
+                      >
+                        <CheckCircle2 size={15} />
+                        <span>{isBusy ? 'Đang đóng...' : 'Đóng yêu cầu'}</span>
+                      </Button>
+                    )}
+
+                    {isCompleted && (
                       <span className="px-3 py-1.5 rounded-lg bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30 flex items-center gap-1">
                         <CheckCircle2 size={14} /> Đã hoàn thành
                       </span>
-                    ) : isAccepted ? (
-                      <Button
-                        onClick={() => handleCompleteRequest(req)}
-                        className="bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-bold animate-pulse shadow-md"
-                      >
-                        <CheckCircle2 size={15} className="mr-1.5" /> Xác nhận Hoàn thành (Owner đã nghiệm thu)
-                      </Button>
-                    ) : (
-                      <div className="relative group">
-                        <Button
-                          disabled
-                          className="bg-emerald-950/60 text-emerald-300/50 border border-emerald-800/80 cursor-not-allowed"
-                        >
-                          <Lock size={14} className="mr-1.5 text-emerald-400/40" /> Xác nhận Hoàn thành
-                        </Button>
-                        <div className="absolute right-0 bottom-full mb-1 hidden group-hover:block w-56 p-2 bg-emerald-950 text-amber-200 text-[10px] rounded shadow-lg border border-emerald-700">
-                          Chờ Chủ trang trại (Owner) bấm "Đã nghiệm thu" mới kích hoạt nút này!
-                        </div>
-                      </div>
+                    )}
+
+                    {isCancelled && (
+                      <span className="px-3 py-1.5 rounded-lg bg-slate-700/60 text-slate-300 font-bold border border-slate-600 flex items-center gap-1">
+                        <Lock size={14} /> Đã hủy
+                      </span>
                     )}
                   </div>
                 </div>
@@ -379,6 +587,206 @@ export const MaintenancePage: React.FC = () => {
           })
         )}
       </div>
+
+      {/* Modal 1: Ghi chẩn đoán */}
+      <Modal
+        isOpen={Boolean(diagnoseReq)}
+        onClose={() => setDiagnoseReq(null)}
+        title="Ghi Chẩn Đoán Sự Cố"
+      >
+        <form onSubmit={handleSubmitDiagnosis} className="space-y-4 text-xs">
+          <div>
+            <label className="block text-slate-700 font-bold mb-1">Ghi chú kiểm tra hiện trường *</label>
+            <textarea
+              required
+              rows={3}
+              value={diagForm.inspectionNotes}
+              onChange={e => setDiagForm(prev => ({ ...prev, inspectionNotes: e.target.value }))}
+              placeholder="VD: Kiểm tra nguồn cấp, dây cảm biến và tín hiệu Wi-Fi tại Node..."
+              className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-emerald-600"
+            />
+          </div>
+          <div>
+            <label className="block text-slate-700 font-bold mb-1">Kết luận chẩn đoán *</label>
+            <textarea
+              required
+              rows={3}
+              value={diagForm.diagnosis}
+              onChange={e => setDiagForm(prev => ({ ...prev, diagnosis: e.target.value }))}
+              placeholder="VD: Lỏng đầu nối cảm biến độ ẩm đất, cần vệ sinh và cố định lại tiếp điểm..."
+              className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-emerald-600"
+            />
+          </div>
+          <div>
+            <label className="block text-slate-700 font-bold mb-1">Hướng xử lý *</label>
+            <select
+              value={diagForm.resolutionAction}
+              onChange={e => setDiagForm(prev => ({ ...prev, resolutionAction: e.target.value as 'Maintenance' | 'Repair' }))}
+              className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-emerald-600"
+            >
+              <option value="Repair">Sửa chữa</option>
+              <option value="Maintenance">Bảo trì</option>
+            </select>
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+            <Button type="button" onClick={() => setDiagnoseReq(null)} className="bg-slate-100 hover:bg-slate-200 text-slate-700">
+              Hủy
+            </Button>
+            <Button type="submit" disabled={Boolean(busyId)} className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold">
+              {busyId ? 'Đang lưu...' : 'Xác nhận chẩn đoán'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal 2: Ghi kết quả sửa chữa */}
+      <Modal
+        isOpen={Boolean(workReq)}
+        onClose={() => setWorkReq(null)}
+        title="Ghi Nhận Kết Quả Sửa Chữa / Bảo Trì"
+      >
+        <form onSubmit={handleSubmitWork} className="space-y-4 text-xs">
+          <div>
+            <label className="block text-slate-700 font-bold mb-1">Công việc đã thực hiện *</label>
+            <textarea
+              required
+              rows={4}
+              value={workPerformed}
+              onChange={e => setWorkPerformed(e.target.value)}
+              placeholder="VD: Đã vệ sinh đầu dò, đấu nối lại cáp nguồn và hiệu chuẩn ngưỡng đọc..."
+              className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-emerald-600"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+            <Button type="button" onClick={() => setWorkReq(null)} className="bg-slate-100 hover:bg-slate-200 text-slate-700">
+              Hủy
+            </Button>
+            <Button type="submit" disabled={Boolean(busyId)} className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold">
+              {busyId ? 'Đang lưu...' : 'Lưu kết quả sửa chữa'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal 3: Kiểm tra kết nối */}
+      <Modal
+        isOpen={Boolean(testReq)}
+        onClose={() => setTestReq(null)}
+        title="Ghi Kết Quả Kiểm Tra Kết Nối Thiết Bị"
+      >
+        <form onSubmit={handleSubmitConnectionTest} className="space-y-4 text-xs">
+          <p className="text-slate-600 leading-relaxed">
+            Nhập kết quả quan sát thực tế trên thiết bị sau khi sửa chữa. Kết quả đạt sẽ chuyển phiếu sang trạng thái <strong>Đã kiểm tra kết nối</strong> để đóng yêu cầu.
+          </p>
+          <label className="flex items-center gap-2.5 p-3 bg-slate-50 border border-slate-200 rounded-xl cursor-pointer">
+            <input
+              type="checkbox"
+              checked={testForm.succeeded}
+              onChange={e => setTestForm(prev => ({ ...prev, succeeded: e.target.checked }))}
+              className="w-4 h-4 accent-emerald-600"
+            />
+            <span className="font-bold text-slate-800">Kết nối thiết bị thành công (ổn định)</span>
+          </label>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-slate-700 font-bold mb-1">RSSI dBm (tùy chọn)</label>
+              <input
+                type="number"
+                step="0.1"
+                value={testForm.rssi}
+                onChange={e => setTestForm(prev => ({ ...prev, rssi: e.target.value }))}
+                placeholder="VD: -62"
+                className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-emerald-600"
+              />
+            </div>
+            <div>
+              <label className="block text-slate-700 font-bold mb-1">Độ trễ ms (tùy chọn)</label>
+              <input
+                type="number"
+                value={testForm.roundTripLatencyMs}
+                onChange={e => setTestForm(prev => ({ ...prev, roundTripLatencyMs: e.target.value }))}
+                placeholder="VD: 120"
+                className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-emerald-600"
+              />
+            </div>
+          </div>
+          {!testForm.succeeded && (
+            <div className="grid grid-cols-1 gap-3">
+              <div>
+                <label className="block text-slate-700 font-bold mb-1">Mã lỗi (nếu có)</label>
+                <input
+                  type="text"
+                  value={testForm.errorCode}
+                  onChange={e => setTestForm(prev => ({ ...prev, errorCode: e.target.value }))}
+                  placeholder="VD: MQTT_TIMEOUT"
+                  className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-rose-500"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-700 font-bold mb-1">Mô tả lỗi</label>
+                <input
+                  type="text"
+                  value={testForm.errorMessage}
+                  onChange={e => setTestForm(prev => ({ ...prev, errorMessage: e.target.value }))}
+                  placeholder="VD: Thiết bị chưa gửi được gói telemetry"
+                  className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-rose-500"
+                />
+              </div>
+            </div>
+          )}
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+            <Button type="button" onClick={() => setTestReq(null)} className="bg-slate-100 hover:bg-slate-200 text-slate-700">
+              Hủy
+            </Button>
+            <Button type="submit" disabled={Boolean(busyId)} className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold">
+              {busyId ? 'Đang lưu...' : 'Gửi kết quả kiểm tra'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal 4: Xác nhận đóng yêu cầu bảo trì */}
+      <Modal
+        isOpen={Boolean(closeReq)}
+        onClose={() => setCloseReq(null)}
+        title="Xác Nhận Hoàn Thành & Đóng Yêu Cầu Bảo Trì"
+      >
+        {closeReq && (
+          <div className="space-y-4 text-xs">
+            <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-950 space-y-1.5">
+              <div className="font-bold flex items-center gap-1.5 text-emerald-900">
+                <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
+                <span>Xác nhận hoàn tất phiếu #{closeReq.serviceRequestId.substring(0, 8)}</span>
+              </div>
+              <p className="text-emerald-900/90 leading-relaxed">
+                Sau khi xác nhận đóng phiếu, thiết bị sẽ tự động khôi phục về trạng thái <strong>Online</strong> và hệ thống sẽ gửi thông báo hoàn thành tới Chủ trang trại.
+              </p>
+            </div>
+
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
+              <div><span className="text-slate-500">Yêu cầu:</span> <strong className="text-slate-900">{closeReq.title}</strong></div>
+              <div><span className="text-slate-500">Khu vực:</span> <strong className="text-slate-800">{closeReq.farmName} ({closeReq.zoneName})</strong></div>
+              {closeReq.diagnosis && <div><span className="text-slate-500">Chẩn đoán:</span> <span className="text-slate-800">{closeReq.diagnosis}</span></div>}
+              {closeReq.workPerformed && <div><span className="text-slate-500">Công việc đã làm:</span> <span className="text-slate-800">{closeReq.workPerformed}</span></div>}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <Button type="button" onClick={() => setCloseReq(null)} disabled={Boolean(busyId)} className="bg-slate-100 hover:bg-slate-200 text-slate-700">
+                Hủy
+              </Button>
+              <Button
+                type="button"
+                disabled={Boolean(busyId)}
+                onClick={() => handleCloseRequest(closeReq)}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5"
+              >
+                <CheckCircle2 size={14} />
+                <span>{busyId ? 'Đang đóng...' : 'Xác nhận đóng yêu cầu'}</span>
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       {/* Modal Interactive Zone Node Mapper */}
       {selectedRequestForMapper && (
@@ -406,104 +814,10 @@ export const MaintenancePage: React.FC = () => {
             status: selectedRequestForSurvey.status,
           }}
           onSaved={() => {
-            setSuccessMsg('Đã lưu phiếu khảo sát thực địa thành công!');
-            setTimeout(() => setSuccessMsg(null), 4000);
+            showSuccess('Đã lưu phiếu khảo sát thực địa thành công!');
           }}
         />
       )}
-
-      {/* Hot Swap Wizard Modal */}
-      <Modal isOpen={isHotSwapOpen} onClose={() => { if (!isSubmittingHotSwap) { setIsHotSwapOpen(false); setHotSwapError(null); } }} title="Quy trình Hot-Swap 1-đổi-1 phần cứng">
-        <div className="space-y-4 text-xs">
-          <p className="text-slate-700">Chọn Node bị hỏng và chọn thiết bị thay thế mới để duy trì lịch sử telemetry của Zone:</p>
-
-          {hotSwapError && (
-            <div role="alert" className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 font-semibold flex items-center gap-2">
-              <AlertTriangle size={15} className="shrink-0" />
-              <span>{hotSwapError}</span>
-            </div>
-          )}
-
-          <div>
-            <label className="block text-slate-700 font-medium mb-1">Yêu cầu bảo trì liên quan</label>
-            <select
-              value={hotSwapTargetReq}
-              onChange={(e) => { setHotSwapTargetReq(e.target.value); setHotSwapOldNode(''); setHotSwapNewDeviceId(''); setHotSwapError(null); }}
-              className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 focus:outline-none focus:border-[#119653]"
-            >
-              {maintenanceRequests.map(r => (
-                <option key={r.serviceRequestId} value={r.serviceRequestId}>{r.title} ({r.farmName})</option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-slate-700 font-medium mb-1">Node cần thay thế (Old Node)</label>
-            <select
-              value={hotSwapOldNode}
-              onChange={(e) => { setHotSwapOldNode(e.target.value); setHotSwapError(null); }}
-              className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 focus:outline-none focus:border-[#119653]"
-            >
-              {candidateOldNodes.length > 0 ? candidateOldNodes.map((n: any) => {
-                const nid = n.deviceId || n.nodeId || n.id;
-                return (
-                  <option key={nid} value={nid}>{n.name || n.nodeCode || n.hardwareAddress || 'Node'}</option>
-                );
-              }) : (
-                <option value="" disabled>Chưa có Node thật trong phân khu này</option>
-              )}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-slate-700 font-medium mb-1">Thiết bị thay thế mới (Replacement Device) *</label>
-            {candidateReplacementDevices.length > 0 ? (
-              <select
-                value={hotSwapNewDeviceId}
-                onChange={(e) => { setHotSwapNewDeviceId(e.target.value); setHotSwapError(null); }}
-                className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 focus:outline-none focus:border-[#119653]"
-              >
-                <option value="">-- Chọn thiết bị thay thế --</option>
-                {candidateReplacementDevices.map((d: any) => {
-                  const did = d.deviceId || d.id;
-                  return (
-                    <option key={did} value={did}>{d.name || d.hardwareAddress || did} ({d.deviceType || 'Thiết bị'})</option>
-                  );
-                })}
-              </select>
-            ) : (
-              <input
-                value={hotSwapNewDeviceId}
-                onChange={(e) => { setHotSwapNewDeviceId(e.target.value); setHotSwapError(null); }}
-                className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 font-mono focus:outline-none focus:border-[#119653]"
-                placeholder="Nhập Device ID (UUID) của thiết bị thay thế mới"
-              />
-            )}
-          </div>
-
-          <div>
-            <label className="block text-slate-700 font-medium mb-1">Mã Serial Number / Ghi chú bàn giao (tùy chọn)</label>
-            <input
-              value={hotSwapNewSerial}
-              onChange={(e) => setHotSwapNewSerial(e.target.value)}
-              className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 font-mono focus:outline-none focus:border-[#119653]"
-              placeholder="SN-NODE-2026-NEW-99"
-            />
-          </div>
-
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="ghost" disabled={isSubmittingHotSwap} onClick={() => { setIsHotSwapOpen(false); setHotSwapError(null); }}>Hủy</Button>
-            <Button 
-              disabled={isSubmittingHotSwap}
-              onClick={handleExecuteHotSwap} 
-              className="bg-amber-600 hover:bg-amber-500 text-white font-bold"
-            >
-              <CheckCircle2 size={15} className="mr-1" />
-              {isSubmittingHotSwap ? 'Đang thực hiện...' : 'Xác nhận Hot-Swap 1-đổi-1'}
-            </Button>
-          </div>
-        </div>
-      </Modal>
     </div>
   );
 };

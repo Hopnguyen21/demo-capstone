@@ -119,7 +119,7 @@ export const TechnicianDashboard: React.FC = () => {
           title="Yêu cầu Bảo trì / Repair"
           value={`${maintenanceRequests.length} Request`}
           unit="Cần xử lý"
-          subtext="Sửa chữa & Hot-Swap phần cứng"
+          subtext="Sửa chữa & bảo trì phần cứng"
           icon={<Wrench size={20} />}
           status="warning"
         />
