@@ -14,16 +14,23 @@ export const HomePage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'iot' | 'gis' | 'ai' | 'contract'>('iot');
   const [consultModal, setConsultModal] = useState(false);
   const [consultForm, setConsultForm] = useState({ name: '', phone: '', farmArea: '', province: 'Lâm Đồng' });
-  const [consultSuccess, setConsultSuccess] = useState(false);
+
+  const buildConsultMailto = () => {
+    const subject = encodeURIComponent(`Đăng ký tư vấn & khảo sát SmartFarm - ${consultForm.name || 'Khách hàng mới'}`);
+    const body = encodeURIComponent(
+      `Kính gửi đội ngũ SmartFarm,\n\n` +
+      `- Họ và tên: ${consultForm.name || '(chưa nhập)'}\n` +
+      `- Số điện thoại (Zalo): ${consultForm.phone || '(chưa nhập)'}\n` +
+      `- Diện tích trang trại: ${consultForm.farmArea || '(chưa nhập)'}\n` +
+      `- Tỉnh / Thành phố: ${consultForm.province}\n\n` +
+      `Mong được tư vấn và hẹn lịch khảo sát thực địa.`
+    );
+    return `mailto:support@smartfarm.vn?subject=${subject}&body=${body}`;
+  };
 
   const handleConsultSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    setConsultSuccess(true);
-    setTimeout(() => {
-      setConsultSuccess(false);
-      setConsultModal(false);
-      setConsultForm({ name: '', phone: '', farmArea: '', province: 'Lâm Đồng' });
-    }, 2500);
+    window.location.href = buildConsultMailto();
   };
 
   return (
@@ -135,7 +142,7 @@ export const HomePage: React.FC = () => {
 
               {/* Subtitle */}
               <p className="text-base sm:text-lg text-slate-600 leading-relaxed font-normal max-w-2xl">
-                Nền tảng Cloud SaaS đồng bộ trạm cảm biến LoRa tầm xa, bản đồ vệ tinh GIS, rơ-le tưới nhỏ giọt tự động và Trợ lý AI nông học chuyên biệt cho các Hợp tác xã & Nhà vườn hiện đại.
+                Nền tảng quản lý nông nghiệp thông minh kết nối trạm cảm biến không dây tầm xa, bản đồ nông trại, hệ thống tưới nhỏ giọt tự động và Trợ lý AI nông học chuyên biệt cho các Hợp tác xã &amp; Nhà vườn hiện đại.
               </p>
 
               {/* Action Buttons Group */}
@@ -721,79 +728,97 @@ export const HomePage: React.FC = () => {
 
             <div className="flex items-center gap-2 mb-2 text-[#119653]">
               <Sprout size={22} />
-              <h3 className="text-lg font-bold">Đăng ký Tư vấn & Khảo sát Thực địa</h3>
+              <h3 className="text-lg font-bold">Liên hệ Tư vấn &amp; Khảo sát Thực địa</h3>
             </div>
-            <p className="text-xs text-slate-600 mb-4">
-              Kỹ thuật viên sẽ liên hệ trong vòng 15 phút để tư vấn số lượng thiết bị LoRa và giải pháp phù hợp với diện tích trang trại của bạn.
+            <p className="text-xs text-slate-600 mb-4 leading-relaxed">
+              Để yêu cầu khảo sát được theo dõi trực tiếp trên hệ thống, bạn có thể tạo tài khoản miễn phí hoặc liên hệ nhanh qua Hotline / Email bên dưới.
             </p>
 
-            {consultSuccess ? (
-              <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl text-center space-y-2">
-                <CheckCircle2 size={32} className="text-emerald-600 mx-auto" />
-                <div className="text-sm font-bold text-emerald-900">Gửi thông tin thành công!</div>
-                <p className="text-xs text-emerald-700">Kỹ thuật viên SmartFarm sẽ gọi lại cho bạn sớm nhất.</p>
+            {/* Direct contact actions */}
+            <div className="grid grid-cols-2 gap-2.5 mb-4 text-xs">
+              <a
+                href="tel:19006899"
+                className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold hover:bg-emerald-100 transition-colors"
+              >
+                <Phone size={14} />
+                <span>Gọi 1900 6899</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => {
+                  setConsultModal(false);
+                  navigate('/register');
+                }}
+                className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-[#119653] text-white font-bold hover:bg-emerald-700 transition-colors cursor-pointer"
+              >
+                <span>Tạo tài khoản ngay</span>
+                <ArrowRight size={14} />
+              </button>
+            </div>
+
+            <form onSubmit={handleConsultSubmit} className="space-y-3 text-xs border-t border-slate-100 pt-3.5">
+              <div className="text-[11px] font-semibold text-slate-500">
+                Hoặc điền nhanh thông tin để mở Email gửi trực tiếp tới bộ phận tư vấn:
               </div>
-            ) : (
-              <form onSubmit={handleConsultSubmit} className="space-y-3.5 text-xs">
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">Họ và tên chủ trang trại / đại diện</label>
+                <input
+                  required
+                  placeholder="VD: Nguyễn Văn Nam"
+                  className="w-full h-10 px-3.5 rounded-xl border border-slate-300 text-xs focus:ring-2 focus:ring-[#119653] outline-hidden"
+                  value={consultForm.name}
+                  onChange={e => setConsultForm({ ...consultForm, name: e.target.value })}
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1">Số điện thoại liên hệ (Zalo)</label>
+                <input
+                  required
+                  placeholder="VD: 0988 123 456"
+                  className="w-full h-10 px-3.5 rounded-xl border border-slate-300 text-xs focus:ring-2 focus:ring-[#119653] outline-hidden"
+                  value={consultForm.phone}
+                  onChange={e => setConsultForm({ ...consultForm, phone: e.target.value })}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-slate-700 font-semibold mb-1">Họ và tên chủ trang trại / đại diện</label>
+                  <label className="block text-slate-700 font-semibold mb-1">Diện tích trang trại</label>
                   <input
-                    required
-                    placeholder="VD: Nguyễn Văn Nam"
+                    placeholder="VD: 2.5 Hecta"
                     className="w-full h-10 px-3.5 rounded-xl border border-slate-300 text-xs focus:ring-2 focus:ring-[#119653] outline-hidden"
-                    value={consultForm.name}
-                    onChange={e => setConsultForm({ ...consultForm, name: e.target.value })}
+                    value={consultForm.farmArea}
+                    onChange={e => setConsultForm({ ...consultForm, farmArea: e.target.value })}
                   />
                 </div>
-
                 <div>
-                  <label className="block text-slate-700 font-semibold mb-1">Số điện thoại liên hệ (Zalo)</label>
-                  <input
-                    required
-                    placeholder="VD: 0988 123 456"
-                    className="w-full h-10 px-3.5 rounded-xl border border-slate-300 text-xs focus:ring-2 focus:ring-[#119653] outline-hidden"
-                    value={consultForm.phone}
-                    onChange={e => setConsultForm({ ...consultForm, phone: e.target.value })}
-                  />
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-slate-700 font-semibold mb-1">Diện tích trang trại</label>
-                    <input
-                      placeholder="VD: 2.5 Hecta"
-                      className="w-full h-10 px-3.5 rounded-xl border border-slate-300 text-xs focus:ring-2 focus:ring-[#119653] outline-hidden"
-                      value={consultForm.farmArea}
-                      onChange={e => setConsultForm({ ...consultForm, farmArea: e.target.value })}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-700 font-semibold mb-1">Tỉnh / Thành phố</label>
-                    <select
-                      className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs focus:ring-2 focus:ring-[#119653] outline-hidden bg-white"
-                      value={consultForm.province}
-                      onChange={e => setConsultForm({ ...consultForm, province: e.target.value })}
-                    >
-                      <option value="Lâm Đồng">Lâm Đồng (Đà Lạt)</option>
-                      <option value="Đắk Lắk">Đắk Lắk</option>
-                      <option value="Gia Lai">Gia Lai</option>
-                      <option value="Sơn La">Sơn La (Mộc Châu)</option>
-                      <option value="Đồng Nai">Đồng Nai</option>
-                      <option value="Khác">Tỉnh thành khác</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="pt-2">
-                  <button
-                    type="submit"
-                    className="w-full py-3 rounded-xl bg-gradient-to-r from-[#119653] to-emerald-600 text-white font-bold text-xs hover:opacity-95 shadow-md shadow-emerald-700/20 transition-all"
+                  <label className="block text-slate-700 font-semibold mb-1">Tỉnh / Thành phố</label>
+                  <select
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 text-xs focus:ring-2 focus:ring-[#119653] outline-hidden bg-white"
+                    value={consultForm.province}
+                    onChange={e => setConsultForm({ ...consultForm, province: e.target.value })}
                   >
-                    Xác nhận gửi thông tin khảo sát
-                  </button>
+                    <option value="Lâm Đồng">Lâm Đồng (Đà Lạt)</option>
+                    <option value="Đắk Lắk">Đắk Lắk</option>
+                    <option value="Gia Lai">Gia Lai</option>
+                    <option value="Sơn La">Sơn La (Mộc Châu)</option>
+                    <option value="Đồng Nai">Đồng Nai</option>
+                    <option value="Khác">Tỉnh thành khác</option>
+                  </select>
                 </div>
-              </form>
-            )}
+              </div>
+
+              <div className="pt-1">
+                <button
+                  type="submit"
+                  className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                >
+                  <Mail size={14} />
+                  <span>Gửi email tư vấn (support@smartfarm.vn)</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

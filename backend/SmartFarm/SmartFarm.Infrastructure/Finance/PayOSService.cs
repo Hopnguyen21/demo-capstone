@@ -236,13 +236,18 @@ public sealed class PayOSService(
         Guid billId,
         decimal? customAmount,
         Guid userId,
+        Guid? tenantId,
         string? returnUrl,
         string? cancelUrl,
         CancellationToken ct)
     {
-        var bill = await db.Bills
+        var billQuery = db.Bills
             .Include(b => b.Contract)
-            .FirstOrDefaultAsync(b => b.Id == billId, ct)
+            .Where(b => b.Id == billId);
+        if (tenantId.HasValue && tenantId.Value != Guid.Empty)
+            billQuery = billQuery.Where(b => b.TenantId == tenantId.Value);
+
+        var bill = await billQuery.FirstOrDefaultAsync(ct)
             ?? throw new ResourceNotFoundException($"Không tìm thấy hóa đơn #{billId}");
 
         if (bill.Status == BillStatus.Paid)
@@ -379,11 +384,17 @@ public sealed class PayOSService(
             BillCode: bill.BillCode);
     }
 
-    public async Task<PayOSPaymentStatusResult> CheckPaymentStatusAsync(long orderCode, CancellationToken ct)
+    public async Task<PayOSPaymentStatusResult> CheckPaymentStatusAsync(long orderCode, Guid? tenantId, CancellationToken ct)
     {
         var transaction = await db.PaymentTransactions
             .Include(t => t.Bill)
             .FirstOrDefaultAsync(t => t.OrderCode == orderCode, ct);
+
+        if (tenantId.HasValue && tenantId.Value != Guid.Empty &&
+            (transaction is null || transaction.Bill is null || transaction.Bill.TenantId != tenantId.Value))
+        {
+            throw new ResourceNotFoundException($"Không tìm thấy giao dịch thanh toán #{orderCode}.");
+        }
 
         var (clientId, apiKey, checksumKey) = await GetCredentialsAsync(ct);
         using var req = new HttpRequestMessage(HttpMethod.Get, $"{PayOSBaseUrl}/v2/payment-requests/{orderCode}");
@@ -591,8 +602,16 @@ public sealed class PayOSService(
         return true;
     }
 
-    public async Task<IReadOnlyList<PayOSTransactionView>> GetTransactionsByBillIdAsync(Guid billId, CancellationToken ct)
+    public async Task<IReadOnlyList<PayOSTransactionView>> GetTransactionsByBillIdAsync(Guid billId, Guid? tenantId, CancellationToken ct)
     {
+        if (tenantId.HasValue && tenantId.Value != Guid.Empty)
+        {
+            var ownsBill = await db.Bills.AsNoTracking()
+                .AnyAsync(b => b.Id == billId && b.TenantId == tenantId.Value, ct);
+            if (!ownsBill)
+                throw new ResourceNotFoundException($"Không tìm thấy hóa đơn #{billId}");
+        }
+
         var list = await db.PaymentTransactions
             .AsNoTracking()
             .Where(x => x.BillId == billId)

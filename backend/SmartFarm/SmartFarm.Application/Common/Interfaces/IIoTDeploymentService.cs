@@ -38,7 +38,7 @@ public interface IIoTDeploymentService
     Task<GatewayFirmwareConfigView> GetFirmwareConfigAsync(Guid technicianId, Guid gatewayId, CancellationToken ct);
     Task<GatewayView> ConfigureGatewayAsync(Guid technicianId, Guid gatewayId, GatewayConfigurationCommand command, CancellationToken ct);
     Task<GatewayView> AckGatewayConfigurationAsync(Guid technicianId, Guid gatewayId, int configVersion, CancellationToken ct);
-    Task<NodeRegistryPackageView> GetNodeRegistryAsync(Guid gatewayId, CancellationToken ct);
+    Task<NodeRegistryPackageView> GetNodeRegistryAsync(Guid userId, Guid? tenantId, Guid gatewayId, CancellationToken ct);
     Task<FirmwareJobView> ScheduleFirmwareAsync(Guid technicianId, Guid gatewayId, FirmwareCommand command, CancellationToken ct);
     Task<FirmwareJobView> RetryFirmwareAsync(Guid technicianId, Guid gatewayId, CancellationToken ct);
     Task<int> DispatchDueFirmwareJobsAsync(CancellationToken ct);

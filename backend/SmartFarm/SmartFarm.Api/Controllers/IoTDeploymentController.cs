@@ -152,9 +152,9 @@ public sealed class IoTHardwareController(IIoTDeploymentService service, MqttBro
     [HttpPost("api/v1/gateways/{gatewayId:guid}/ack-configuration"), Authorize(Roles = "PlatformTechnician")]
     public async Task<ActionResult<GatewayView>> AckConfiguration(Guid gatewayId, [FromQuery] int configVersion, CancellationToken ct)
         => Ok(await service.AckGatewayConfigurationAsync(User.GetUserId(), gatewayId, configVersion, ct));
-    [HttpGet("api/v1/gateways/{gatewayId:guid}/node-registry")]
+    [HttpGet("api/v1/gateways/{gatewayId:guid}/node-registry"), Authorize(Roles = "FarmOwner,PlatformTechnician,PlatformAdmin")]
     public async Task<ActionResult<NodeRegistryPackageView>> NodeRegistry(Guid gatewayId, CancellationToken ct)
-        => Ok(await service.GetNodeRegistryAsync(gatewayId, ct));
+        => Ok(await service.GetNodeRegistryAsync(User.GetUserId(), User.GetOptionalTenantId(), gatewayId, ct));
     // API catalog #57
     [HttpPut("api/v1/gateways/{gatewayId:guid}/firmware"), Authorize(Roles = "PlatformTechnician")]
     public async Task<ActionResult<FirmwareJobView>> Firmware(Guid gatewayId, FirmwareRequest body, CancellationToken ct) => Ok(await service.ScheduleFirmwareAsync(User.GetUserId(), gatewayId, new(body.FirmwareReleaseId, body.ScheduledAtUtc), ct));

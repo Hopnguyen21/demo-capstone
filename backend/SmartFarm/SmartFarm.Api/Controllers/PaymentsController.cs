@@ -57,6 +57,7 @@ public sealed class PaymentsController(IPayOSService payOSService) : ControllerB
             billId,
             command.Amount,
             User.GetUserId(),
+            User.GetOptionalTenantId(),
             command.ReturnUrl,
             command.CancelUrl,
             ct);
@@ -70,7 +71,7 @@ public sealed class PaymentsController(IPayOSService payOSService) : ControllerB
         long orderCode,
         CancellationToken ct)
     {
-        var result = await payOSService.CheckPaymentStatusAsync(orderCode, ct);
+        var result = await payOSService.CheckPaymentStatusAsync(orderCode, User.GetOptionalTenantId(), ct);
         return Ok(result);
     }
 
@@ -103,7 +104,7 @@ public sealed class PaymentsController(IPayOSService payOSService) : ControllerB
         Guid billId,
         CancellationToken ct)
     {
-        var result = await payOSService.GetTransactionsByBillIdAsync(billId, ct);
+        var result = await payOSService.GetTransactionsByBillIdAsync(billId, User.GetOptionalTenantId(), ct);
         return Ok(result);
     }
 }

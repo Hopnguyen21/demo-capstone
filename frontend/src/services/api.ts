@@ -175,23 +175,29 @@ export function extractApiError(err: unknown): string {
     }
 
     // Friendly Vietnamese mapping
+    if (raw === 'Network Error' || raw.includes('ERR_NETWORK') || raw.includes('ECONNREFUSED')) {
+      return 'Hiện chưa kết nối được với hệ thống. Vui lòng kiểm tra mạng Wi-Fi/4G và thử lại.';
+    }
+    if (/timeout of \d+ms exceeded/i.test(raw) || raw.includes('ECONNABORTED')) {
+      return 'Kết nối đang chậm, quá thời gian chờ. Vui lòng kiểm tra mạng và thử lại.';
+    }
     if (raw.includes('Zone area exceeds the Field available area')) {
-      return 'Diện tích Zone vượt quá diện tích còn trống của Lô đất!';
+      return 'Diện tích Khu vực vượt quá diện tích còn trống của Lô đất!';
     }
     if (raw.includes('Field area exceeds the Farm available area')) {
       return 'Diện tích Lô đất vượt quá diện tích còn trống của Trang trại!';
     }
     if (raw.includes('A Zone with this name already exists in the Field')) {
-      return 'Tên Zone này đã tồn tại trong Lô đất. Vui lòng đặt tên khác!';
+      return 'Tên Khu vực này đã tồn tại trong Lô đất. Vui lòng đặt tên khác!';
     }
     if (raw.includes('A Field with this name already exists in the Farm')) {
       return 'Tên Lô đất này đã tồn tại trong Trang trại. Vui lòng đặt tên khác!';
     }
     if (raw.includes('An Operating Zone cannot change area or boundary')) {
-      return 'Zone đang hoạt động không thể thay đổi diện tích hoặc ranh giới!';
+      return 'Khu vực đang hoạt động không thể thay đổi diện tích hoặc ranh giới!';
     }
     if (raw.includes('Cannot add a Zone to an archived parent')) {
-      return 'Không thể thêm Zone vào Lô đất đã lưu trữ/xóa!';
+      return 'Không thể thêm Khu vực vào Lô đất đã lưu trữ/xóa!';
     }
     if (raw.includes('concurrent') || raw.includes('serialization')) {
       return 'Dữ liệu vừa được cập nhật đồng thời. Vui lòng thử lại.';

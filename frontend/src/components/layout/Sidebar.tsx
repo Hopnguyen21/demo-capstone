@@ -39,10 +39,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
   }, [isCollapsed]);
 
   const adminNav: NavItem[] = [
-    { title: 'Platform Dashboard', path: '/admin/dashboard', icon: <LayoutDashboard size={18} /> },
+    { title: 'Tổng quan Hệ thống', path: '/admin/dashboard', icon: <LayoutDashboard size={18} /> },
     { title: 'Tiếp nhận & Phân công', path: '/admin/requests', icon: <ClipboardList size={18} /> },
     { title: 'Khảo sát Thực địa', path: '/admin/field-surveys', icon: <FileText size={18} /> },
-    { title: 'Quản lý người thuê', path: '/admin/tenants', icon: <Building2 size={18} /> },
+    { title: 'Quản lý Nông trại & Khách hàng', path: '/admin/tenants', icon: <Building2 size={18} /> },
     { title: 'Quản lý Người dùng', path: '/admin/users', icon: <Users size={18} /> },
     { title: 'Gói Duy Trì Dịch Vụ', path: '/admin/contract-packages', icon: <PackageCheck size={18} /> },
     { title: 'Hóa Đơn Thu Phí', path: '/admin/bills', icon: <FileCheck size={18} /> },
@@ -52,30 +52,32 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
     { title: 'Hồ sơ Sinh trưởng', path: '/admin/growth-profiles', icon: <Activity size={18} /> },
     { title: 'Kho Vật tư & Linh kiện', path: '/admin/devices', icon: <Package size={18} /> },
     { title: 'Nhập & Xuất Kho IoT', path: '/admin/stock-outs', icon: <Package size={18} /> },
-    { title: 'Quản lý Firmware', path: '/admin/firmware', icon: <Cpu size={18} />, badge: 'OTA' },
-    { title: 'Sức khỏe Máy chủ & IoT', path: '/admin/system-health', icon: <Radio size={18} /> },
-    { title: 'Nhật ký Audit Logs', path: '/admin/audit-logs', icon: <ShieldAlert size={18} /> },
+    { title: 'Quản lý Phần mềm Thiết bị', path: '/admin/firmware', icon: <Cpu size={18} />, badge: 'OTA' },
+    { title: 'Sức khỏe Hệ thống & Thiết bị', path: '/admin/system-health', icon: <Radio size={18} /> },
+    { title: 'Nhật ký Hoạt động Hệ thống', path: '/admin/audit-logs', icon: <ShieldAlert size={18} /> },
     { title: 'Sao lưu & Khôi phục', path: '/admin/backup-restore', icon: <Database size={18} /> },
-    { title: 'Cấu hình Platform', path: '/admin/settings', icon: <Settings size={18} /> },
+    { title: 'Cấu hình Hệ thống', path: '/admin/settings', icon: <Settings size={18} /> },
   ];
 
   const techNav: NavItem[] = [
     { title: 'Trung tâm Kỹ thuật', path: '/technician/dashboard', icon: <Wrench size={18} /> },
     { title: 'Khảo sát Thực địa', path: '/technician/field-surveys', icon: <FileText size={18} /> },
-    { title: 'Yêu cầu Lắp đặt (Chấm Node)', path: '/technician/provisioning', icon: <CpuIcon size={18} /> },
-    { title: 'Yêu cầu Bảo trì (Chấm Node)', path: '/technician/maintenance', icon: <Wrench size={18} /> },
+    { title: 'Yêu cầu Lắp đặt Thiết bị', path: '/technician/provisioning', icon: <CpuIcon size={18} /> },
+    { title: 'Yêu cầu Bảo trì & Sửa chữa', path: '/technician/maintenance', icon: <Wrench size={18} /> },
     { title: 'Gói Duy Trì Dịch Vụ', path: '/technician/contract-packages', icon: <PackageCheck size={18} /> },
     { title: 'Hóa Đơn Thu Phí', path: '/technician/bills', icon: <FileCheck size={18} /> },
-    { title: 'Chẩn đoán Node & Cảm biến', path: '/technician/devices', icon: <Activity size={18} /> },
+    { title: 'Chẩn đoán Thiết bị & Cảm biến', path: '/technician/devices', icon: <Activity size={18} /> },
     { title: 'Kho Vật tư Linh kiện', path: '/technician/inventory', icon: <Package size={18} /> },
     { title: 'Nhập & Xuất Kho IoT', path: '/technician/stock-outs', icon: <Package size={18} /> },
     { title: 'Chuẩn bị phần cứng', path: '/technician/hardware-preparation', icon: <Wrench size={18} /> },
-    { title: 'Kích hoạt Gateway', path: '/technician/gateway-enrollment', icon: <Radio size={18} /> },
+    { title: 'Kích hoạt Trạm Thu Phát', path: '/technician/gateway-enrollment', icon: <Radio size={18} /> },
   ];
 
   const ownerNav: NavItem[] = [
     { title: 'Tổng quan Trang trại', path: '/owner/dashboard', icon: <LayoutDashboard size={18} /> },
     { title: 'Quản lý Nông trang', path: '/owner/farms', icon: <Building2 size={18} /> },
+    { title: 'Cảnh báo Nông nghiệp', path: '/owner/alerts', icon: <ShieldAlert size={18} /> },
+    { title: 'Điều khiển Thiết bị', path: '/owner/control', icon: <Sliders size={18} /> },
     { title: 'Vụ Mùa & Giống Cây Trồng', path: '/owner/planting-seasons', icon: <Calendar size={18} /> },
     { title: 'Lịch sử Giao dịch & Hóa đơn', path: '/owner/bills', icon: <FileCheck size={18} /> },
     { title: 'Quản lý Nhân công', path: '/owner/farmers', icon: <Users size={18} /> },
@@ -92,7 +94,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
     { title: 'Theo dõi Vi khí hậu', path: '/farmer/monitoring', icon: <Gauge size={18} /> },
     { title: 'Cảnh báo Nông nghiệp', path: '/farmer/alerts', icon: <ShieldAlert size={18} /> },
     { title: 'Công việc của tôi', path: '/farmer/tasks', icon: <ClipboardList size={18} /> },
-    { title: 'Lời mời tham gia Farm', path: '/farmer/invitations', icon: <Users size={18} /> },
+    { title: 'Lời mời tham gia Trang trại', path: '/farmer/invitations', icon: <Users size={18} /> },
     { title: 'Tưới thủ công', path: '/farmer/irrigation', icon: <Sliders size={18} /> },
   ];
 

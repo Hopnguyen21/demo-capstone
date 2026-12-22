@@ -84,6 +84,12 @@ export const LoginPage: React.FC = () => {
     { label: 'Quản trị viên', email: 'admin@smartfarm.demo' },
   ];
 
+  // Ẩn tài khoản mẫu khi build phát hành thực tế; chỉ hiển thị ở môi trường dev hoặc khi bật VITE_SHOW_DEMO_ACCOUNTS=true.
+  const viteEnv = (import.meta as unknown as { env?: Record<string, string | boolean | undefined> }).env;
+  const showDemoAccounts = viteEnv?.VITE_SHOW_DEMO_ACCOUNTS !== undefined
+    ? String(viteEnv.VITE_SHOW_DEMO_ACCOUNTS).toLowerCase() === 'true'
+    : Boolean(viteEnv?.DEV);
+
   return (
     <div className="min-h-screen relative flex items-center justify-center p-3 sm:p-4 bg-slate-900 overflow-hidden">
       {/* Background landscape image with subtle dark overlay */}
@@ -102,34 +108,34 @@ export const LoginPage: React.FC = () => {
               <div className="p-2 sm:p-2.5 rounded-xl bg-white/20 border border-white/30 text-white backdrop-blur-xs shrink-0 group-hover:bg-white/25 transition-colors">
                 <Sprout size={24} className="sm:w-7 sm:h-7" />
               </div>
-              <span className="font-bold text-lg sm:text-xl tracking-tight text-white">SmartFarm SaaS</span>
+              <span className="font-bold text-lg sm:text-xl tracking-tight text-white">SmartFarm</span>
             </Link>
 
             <h1 className="mt-4 sm:mt-8 text-xl sm:text-2xl font-bold text-white leading-tight">
               Nền tảng Quản lý Nông nghiệp Thông minh Tích hợp AI
             </h1>
             <p className="mt-2 sm:mt-3 text-xs text-emerald-100/90 leading-relaxed">
-              Giải pháp SaaS đa người thuê (Multi-tenant) kết hợp viễn thám LoRa 433MHz, tự động hóa điều khiển vi khí hậu thích ứng theo thời kỳ sinh trưởng và Trợ lý AI Nông học Gemini.
+              Hệ thống giám sát nông trại thông minh kết hợp cảm biến ngoài trời, tự động điều chỉnh tưới tiêu theo từng giai đoạn cây trồng và Trợ lý AI tư vấn canh tác.
             </p>
 
             <div className="mt-4 sm:mt-8 space-y-2.5 sm:space-y-3 hidden sm:block">
               <div className="flex items-center gap-2.5 text-xs text-emerald-100">
                 <ShieldCheck size={16} className="text-emerald-300 shrink-0" />
-                <span>Bảo mật Tenant Isolation chuẩn PostgreSQL RLS</span>
+                <span>Dữ liệu từng trang trại được tách biệt và bảo mật tuyệt đối</span>
               </div>
               <div className="flex items-center gap-2.5 text-xs text-emerald-100">
                 <ShieldCheck size={16} className="text-emerald-300 shrink-0" />
-                <span>Cơ chế Crop-aware điều khiển vi khí hậu thông minh</span>
+                <span>Tự động điều chỉnh nhiệt độ, độ ẩm phù hợp với từng loại cây trồng</span>
               </div>
               <div className="flex items-center gap-2.5 text-xs text-emerald-100">
                 <ShieldCheck size={16} className="text-emerald-300 shrink-0" />
-                <span>Tư vấn Nông học AI RAG chuẩn VietGAP/GlobalGAP</span>
+                <span>Trợ lý AI tư vấn kỹ thuật canh tác theo tiêu chuẩn VietGAP/GlobalGAP</span>
               </div>
             </div>
           </div>
 
           <div className="mt-8 pt-4 border-t border-emerald-600/40 text-[11px] text-emerald-200/80">
-            SmartFarm Enterprise Platform &copy; 2026. All rights reserved.
+            SmartFarm &copy; 2026 · Nền tảng Nông nghiệp Thông minh.
           </div>
         </div>
 
@@ -230,25 +236,27 @@ export const LoginPage: React.FC = () => {
               </Button>
             </form>
 
-            <div className="mt-5 pt-4 border-t border-slate-100">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-2">
-                Tài khoản mẫu (đăng nhập nhanh)
+            {showDemoAccounts && (
+              <div className="mt-5 pt-4 border-t border-slate-100">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-2">
+                  Tài khoản mẫu (đăng nhập nhanh)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {demoAccounts.map((acc) => (
+                    <button
+                      key={acc.email}
+                      type="button"
+                      disabled={loading}
+                      onClick={() => handleQuickLogin(acc.email, 'Demo@12345')}
+                      className="flex flex-col items-start p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-emerald-50 hover:border-emerald-300 transition-colors text-left disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                    >
+                      <span className="text-xs font-semibold text-slate-800 truncate w-full">{acc.label}</span>
+                      <span className="text-[10px] text-slate-500 truncate w-full mt-0.5">{acc.email}</span>
+                    </button>
+                  ))}
+                </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {demoAccounts.map((acc) => (
-                  <button
-                    key={acc.email}
-                    type="button"
-                    disabled={loading}
-                    onClick={() => handleQuickLogin(acc.email, 'Demo@12345')}
-                    className="flex flex-col items-start p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-emerald-50 hover:border-emerald-300 transition-colors text-left disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
-                  >
-                    <span className="text-xs font-semibold text-slate-800 truncate w-full">{acc.label}</span>
-                    <span className="text-[10px] text-slate-500 truncate w-full mt-0.5">{acc.email}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
+            )}
           </div>
 
 

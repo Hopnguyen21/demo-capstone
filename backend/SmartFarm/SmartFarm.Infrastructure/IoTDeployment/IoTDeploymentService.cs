@@ -541,10 +541,19 @@ public sealed partial class IoTDeploymentService(SmartFarmDbContext db, IConfigu
         return gateway.ToView();
     }
 
-    public async Task<NodeRegistryPackageView> GetNodeRegistryAsync(Guid gatewayId, CancellationToken ct)
+    public async Task<NodeRegistryPackageView> GetNodeRegistryAsync(Guid userId, Guid? tenantId, Guid gatewayId, CancellationToken ct)
     {
-        var gateway = await db.Gateways.Include(x => x.Devices).AsNoTracking().SingleOrDefaultAsync(x => x.Id == gatewayId, ct)
+        var gateway = await db.Gateways
+            .Include(x => x.Farm)
+            .Include(x => x.DeploymentRequest)
+            .Include(x => x.Devices)
+            .AsNoTracking()
+            .SingleOrDefaultAsync(x => x.Id == gatewayId, ct)
             ?? throw new ResourceNotFoundException("Gateway was not found.");
+        var user = await UserAsync(userId, ct);
+        if (user.Role == UserRole.Farmer)
+            throw new AuthorizationException("Farmer role is not allowed to access gateway node registry.");
+        await EnsureHardwareReadAsync(userId, tenantId, gateway.Farm?.TenantId ?? gateway.DeploymentRequest?.TenantId ?? Guid.Empty, gateway.DeploymentRequestId ?? Guid.Empty, ct);
         var nodes = gateway.Devices
             .Where(x => x.Status != DeviceStatus.Decommissioned)
             .Where(x => string.IsNullOrWhiteSpace(gateway.ConfiguredNodeIdsCsv) || gateway.ConfiguredNodeIdsCsv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Contains(x.Id.ToString(), StringComparer.OrdinalIgnoreCase))
