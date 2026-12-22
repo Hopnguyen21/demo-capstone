@@ -1416,10 +1416,12 @@ public sealed class FarmerService(SmartFarmDbContext db) : IFarmerService
 
         if (caller != null && caller.Role != UserRole.Farmer)
         {
-            if (caller.TenantId.HasValue)
+            if (caller.Role == UserRole.PlatformAdmin)
+                query = query.Where(x => x.Status != FarmTaskStatus.Cancelled);
+            else if (caller.TenantId.HasValue)
                 query = query.Where(x => x.TenantId == caller.TenantId.Value && x.Status != FarmTaskStatus.Cancelled);
             else
-                query = query.Where(x => x.Status != FarmTaskStatus.Cancelled);
+                return Array.Empty<object>();
         }
         else
         {
@@ -1506,8 +1508,10 @@ public sealed class FarmerService(SmartFarmDbContext db) : IFarmerService
         var caller = await db.AppUsers.AsNoTracking().FirstOrDefaultAsync(x => x.Id == farmerId, ct);
         if (caller != null && caller.Role != UserRole.Farmer)
         {
+            if (caller.Role != UserRole.PlatformAdmin && !caller.TenantId.HasValue)
+                return Array.Empty<FarmerZoneView>();
             var zones = await db.Zones.AsNoTracking().Include(z => z.Field)
-                .Where(z => z.ArchivedAtUtc == null && (caller.TenantId == null || z.Field.Farm.TenantId == caller.TenantId.Value))
+                .Where(z => z.ArchivedAtUtc == null && (caller.Role == UserRole.PlatformAdmin || z.Field.Farm.TenantId == caller.TenantId!.Value))
                 .OrderBy(z => z.Name)
                 .Select(z => new FarmerZoneView(z.Id, z.Name, z.FieldId, z.Field.FarmId, true, z.CreatedAtUtc))
                 .ToListAsync(ct);

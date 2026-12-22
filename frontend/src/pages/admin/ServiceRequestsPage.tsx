@@ -57,18 +57,6 @@ export const ServiceRequestsPage: React.FC = () => {
     return () => window.removeEventListener('focus', refresh);
   }, []);
 
-  // Modal Admin Create Request on behalf of Owner
-  const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
-  const [newRequest, setNewRequest] = useState({
-    farmId: 'farm-01',
-    zoneId: 'zone-01',
-    requestType: 'INSTALLATION' as 'INSTALLATION' | 'MAINTENANCE',
-    title: '',
-    description: '',
-    priority: 'HIGH' as 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL',
-    assignedOwnerName: 'Chủ Trang Trại (Owner)',
-    assignedTechnicianName: '',
-  });
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [cancellingRequestId, setCancellingRequestId] = useState<string | null>(null);
   const [cancelReason, setCancelReason] = useState('');
@@ -122,41 +110,6 @@ export const ServiceRequestsPage: React.FC = () => {
     setTimeout(() => setSuccessMsg(null), 3000);
   };
 
-  const handleCreateOnBehalfOfOwner = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const selectedFarm = farms.find(f => f.farmId === newRequest.farmId);
-    const selectedZone = zones.find(z => z.zoneId === newRequest.zoneId);
-
-    await supportService.createServiceRequest({
-      farmId: newRequest.farmId,
-      farmName: selectedFarm?.name || 'Trang trại Đà Lạt',
-      zoneId: newRequest.zoneId,
-      zoneName: selectedZone?.name || 'Nhà màng Z01',
-      requestType: newRequest.requestType,
-      title: newRequest.title,
-      description: newRequest.description,
-      priority: newRequest.priority,
-      requestedBy: `Admin tạo thay mặt [${newRequest.assignedOwnerName}]`,
-      assignedOwnerName: newRequest.assignedOwnerName,
-      assignedTechnicianName: newRequest.assignedTechnicianName,
-    });
-
-    await loadRequests();
-    setIsCreateModalOpen(false);
-    setNewRequest({
-      farmId: 'farm-01',
-      zoneId: 'zone-01',
-      requestType: 'INSTALLATION',
-      title: '',
-      description: '',
-      priority: 'HIGH',
-      assignedOwnerName: 'Chủ Trang Trại (Owner)',
-      assignedTechnicianName: '',
-    });
-    setSuccessMsg(`Đã khởi tạo thành công Yêu cầu [${newRequest.title}] thay cho Owner!`);
-    setTimeout(() => setSuccessMsg(null), 3000);
-  };
-
   const pendingCount = requests.filter(r => r.status === 'OPEN').length;
   const inProgressCount = requests.filter(r => ['ASSIGNED', 'IN_PROGRESS', 'DIAGNOSED', 'WORK_COMPLETED', 'VERIFIED'].includes(r.status)).length;
   const resolvedCount = requests.filter(r => r.status === 'RESOLVED' || r.status === 'CLOSED').length;
@@ -169,12 +122,6 @@ export const ServiceRequestsPage: React.FC = () => {
           <h1 className={pageTitleClassName}>
             Yêu cầu kỹ thuật
           </h1>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <Button onClick={() => setIsCreateModalOpen(true)} className="font-semibold">
-            <Plus size={16} className="mr-1.5" /> Tạo yêu cầu mới
-          </Button>
         </div>
       </PageHeader>
 
@@ -392,98 +339,6 @@ export const ServiceRequestsPage: React.FC = () => {
           })
         )}
       </div>
-
-      {/* Modal Admin Create Request on behalf of Owner */}
-      <Modal isOpen={isCreateModalOpen} onClose={() => setIsCreateModalOpen(false)} title="Tạo Request Mới (Thay mặt Chủ trang trại)">
-        <form onSubmit={handleCreateOnBehalfOfOwner} className="space-y-4 text-xs">
-          <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900">
-            <strong>Platform Admin Privilege:</strong> Admin có thể chủ động tạo Yêu cầu Lắp đặt hoặc Yêu cầu Bảo trì cho bất kỳ Farm & Zone nào của Owner.
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-slate-700 font-bold mb-1">Loại Yêu cầu *</label>
-              <select
-                value={newRequest.requestType}
-                onChange={e => setNewRequest({ ...newRequest, requestType: e.target.value as any })}
-                className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 font-bold focus:outline-none focus:border-[#119653]"
-              >
-                <option value="INSTALLATION">⚡ Lắp đặt Thiết bị Mới & Chấm Node</option>
-                <option value="MAINTENANCE">🛠️ Bảo trì &amp; Sửa chữa Thiết bị</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-slate-700 font-bold mb-1">Mức ưu tiên *</label>
-              <select
-                value={newRequest.priority}
-                onChange={e => setNewRequest({ ...newRequest, priority: e.target.value as any })}
-                className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 focus:outline-none focus:border-[#119653]"
-              >
-                <option value="LOW">Thấp (Low)</option>
-                <option value="MEDIUM">Trung bình (Medium)</option>
-                <option value="HIGH">Cao (High)</option>
-                <option value="CRITICAL">Khẩn cấp (Critical)</option>
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-slate-700 font-bold mb-1">Chọn Trang trại (Farm) *</label>
-            <select
-              value={newRequest.farmId}
-              onChange={e => setNewRequest({ ...newRequest, farmId: e.target.value })}
-              className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 font-medium focus:outline-none focus:border-[#119653]"
-            >
-              {farms.map((f: any) => (
-                <option key={f.farmId} value={f.farmId}>{f.name} ({f.address || f.locationText || 'Trang trại'})</option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-slate-700 font-bold mb-1">Chọn Khu vực / Zone *</label>
-            <select
-              value={newRequest.zoneId}
-              onChange={e => setNewRequest({ ...newRequest, zoneId: e.target.value })}
-              className="w-full bg-white border border-slate-300 rounded-lg p-2 text-slate-900 font-medium focus:outline-none focus:border-[#119653]"
-            >
-              {zones.map((z: any) => (
-                <option key={z.zoneId} value={z.zoneId}>{z.name} ({zoneCropLabel(z)})</option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-slate-700 font-bold mb-1">Tiêu đề Yêu cầu *</label>
-            <Input
-              required
-              placeholder="VD: Triển khai cụm cảm biến NPK & Van điện từ cho Nhà màng Z01"
-              value={newRequest.title}
-              onChange={e => setNewRequest({ ...newRequest, title: e.target.value })}
-            />
-          </div>
-
-          <div>
-            <label className="block text-slate-700 font-bold mb-1">Mô tả Chi tiết Yêu cầu *</label>
-            <textarea
-              required
-              rows={3}
-              placeholder="Nhập nội dung yêu cầu triển khai hoặc bảo trì chi tiết để kỹ thuật viên thực hiện..."
-              className="w-full p-2 bg-white border border-slate-300 rounded-lg text-slate-900 text-xs focus:outline-none focus:border-[#119653]"
-              value={newRequest.description}
-              onChange={e => setNewRequest({ ...newRequest, description: e.target.value })}
-            />
-          </div>
-
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="ghost" onClick={() => setIsCreateModalOpen(false)}>Hủy</Button>
-            <Button type="submit" className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold">
-              <CheckCircle2 size={16} className="mr-1.5" /> Tạo & Phân công Request
-            </Button>
-          </div>
-        </form>
-      </Modal>
 
       {/* Modal Admin Cancel Request */}
       <Modal isOpen={!!cancellingRequestId} onClose={() => setCancellingRequestId(null)} title="Hủy Yêu Cầu Hỗ Trợ Kỹ Thuật (Admin)">

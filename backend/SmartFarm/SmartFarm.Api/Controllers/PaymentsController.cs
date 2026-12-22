@@ -45,6 +45,16 @@ public sealed class PaymentsController(IPayOSService payOSService) : ControllerB
         return Ok(new { success = true, message = "Đã xác nhận Webhook URL với PayOS thành công!" });
     }
 
+    private Guid? GetScopedTenantId()
+    {
+        if (User.IsInRole("PlatformAdmin") || User.IsInRole("PlatformTechnician"))
+            return null;
+        var tenantId = User.GetOptionalTenantId();
+        if (!tenantId.HasValue || tenantId.Value == Guid.Empty)
+            throw new SmartFarm.Application.Common.Exceptions.AuthorizationException("Tenant scope is required.");
+        return tenantId;
+    }
+
     /// <summary>Tạo liên kết và mã QR thanh toán PayOS cho Hóa đơn (FarmOwner, PlatformAdmin, PlatformTechnician)</summary>
     [HttpPost("api/v1/payments/payos/create-bill-payment/{billId:guid}")]
     [Authorize(Roles = "FarmOwner,PlatformAdmin,PlatformTechnician")]
@@ -57,7 +67,7 @@ public sealed class PaymentsController(IPayOSService payOSService) : ControllerB
             billId,
             command.Amount,
             User.GetUserId(),
-            User.GetOptionalTenantId(),
+            GetScopedTenantId(),
             command.ReturnUrl,
             command.CancelUrl,
             ct);
@@ -71,7 +81,7 @@ public sealed class PaymentsController(IPayOSService payOSService) : ControllerB
         long orderCode,
         CancellationToken ct)
     {
-        var result = await payOSService.CheckPaymentStatusAsync(orderCode, User.GetOptionalTenantId(), ct);
+        var result = await payOSService.CheckPaymentStatusAsync(orderCode, GetScopedTenantId(), ct);
         return Ok(result);
     }
 
@@ -104,7 +114,7 @@ public sealed class PaymentsController(IPayOSService payOSService) : ControllerB
         Guid billId,
         CancellationToken ct)
     {
-        var result = await payOSService.GetTransactionsByBillIdAsync(billId, User.GetOptionalTenantId(), ct);
+        var result = await payOSService.GetTransactionsByBillIdAsync(billId, GetScopedTenantId(), ct);
         return Ok(result);
     }
 }

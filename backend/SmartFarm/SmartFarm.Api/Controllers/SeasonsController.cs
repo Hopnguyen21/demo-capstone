@@ -115,6 +115,8 @@ public sealed class SeasonsController(SmartFarmDbContext dbContext) : Controller
 
         var tenantId = User.GetOptionalTenantId();
         var isPlatformAdmin = User.IsInRole("PlatformAdmin");
+        if (!isPlatformAdmin && (!tenantId.HasValue || tenantId.Value == Guid.Empty))
+            return Forbid();
         var effectiveTenantId = isPlatformAdmin ? null : tenantId;
 
         var code = string.IsNullOrWhiteSpace(request.Code)

@@ -165,9 +165,10 @@ export const DiscountCodesPage: React.FC = () => {
   };
 
   const filteredCodes = discountCodes.filter(c => {
+    const q = searchQuery.toLowerCase();
     const matchesSearch =
-      c.code.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      c.description.toLowerCase().includes(searchQuery.toLowerCase());
+      String(c.code ?? '').toLowerCase().includes(q) ||
+      String(c.description ?? '').toLowerCase().includes(q);
     const matchesStatus =
       statusFilter === 'ALL' ||
       (statusFilter === 'ACTIVE' && c.isActive) ||

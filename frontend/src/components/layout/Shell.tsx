@@ -10,7 +10,7 @@ export const Shell: React.FC = () => {
   const token = getAccessToken();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
-  if (!user && !token) {
+  if (!user || !token) {
     return <Navigate to="/login" replace />;
   }
 

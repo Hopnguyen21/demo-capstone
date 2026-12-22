@@ -759,7 +759,7 @@ public async Task<GrowthProfileView> CreateProfileAsync(Guid userId, Guid? tenan
     {
         var user = await dbContext.AppUsers.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct) ?? throw new AuthorizationException();
         if (user.Role == UserRole.PlatformAdmin) return user;
-        if (ownerRequired && (user.Role != UserRole.FarmOwner || user.TenantId != tenantId)) throw new AuthorizationException("FarmOwner role in the current Tenant is required.");
+        if (ownerRequired && (user.Role != UserRole.FarmOwner || !user.TenantId.HasValue || !tenantId.HasValue || user.TenantId != tenantId)) throw new AuthorizationException("FarmOwner role in the current Tenant is required.");
         if (user.Role is UserRole.FarmOwner or UserRole.Farmer && user.TenantId != tenantId) throw new AuthorizationException("Token Tenant scope is stale.");
         return user;
     }

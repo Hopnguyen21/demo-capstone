@@ -283,8 +283,12 @@ export const Topbar: React.FC<TopbarProps> = ({ onToggleMobileMenu, isMobileMenu
                 {unreadCount > 0 && (
                   <button
                     onClick={async () => {
-                      await notificationService.markAllAsRead();
-                      fetchNotifications();
+                      try {
+                        await notificationService.markAllAsRead();
+                        fetchNotifications();
+                      } catch {
+                        // Ignore transient error
+                      }
                     }}
                     className="text-xs text-[#119653] font-semibold hover:underline flex items-center gap-1 hover:text-[#0c733f] transition-colors"
                   >
@@ -300,7 +304,7 @@ export const Topbar: React.FC<TopbarProps> = ({ onToggleMobileMenu, isMobileMenu
                     <div
                       key={n.notificationId}
                       onClick={async () => {
-                        if (!n.isRead && !n.notificationId.startsWith('contract-')) {
+                        if (!n.isRead && !n.notificationId.startsWith('contract-') && !n.notificationId.startsWith('alert-')) {
                           await notificationService.markAsRead(n.notificationId).catch(() => null);
                         }
                         setShowNotificationMenu(false);

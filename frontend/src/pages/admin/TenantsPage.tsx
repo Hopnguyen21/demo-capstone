@@ -3,13 +3,11 @@ import React, { useState, useEffect } from 'react';
 import { Tenant } from '../../types';
 import { tenantService } from '../../services';
 import { StatusBadge, Button, Input, Modal } from '../../components/ui/BaseUI';
-import { Building2, Plus, Search, MapPin, Mail, ExternalLink } from 'lucide-react';
+import { Building2, Search, MapPin, Mail } from 'lucide-react';
 
 export const TenantsPage: React.FC = () => {
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [search, setSearch] = useState('');
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [newTenant, setNewTenant] = useState({ name: '', code: '', email: '', phone: '', address: '' });
 
   const loadTenants = async () => {
     try {
@@ -33,34 +31,14 @@ export const TenantsPage: React.FC = () => {
     return name.includes(query) || code.includes(query);
   });
 
-  const handleAdd = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      await tenantService.createTenant({
-        companyName: newTenant.name,
-        subdomain: newTenant.code.toLowerCase(),
-        taxCode: newTenant.code.toUpperCase(),
-        address: newTenant.address,
-      });
-      await loadTenants();
-      setIsModalOpen(false);
-      setNewTenant({ name: '', code: '', email: '', phone: '', address: '' });
-    } catch (err) {
-      console.error('Failed to create tenant:', err);
-    }
-  };
-
   return (
     <div className="space-y-6">
       <PageHeader>
         <div>
           <h1 className={pageTitleClassName}>
-            <Building2 className="text-[#119653]" size={22} /> Người thuê
+            <Building2 className="text-[#119653]" size={22} /> Quản lý Nông trại &amp; Khách hàng
           </h1>
         </div>
-        <Button onClick={() => setIsModalOpen(true)}>
-          <Plus size={16} className="mr-1.5" /> Đăng ký Tenant Mới
-        </Button>
       </PageHeader>
 
       {/* Filter Bar */}
@@ -68,7 +46,7 @@ export const TenantsPage: React.FC = () => {
         <div className="relative w-full max-w-sm">
           <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
           <Input
-            placeholder="Tìm theo tên tổ chức hoặc mã Tenant..."
+            placeholder="Tìm theo tên tổ chức hoặc mã khách hàng..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="pl-9"
@@ -81,8 +59,8 @@ export const TenantsPage: React.FC = () => {
       {filtered.length === 0 ? (
         <div className="p-12 text-center bg-white border border-slate-200 rounded-xl">
           <Building2 size={36} className="mx-auto text-slate-300 mb-2" />
-          <p className="text-sm font-semibold text-slate-700">Chưa có tổ chức người thuê nào</p>
-          <p className="text-xs text-slate-500 mt-1">Hãy nhấp vào "Đăng ký Tenant Mới" để thêm tổ chức đầu tiên.</p>
+          <p className="text-sm font-semibold text-slate-700">Chưa có nông trại / khách hàng nào đăng ký</p>
+          <p className="text-xs text-slate-500 mt-1">Danh sách sẽ tự động cập nhật khi Chủ trang trại đăng ký và khởi tạo nông trang.</p>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -118,47 +96,12 @@ export const TenantsPage: React.FC = () => {
                     <span className="text-slate-500">Trang trại: <strong className="text-slate-900">{farmCount}</strong></span>
                     <span className="text-slate-500">Tài khoản: <strong className="text-slate-900">{userCount}</strong></span>
                   </div>
-                  <button className="text-[#119653] hover:underline font-semibold flex items-center gap-1">
-                    Chi tiết & Cấu hình <ExternalLink size={12} />
-                  </button>
                 </div>
               </div>
             );
           })}
         </div>
       )}
-
-      {/* Create Tenant Modal */}
-      <Modal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} title="Đăng ký Hợp tác xã / Tenant Mới">
-        <form onSubmit={handleAdd} className="space-y-4">
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Tên Tổ chức / HTX</label>
-            <Input required value={newTenant.name} onChange={e => setNewTenant({ ...newTenant, name: e.target.value })} placeholder="Ví dụ: HTX Rau Sạch Lâm Đồng" />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Mã Tenant Unique (Code)</label>
-            <Input required value={newTenant.code} onChange={e => setNewTenant({ ...newTenant, code: e.target.value })} placeholder="HTX_LAMDONG" />
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Email Đại diện</label>
-              <Input type="email" required value={newTenant.email} onChange={e => setNewTenant({ ...newTenant, email: e.target.value })} placeholder="contact@htx.vn" />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Số điện thoại</label>
-              <Input required value={newTenant.phone} onChange={e => setNewTenant({ ...newTenant, phone: e.target.value })} placeholder="0908 123 456" />
-            </div>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Địa chỉ trụ sở</label>
-            <Input value={newTenant.address} onChange={e => setNewTenant({ ...newTenant, address: e.target.value })} placeholder="TP. Đà Lạt, Lâm Đồng" />
-          </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="ghost" type="button" onClick={() => setIsModalOpen(false)}>Hủy</Button>
-            <Button type="submit">Xác nhận tạo Tenant</Button>
-          </div>
-        </form>
-      </Modal>
     </div>
   );
 };

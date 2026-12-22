@@ -281,9 +281,9 @@ export const tenantService = {
     return res.data;
   },
 
-  /** Alias: createTenant */
+  /** POST /api/v1/tenants (PlatformAdmin creates Tenant) */
   createTenant: async (data: any) => {
-    const res = await apiClient.post('/api/v1/tenants/register', data);
+    const res = await apiClient.post('/api/v1/tenants', data);
     return res.data;
   },
 };

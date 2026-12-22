@@ -68,8 +68,6 @@ public sealed class ServiceRequestService(SmartFarmDbContext db, TimeProvider cl
         if (d == null && !DeploymentSupport.IsInstallationCode(c.FailureCode))
         {
             var zoneDevices = await db.Devices.Where(x => x.ZoneId == zoneId && x.FarmId == farm && x.Status != DeviceStatus.Decommissioned).Take(2).ToListAsync(ct);
-            if (zoneDevices.Count == 0)
-                throw new RequestValidationException("deviceId", "Zone hiện không có thiết bị hoạt động để tạo yêu cầu bảo trì.");
             if (zoneDevices.Count > 1)
                 throw new RequestValidationException("deviceId", "Zone có nhiều thiết bị, hãy chọn thiết bị cần bảo trì.");
             d = zoneDevices.FirstOrDefault();
@@ -140,6 +138,8 @@ public sealed class ServiceRequestService(SmartFarmDbContext db, TimeProvider cl
                     .OrderByDescending(x => x.CreatedAtUtc).FirstOrDefaultAsync(ct);
                 deploymentRequestId = installed?.Id
                     ?? throw new ResourceConflictException("Zone has no deployed IoT system yet; submit an installation request instead of a maintenance request.");
+                if (d == null)
+                    throw new RequestValidationException("deviceId", "Zone hiện không có thiết bị hoạt động để tạo yêu cầu bảo trì.");
             }
             else
             {

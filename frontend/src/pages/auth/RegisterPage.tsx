@@ -89,7 +89,7 @@ export const RegisterPage: React.FC = () => {
                 <Sprout size={24} className="sm:w-7 sm:h-7" />
               </div>
               <div>
-                <span className="font-bold text-lg sm:text-xl tracking-tight text-white block">SmartFarm SaaS</span>
+                <span className="font-bold text-lg sm:text-xl tracking-tight text-white block">SmartFarm</span>
                 <span className="text-[10px] text-emerald-200/90 uppercase tracking-widest font-mono">Đăng ký tài khoản</span>
               </div>
             </Link>
@@ -107,7 +107,7 @@ export const RegisterPage: React.FC = () => {
                   <ShieldCheck size={14} />
                 </div>
                 <div>
-                  <span className="font-semibold block text-white">Kiến trúc Đa người thuê an toàn</span>
+                  <span className="font-semibold block text-white">Dữ liệu tách biệt &amp; bảo mật tuyệt đối</span>
                   <span className="text-emerald-100/80 text-[11px]">Dữ liệu nông trang của bạn được phân vùng độc lập và bảo mật tuyệt đối.</span>
                 </div>
               </div>

@@ -70,6 +70,7 @@ export const PayOSPaymentModal: React.FC<PayOSPaymentModalProps> = ({
       setTimeLeft(prev => {
         if (prev <= 1) {
           clearInterval(countdownIntervalRef.current);
+          clearInterval(pollIntervalRef.current);
           return 0;
         }
         return prev - 1;

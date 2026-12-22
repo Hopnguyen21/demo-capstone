@@ -67,7 +67,7 @@ export const AdminDashboard: React.FC = () => {
   }, [farms]);
 
   const activeTenantsCount = useMemo(() => {
-    return tenants.filter(t => t.status === 'Active' || !t.status).length;
+    return tenants.filter(t => !t.status || String(t.status).toUpperCase() === 'ACTIVE').length;
   }, [tenants]);
 
   const operatingFarmsCount = useMemo(() => {

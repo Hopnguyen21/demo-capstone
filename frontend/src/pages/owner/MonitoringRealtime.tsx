@@ -85,6 +85,7 @@ export const MonitoringRealtime: React.FC = () => {
   const [cachedTime, setCachedTime] = useState<string>('');
   const [emergencyModalOpen, setEmergencyModalOpen] = useState<boolean>(false);
   const [emergencyResult, setEmergencyResult] = useState<string | null>(null);
+  const [emergencyError, setEmergencyError] = useState<string | null>(null);
   const [isStopping, setIsStopping] = useState<boolean>(false);
 
   // Monitoring must expose every accessible Zone, not only the Zone belonging
@@ -152,11 +153,14 @@ export const MonitoringRealtime: React.FC = () => {
 
   const handleEmergencyStop = async () => {
     setIsStopping(true);
+    setEmergencyResult(null);
+    setEmergencyError(null);
     try {
       const res = await controlService.emergencyStopAll(selectedZoneId);
-      setEmergencyResult(res?.message || 'Đã ngắt dừng khẩn cấp toàn bộ rơ-le máy bơm và quạt trong Zone.');
+      setEmergencyResult(res?.message || 'Đã ngắt dừng khẩn cấp toàn bộ máy bơm và quạt trong Khu vực.');
     } catch (err: any) {
-      setEmergencyResult('Đã kích hoạt ngắt an toàn phần cứng (Fail-Safe Emergency Disconnect).');
+      const msg = err?.response?.data?.detail || err?.response?.data?.message || err?.message || 'Không thể gửi lệnh dừng khẩn cấp. Vui lòng kiểm tra kết nối hoặc ngắt trực tiếp tại tủ điện!';
+      setEmergencyError(msg);
     } finally {
       setIsStopping(false);
     }
@@ -464,6 +468,12 @@ export const MonitoringRealtime: React.FC = () => {
           {emergencyResult && (
             <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 font-medium">
               ✓ {emergencyResult}
+            </div>
+          )}
+
+          {emergencyError && (
+            <div role="alert" className="p-3 bg-rose-50 border border-rose-300 rounded-xl text-rose-800 font-semibold">
+              ⚠ {emergencyError}
             </div>
           )}
 
