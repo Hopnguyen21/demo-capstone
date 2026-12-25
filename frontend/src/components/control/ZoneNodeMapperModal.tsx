@@ -1117,8 +1117,14 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
             .filter(
               (device: any) =>
                 String(device.zoneId) === String(zoneId) &&
+                device.gpsLatitude != null &&
+                device.gpsLongitude != null &&
                 Number.isFinite(Number(device.gpsLatitude)) &&
-                Number.isFinite(Number(device.gpsLongitude)),
+                Number.isFinite(Number(device.gpsLongitude)) &&
+                !(
+                  Number(device.gpsLatitude) === 0 &&
+                  Number(device.gpsLongitude) === 0
+                ),
             )
             .map((device: any) => ({
               deviceId: device.deviceId || device.id,
@@ -1739,14 +1745,16 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
     // Resolve the persisted Device IDs so the checkbox reflects the Gateway
     // configuration stored in DB, not a default React selection.
     let persistedNodes: any[] = [];
-    try {
-      const persistedConfig =
-        await deviceService.getGatewayFirmwareConfig(selectedGatewayId);
-      persistedNodes = Array.isArray(persistedConfig?.nodes)
-        ? persistedConfig.nodes
-        : [];
-    } catch {
-      // There may be no provisioned nodes yet; the Ready list remains usable.
+    if (selectedGatewayId) {
+      try {
+        const persistedConfig =
+          await deviceService.getGatewayFirmwareConfig(selectedGatewayId);
+        persistedNodes = Array.isArray(persistedConfig?.nodes)
+          ? persistedConfig.nodes
+          : [];
+      } catch {
+        // There may be no provisioned nodes yet; the Ready list remains usable.
+      }
     }
     const persistedByAddress = new Map(
       persistedNodes.map((node: any) => [
@@ -1924,7 +1932,7 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
       window.setTimeout(() => setSuccessToast(null), 3000);
     } catch (error: any) {
       alert(
-        `Không thể lưu cấu hình Gateway: ${error?.response?.data?.message || error?.message || "Vui lòng thử lại."}`,
+        `Không thể lưu cấu hình Gateway: ${error?.response?.data?.detail || error?.response?.data?.message || error?.message || "Vui lòng thử lại."}`,
       );
     }
   };
@@ -2386,8 +2394,26 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
       if (!zoneId) throw new Error("Deployment request chưa có Zone hợp lệ.");
       if (selectedGatewayId && !request.deploymentRequestId)
         throw new Error("Yêu cầu kỹ thuật này chưa có Deployment Request để lưu Gateway.");
-      if (selectedGatewayId && !gatewayConnected)
-        throw new Error("Hãy chọn Gateway và xác nhận kết nối MQTT trước khi lưu GIS.");
+      const isMaintenanceReq =
+        request.requestType === "MAINTENANCE" ||
+        request.requestType === "REPAIR" ||
+        request.requestType === "REPLACEMENT";
+      const selectedGw = gateways.find(
+        (g) => String(g.gatewayId || g.id) === String(selectedGatewayId),
+      );
+      const gatewayAlreadyAssigned =
+        Boolean(selectedGw?.deploymentRequestId) &&
+        String(selectedGw.deploymentRequestId) ===
+          String(request.deploymentRequestId);
+      if (
+        selectedGatewayId &&
+        !gatewayConnected &&
+        !isMaintenanceReq &&
+        !gatewayAlreadyAssigned
+      )
+        throw new Error(
+          "Hãy chọn Gateway và xác nhận kết nối MQTT trước khi lưu GIS.",
+        );
 
       // 1. If polygon was adjusted, save updated boundary to Zone entity
       if (zonePolygon.length >= 3 && zoneId && currentZoneData) {
@@ -2422,11 +2448,20 @@ export const ZoneNodeMapperModal: React.FC<ZoneNodeMapperModalProps> = ({
       }
 
       // Gateway assignment is committed only by this final GIS save action.
-      if (selectedGatewayId && request.deploymentRequestId) {
-        await deviceService.assignGatewayToDeploymentRequest(
-          request.deploymentRequestId,
-          selectedGatewayId,
-        );
+      if (
+        selectedGatewayId &&
+        request.deploymentRequestId &&
+        !gatewayAlreadyAssigned
+      ) {
+        try {
+          await deviceService.assignGatewayToDeploymentRequest(
+            request.deploymentRequestId,
+            selectedGatewayId,
+          );
+        } catch (gwErr) {
+          if (!isMaintenanceReq) throw gwErr;
+          console.warn("Gateway already linked in maintenance mode:", gwErr);
+        }
       }
 
       // 3. Callback if provided

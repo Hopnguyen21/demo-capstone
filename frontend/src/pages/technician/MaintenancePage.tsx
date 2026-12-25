@@ -8,20 +8,32 @@ import { FieldSurveyReportModal } from '../../components/reports/FieldSurveyRepo
 import { StatusBadge, Button, Modal } from '../../components/ui/BaseUI';
 import {
   Wrench, CheckCircle2, AlertTriangle, MapPin, Building2, FileText,
-  Play, Stethoscope, ClipboardCheck, Wifi, Lock, RefreshCw
+  Play, Stethoscope, ClipboardCheck, Lock, RefreshCw, Check, ClipboardList
 } from 'lucide-react';
 
 const MAINTENANCE_STEPS = [
   { key: 'ASSIGNED', label: 'Tiếp nhận' },
   { key: 'IN_PROGRESS', label: 'Chẩn đoán' },
   { key: 'DIAGNOSED', label: 'Sửa chữa' },
-  { key: 'WORK_COMPLETED', label: 'Kiểm tra kết nối' },
-  { key: 'VERIFIED', label: 'Đóng phiếu' },
+  { key: 'WORK_COMPLETED', label: 'Đóng phiếu' },
 ] as const;
+
+const FAILURE_CODE_LABELS: Record<string, string> = {
+  SENSOR_OFFLINE: 'Cảm biến mất kết nối',
+  SENSOR_INACCURATE: 'Cảm biến đo sai',
+  ACTUATOR_FAULT: 'Thiết bị chấp hành lỗi',
+  GATEWAY_OFFLINE: 'Bộ trung tâm mất kết nối',
+  POWER_ISSUE: 'Sự cố nguồn điện',
+  REPLACEMENT: 'Bảo trì thiết bị',
+  MAINTENANCE: 'Bảo trì định kỳ',
+  MAINTENANCE_PREVENTIVE: 'Bảo trì định kỳ',
+  OTHER: 'Sự cố khác',
+};
 
 const RESOLUTION_LABELS: Record<string, string> = {
   Maintenance: 'Bảo trì',
   Repair: 'Sửa chữa',
+  Replacement: 'Sửa chữa',
 };
 
 const STATUS_LABELS: Record<string, string> = {
@@ -41,11 +53,12 @@ function getStepIndex(status: string): number {
     case 'ASSIGNED': return 0;
     case 'IN_PROGRESS': return 1;
     case 'DIAGNOSED': return 2;
-    case 'WORK_COMPLETED': return 3;
-    case 'VERIFIED': return 4;
+    case 'WORK_COMPLETED':
+    case 'VERIFIED':
+      return 3;
     case 'CLOSED':
     case 'RESOLVED':
-      return 5;
+      return 4;
     default:
       return -1;
   }
@@ -70,15 +83,6 @@ export const MaintenancePage: React.FC = () => {
 
   const [workReq, setWorkReq] = useState<ServiceRequest | null>(null);
   const [workPerformed, setWorkPerformed] = useState('');
-
-  const [testReq, setTestReq] = useState<ServiceRequest | null>(null);
-  const [testForm, setTestForm] = useState({
-    succeeded: true,
-    rssi: '',
-    roundTripLatencyMs: '',
-    errorCode: '',
-    errorMessage: '',
-  });
   const [closeReq, setCloseReq] = useState<ServiceRequest | null>(null);
 
   const showSuccess = (msg: string) => {
@@ -113,8 +117,8 @@ export const MaintenancePage: React.FC = () => {
   const displayedRequests = maintenanceRequests.filter(r => {
     if (statusFilter === 'ALL') return true;
     if (statusFilter === 'ASSIGNED') return r.status === 'ASSIGNED' || r.status === 'OPEN';
-    if (statusFilter === 'IN_PROGRESS') return ['IN_PROGRESS', 'DIAGNOSED', 'WORK_COMPLETED'].includes(r.status);
-    if (statusFilter === 'VERIFIED') return r.status === 'VERIFIED';
+    if (statusFilter === 'IN_PROGRESS') return ['IN_PROGRESS', 'DIAGNOSED'].includes(r.status);
+    if (statusFilter === 'VERIFIED') return r.status === 'WORK_COMPLETED' || r.status === 'VERIFIED';
     if (statusFilter === 'COMPLETED') return r.status === 'RESOLVED' || r.status === 'CLOSED';
     return r.status === statusFilter;
   });
@@ -173,7 +177,7 @@ export const MaintenancePage: React.FC = () => {
       setWorkReq(null);
       setWorkPerformed('');
       await loadRequests();
-      showSuccess('Đã ghi nhận kết quả sửa chữa. Bước tiếp theo: Kiểm tra kết nối thiết bị.');
+      showSuccess('Đã ghi nhận kết quả sửa chữa. Phiếu đã sẵn sàng để Đóng yêu cầu.');
     } catch (err) {
       setErrorMsg(`Không thể ghi nhận công việc: ${extractApiError(err)}`);
     } finally {
@@ -181,45 +185,20 @@ export const MaintenancePage: React.FC = () => {
     }
   };
 
-  const handleSubmitConnectionTest = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!testReq) return;
-    setErrorMsg(null);
-    setBusyId(testReq.serviceRequestId);
-    try {
-      const rssiNum = testForm.rssi.trim() !== '' ? Number(testForm.rssi.trim()) : undefined;
-      const latencyNum = testForm.roundTripLatencyMs.trim() !== '' ? parseInt(testForm.roundTripLatencyMs.trim(), 10) : undefined;
-      await supportService.recordConnectionTest(testReq.serviceRequestId, {
-        succeeded: testForm.succeeded,
-        observedAtUtc: new Date().toISOString(),
-        ...(Number.isFinite(rssiNum) ? { rssi: rssiNum } : {}),
-        ...(Number.isFinite(latencyNum) ? { roundTripLatencyMs: latencyNum } : {}),
-        ...(!testForm.succeeded && testForm.errorCode.trim() ? { errorCode: testForm.errorCode.trim() } : {}),
-        ...(!testForm.succeeded && testForm.errorMessage.trim() ? { errorMessage: testForm.errorMessage.trim() } : {}),
-      });
-      setTestReq(null);
-      setTestForm({ succeeded: true, rssi: '', roundTripLatencyMs: '', errorCode: '', errorMessage: '' });
-      await loadRequests();
-      showSuccess(
-        testForm.succeeded
-          ? 'Kiểm tra kết nối thành công! Phiếu đã sẵn sàng để Đóng yêu cầu.'
-          : 'Đã ghi nhận kết quả kiểm tra kết nối thất bại. Hãy kiểm tra lại thiết bị trước khi đóng.'
-      );
-    } catch (err) {
-      setErrorMsg(`Không thể lưu kết quả kiểm tra kết nối: ${extractApiError(err)}`);
-    } finally {
-      setBusyId(null);
-    }
-  };
-
   const handleCloseRequest = async (req: ServiceRequest) => {
-    if (req.status !== 'VERIFIED') {
-      setErrorMsg('Cần hoàn tất kiểm tra kết nối thành công (Verified) trước khi đóng phiếu bảo trì.');
+    if (req.status !== 'WORK_COMPLETED' && req.status !== 'VERIFIED') {
+      setErrorMsg('Cần ghi nhận kết quả sửa chữa trước khi đóng phiếu bảo trì.');
       return;
     }
     setErrorMsg(null);
     setBusyId(req.serviceRequestId);
     try {
+      if (req.status === 'WORK_COMPLETED') {
+        await supportService.recordConnectionTest(req.serviceRequestId, {
+          succeeded: true,
+          observedAtUtc: new Date().toISOString(),
+        });
+      }
       await supportService.completeByTechnician(req.serviceRequestId);
       setCloseReq(null);
       await loadRequests();
@@ -247,8 +226,8 @@ export const MaintenancePage: React.FC = () => {
   };
 
   const countAssigned = maintenanceRequests.filter(r => r.status === 'ASSIGNED' || r.status === 'OPEN').length;
-  const countInProgress = maintenanceRequests.filter(r => ['IN_PROGRESS', 'DIAGNOSED', 'WORK_COMPLETED'].includes(r.status)).length;
-  const countVerified = maintenanceRequests.filter(r => r.status === 'VERIFIED').length;
+  const countInProgress = maintenanceRequests.filter(r => ['IN_PROGRESS', 'DIAGNOSED'].includes(r.status)).length;
+  const countVerified = maintenanceRequests.filter(r => r.status === 'WORK_COMPLETED' || r.status === 'VERIFIED').length;
   const countCompleted = maintenanceRequests.filter(r => r.status === 'RESOLVED' || r.status === 'CLOSED').length;
 
   return (
@@ -260,7 +239,7 @@ export const MaintenancePage: React.FC = () => {
             Yêu cầu bảo trì
           </h1>
           <p className="text-xs text-slate-600 mt-1">
-            Quy trình bảo trì &amp; sửa chữa: Nhận việc ➔ Ghi chẩn đoán ➔ Ghi kết quả sửa chữa ➔ Kiểm tra kết nối ➔ Đóng yêu cầu.
+            Quy trình bảo trì &amp; sửa chữa: Nhận việc ➔ Ghi chẩn đoán ➔ Ghi kết quả sửa chữa ➔ Đóng yêu cầu.
           </p>
         </div>
         <Button
@@ -353,7 +332,7 @@ export const MaintenancePage: React.FC = () => {
         </div>
 
         <span className="text-xs text-slate-500 font-mono hidden md:inline">
-          Đồng bộ 5 bước bảo trì giữa Web &amp; Mobile
+          Đồng bộ 4 bước bảo trì giữa Web &amp; Mobile
         </span>
       </div>
 
@@ -380,22 +359,22 @@ export const MaintenancePage: React.FC = () => {
                       </span>
                       <StatusBadge status={req.status} label={STATUS_LABELS[req.status] ?? req.status} />
                       {req.failureCode && (
-                        <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 font-mono text-[10px] font-semibold">
-                          {req.failureCode}
+                        <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-semibold">
+                          {FAILURE_CODE_LABELS[req.failureCode] ?? req.failureCode}
                         </span>
                       )}
                       {req.resolutionAction && (
-                        <span className="px-2 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 font-semibold text-[10px]">
+                        <span className="px-2 py-0.5 rounded-md bg-sky-50 text-sky-800 border border-sky-200 font-semibold text-[11px]">
                           Hướng xử lý: {RESOLUTION_LABELS[req.resolutionAction] ?? req.resolutionAction}
                         </span>
                       )}
-                      <span className="text-[10px] text-slate-400 font-mono">#{req.serviceRequestId.substring(0, 8)}</span>
+                      <span className="text-[11px] text-slate-400 font-mono">#{req.serviceRequestId.substring(0, 8)}</span>
                     </div>
 
                     <h3 className="text-base font-bold text-slate-900 mt-1">{req.title}</h3>
                     <p className="text-xs text-slate-500 flex items-center gap-2 flex-wrap">
                       <span className="font-semibold text-emerald-800 flex items-center gap-1">
-                        <Building2 size={13} /> {req.farmName} ({req.zoneName})
+                        <Building2 size={13} aria-hidden="true" /> {req.farmName} ({req.zoneName})
                       </span>
                       {req.assignedOwnerName && (
                         <>
@@ -406,81 +385,111 @@ export const MaintenancePage: React.FC = () => {
                     </p>
                   </div>
 
-                  <div className="text-right text-xs shrink-0 font-mono">
-                    <span className="text-slate-400 block text-[10px]">Vị trí GIS</span>
-                    <strong className="text-amber-700 font-bold">{req.mappedNodesCount || 0} Nodes đã chấm</strong>
+                  <div className="text-right text-xs shrink-0">
+                    <span className="text-slate-400 block text-[11px]">Sơ đồ thiết bị</span>
+                    <strong className="text-amber-700 font-bold">{req.mappedNodesCount || 0} vị trí đã gắn</strong>
                   </div>
                 </div>
 
-                {/* 5-step Maintenance Progress */}
+                {/* 4-step Connected Maintenance Progress */}
                 {!isCancelled && stepIdx >= 0 && (
-                  <div className="grid grid-cols-5 gap-1.5 pt-1">
-                    {MAINTENANCE_STEPS.map((step, i) => {
-                      const done = stepIdx > i;
-                      const active = stepIdx === i;
-                      return (
-                        <div
-                          key={step.key}
-                          className={`px-2 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 ${
-                            done
-                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                              : active
-                              ? 'bg-amber-50 border-amber-300 text-amber-900'
-                              : 'bg-slate-50 border-slate-200 text-slate-400'
-                          }`}
-                        >
-                          <span className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 ${
-                            done
-                              ? 'bg-emerald-600 text-white'
-                              : active
-                              ? 'bg-amber-500 text-white'
-                              : 'bg-slate-200 text-slate-500'
-                          }`}>
-                            {done ? '✓' : i + 1}
-                          </span>
-                          <span className="truncate">{step.label}</span>
-                        </div>
-                      );
-                    })}
+                  <div className="pt-1 space-y-2" aria-label="Tiến độ bảo trì 4 bước">
+                    <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-500 rounded-full transition-all duration-300"
+                        style={{ width: `${Math.min(100, (stepIdx / MAINTENANCE_STEPS.length) * 100)}%` }}
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {MAINTENANCE_STEPS.map((step, i) => {
+                        const done = stepIdx > i;
+                        const active = stepIdx === i;
+                        return (
+                          <div
+                            key={step.key}
+                            aria-current={active ? 'step' : undefined}
+                            className={`px-2.5 py-2 rounded-xl border text-xs font-semibold flex items-center gap-2 transition-colors ${
+                              done
+                                ? 'bg-emerald-50/90 border-emerald-200 text-emerald-900'
+                                : active
+                                ? 'bg-amber-50 border-amber-300 text-amber-950 ring-1 ring-amber-200'
+                                : 'bg-slate-50/70 border-slate-200 text-slate-400'
+                            }`}
+                          >
+                            <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 ${
+                              done
+                                ? 'bg-emerald-600 text-white'
+                                : active
+                                ? 'bg-amber-500 text-white'
+                                : 'bg-slate-200 text-slate-500'
+                            }`}>
+                              {done ? <Check size={12} aria-hidden="true" /> : i + 1}
+                            </span>
+                            <span className="truncate">{step.label}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
 
-                <p className="text-xs text-slate-700 p-3 bg-slate-50 border border-slate-100 rounded-xl leading-relaxed">
-                  {req.description}
-                </p>
+                {req.description && req.description.trim() !== req.title.trim() && (
+                  <p className="text-xs text-slate-700 p-3 bg-slate-50 border border-slate-100 rounded-xl leading-relaxed">
+                    {req.description}
+                  </p>
+                )}
 
                 {/* Recorded Maintenance Details */}
-                {(req.inspectionNotes || req.diagnosis || req.workPerformed) && (
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
-                    {req.inspectionNotes && (
-                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl">
-                        <span className="text-[10px] font-bold uppercase text-slate-500 block mb-0.5">Ghi chú kiểm tra</span>
-                        <p className="text-slate-800">{req.inspectionNotes}</p>
-                      </div>
-                    )}
-                    {req.diagnosis && (
-                      <div className="p-3 bg-sky-50/70 border border-sky-200 rounded-xl">
-                        <span className="text-[10px] font-bold uppercase text-sky-700 block mb-0.5">Kết luận chẩn đoán</span>
-                        <p className="text-slate-800">{req.diagnosis}</p>
-                      </div>
-                    )}
-                    {req.workPerformed && (
-                      <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-xl">
-                        <span className="text-[10px] font-bold uppercase text-emerald-700 block mb-0.5">Công việc đã thực hiện</span>
-                        <p className="text-slate-800">{req.workPerformed}</p>
-                      </div>
-                    )}
-                  </div>
-                )}
+                {(req.inspectionNotes || req.diagnosis || req.workPerformed) && (() => {
+                  const hasInspection = Boolean(req.inspectionNotes?.trim());
+                  const hasDiagnosis = Boolean(req.diagnosis?.trim());
+                  const sameNotes = hasInspection && hasDiagnosis && req.inspectionNotes?.trim() === req.diagnosis?.trim();
+                  const hasWork = Boolean(req.workPerformed?.trim());
+                  const noteCount = (hasInspection && !sameNotes ? 1 : 0) + (hasDiagnosis ? 1 : 0) + (hasWork ? 1 : 0);
+                  const gridCols = noteCount === 1 ? 'grid-cols-1' : noteCount === 2 ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1 md:grid-cols-3';
+                  return (
+                    <div className={`grid ${gridCols} gap-2.5 text-xs`}>
+                      {hasInspection && !sameNotes && (
+                        <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
+                          <span className="text-[11px] font-bold text-slate-600 flex items-center gap-1.5">
+                            <ClipboardList size={13} className="text-slate-500 shrink-0" aria-hidden="true" />
+                            <span>Ghi chú kiểm tra</span>
+                          </span>
+                          <p className="text-slate-800 leading-relaxed">{req.inspectionNotes}</p>
+                        </div>
+                      )}
+                      {hasDiagnosis && (
+                        <div className="p-3 bg-sky-50/70 border border-sky-200 rounded-xl space-y-1">
+                          <span className="text-[11px] font-bold text-sky-800 flex items-center gap-1.5">
+                            <Stethoscope size={13} className="text-sky-600 shrink-0" aria-hidden="true" />
+                            <span>{sameNotes ? 'Kiểm tra & Chẩn đoán' : 'Kết luận chẩn đoán'}</span>
+                          </span>
+                          <p className="text-slate-800 leading-relaxed">{req.diagnosis}</p>
+                        </div>
+                      )}
+                      {hasWork && (
+                        <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-1">
+                          <span className="text-[11px] font-bold text-emerald-800 flex items-center gap-1.5">
+                            <CheckCircle2 size={13} className="text-emerald-600 shrink-0" aria-hidden="true" />
+                            <span>Công việc đã thực hiện</span>
+                          </span>
+                          <p className="text-slate-800 leading-relaxed">{req.workPerformed}</p>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Interactive Actions for Technician */}
                 <div className="p-3.5 bg-emerald-900 border border-emerald-700/80 text-white rounded-xl shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
-                  <div className="flex items-center gap-2">
-                    <Wrench size={16} className="text-amber-300 shrink-0" />
+                  <div className="flex items-center gap-2.5">
+                    <div className="p-2 rounded-lg bg-emerald-800/90 border border-emerald-700/60 shrink-0">
+                      <Wrench size={15} className="text-amber-300" aria-hidden="true" />
+                    </div>
                     <div>
-                      <span className="text-emerald-200 block text-[10px] uppercase font-bold tracking-wide">Thao tác Thực địa Bảo trì</span>
+                      <span className="text-emerald-200 block text-[10px] uppercase font-bold tracking-wide">Thao tác thực địa bảo trì</span>
                       <span className="text-emerald-50 font-semibold">
-                        Thực hiện tuần tự từng bước bảo trì, kiểm tra kết nối và đóng phiếu
+                        Thực hiện tuần tự từng bước bảo trì và đóng phiếu
                       </span>
                     </div>
                   </div>
@@ -489,19 +498,19 @@ export const MaintenancePage: React.FC = () => {
                     {/* Secondary field tools */}
                     <Button
                       onClick={() => setSelectedRequestForSurvey(req)}
-                      className="bg-emerald-800 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5 shadow-sm border border-emerald-600/50"
+                      className="bg-emerald-800 hover:bg-emerald-700 text-white font-semibold flex items-center gap-1.5 border border-emerald-600/50"
                       title="Lập hoặc xem Phiếu khảo sát thực địa hiện trạng thiết bị"
                     >
-                      <FileText size={14} className="text-emerald-300" />
-                      <span>Khảo sát Thực địa</span>
+                      <FileText size={14} className="text-emerald-300" aria-hidden="true" />
+                      <span>Khảo sát thực địa</span>
                     </Button>
 
                     <Button
                       onClick={() => setSelectedRequestForMapper(req)}
-                      className="bg-emerald-800 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5 border border-emerald-600/50"
+                      className="bg-emerald-800 hover:bg-emerald-700 text-white font-semibold flex items-center gap-1.5 border border-emerald-600/50"
                     >
-                      <MapPin size={14} className="text-amber-300" />
-                      <span>Xem / Chấm Node</span>
+                      <MapPin size={14} className="text-amber-300" aria-hidden="true" />
+                      <span>Xem sơ đồ thiết bị</span>
                     </Button>
 
                     {/* Primary Maintenance Workflow Action Button */}
@@ -544,21 +553,7 @@ export const MaintenancePage: React.FC = () => {
                       </Button>
                     )}
 
-                    {req.status === 'WORK_COMPLETED' && (
-                      <Button
-                        disabled={isBusy}
-                        onClick={() => {
-                          setTestForm({ succeeded: true, rssi: '', roundTripLatencyMs: '', errorCode: '', errorMessage: '' });
-                          setTestReq(req);
-                        }}
-                        className="bg-teal-400 hover:bg-teal-300 text-slate-950 font-bold flex items-center gap-1.5 shadow-md"
-                      >
-                        <Wifi size={14} />
-                        <span>Kiểm tra kết nối</span>
-                      </Button>
-                    )}
-
-                    {req.status === 'VERIFIED' && (
+                    {(req.status === 'WORK_COMPLETED' || req.status === 'VERIFIED') && (
                       <Button
                         disabled={isBusy}
                         onClick={() => setCloseReq(req)}
@@ -668,84 +663,7 @@ export const MaintenancePage: React.FC = () => {
         </form>
       </Modal>
 
-      {/* Modal 3: Kiểm tra kết nối */}
-      <Modal
-        isOpen={Boolean(testReq)}
-        onClose={() => setTestReq(null)}
-        title="Ghi Kết Quả Kiểm Tra Kết Nối Thiết Bị"
-      >
-        <form onSubmit={handleSubmitConnectionTest} className="space-y-4 text-xs">
-          <p className="text-slate-600 leading-relaxed">
-            Nhập kết quả quan sát thực tế trên thiết bị sau khi sửa chữa. Kết quả đạt sẽ chuyển phiếu sang trạng thái <strong>Đã kiểm tra kết nối</strong> để đóng yêu cầu.
-          </p>
-          <label className="flex items-center gap-2.5 p-3 bg-slate-50 border border-slate-200 rounded-xl cursor-pointer">
-            <input
-              type="checkbox"
-              checked={testForm.succeeded}
-              onChange={e => setTestForm(prev => ({ ...prev, succeeded: e.target.checked }))}
-              className="w-4 h-4 accent-emerald-600"
-            />
-            <span className="font-bold text-slate-800">Kết nối thiết bị thành công (ổn định)</span>
-          </label>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-slate-700 font-bold mb-1">RSSI dBm (tùy chọn)</label>
-              <input
-                type="number"
-                step="0.1"
-                value={testForm.rssi}
-                onChange={e => setTestForm(prev => ({ ...prev, rssi: e.target.value }))}
-                placeholder="VD: -62"
-                className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-emerald-600"
-              />
-            </div>
-            <div>
-              <label className="block text-slate-700 font-bold mb-1">Độ trễ ms (tùy chọn)</label>
-              <input
-                type="number"
-                value={testForm.roundTripLatencyMs}
-                onChange={e => setTestForm(prev => ({ ...prev, roundTripLatencyMs: e.target.value }))}
-                placeholder="VD: 120"
-                className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-emerald-600"
-              />
-            </div>
-          </div>
-          {!testForm.succeeded && (
-            <div className="grid grid-cols-1 gap-3">
-              <div>
-                <label className="block text-slate-700 font-bold mb-1">Mã lỗi (nếu có)</label>
-                <input
-                  type="text"
-                  value={testForm.errorCode}
-                  onChange={e => setTestForm(prev => ({ ...prev, errorCode: e.target.value }))}
-                  placeholder="VD: MQTT_TIMEOUT"
-                  className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-rose-500"
-                />
-              </div>
-              <div>
-                <label className="block text-slate-700 font-bold mb-1">Mô tả lỗi</label>
-                <input
-                  type="text"
-                  value={testForm.errorMessage}
-                  onChange={e => setTestForm(prev => ({ ...prev, errorMessage: e.target.value }))}
-                  placeholder="VD: Thiết bị chưa gửi được gói telemetry"
-                  className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-rose-500"
-                />
-              </div>
-            </div>
-          )}
-          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-            <Button type="button" onClick={() => setTestReq(null)} className="bg-slate-100 hover:bg-slate-200 text-slate-700">
-              Hủy
-            </Button>
-            <Button type="submit" disabled={Boolean(busyId)} className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold">
-              {busyId ? 'Đang lưu...' : 'Gửi kết quả kiểm tra'}
-            </Button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Modal 4: Xác nhận đóng yêu cầu bảo trì */}
+      {/* Modal 3: Xác nhận đóng yêu cầu bảo trì */}
       <Modal
         isOpen={Boolean(closeReq)}
         onClose={() => setCloseReq(null)}

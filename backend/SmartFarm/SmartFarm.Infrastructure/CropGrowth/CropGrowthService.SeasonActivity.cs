@@ -584,9 +584,10 @@ internal sealed partial class CropGrowthService
             ? season.ActualYieldKg : null;
         var entries = page.Select(x => details.GetValueOrDefault((x.Category, x.Kind, x.Id))).OfType<SeasonActivityEntry>().ToList();
 
-        // Tổng vật tư đã xuất trong vụ (theo bộ lọc loại việc), chỉ tính ở trang đầu.
+        // Tổng vật tư đã xuất trong vụ (theo bộ lọc loại việc), chỉ tính ở trang đầu và khi Material không bị loại trừ.
+        var materialExcluded = excludeCategories is not null && excludeCategories.Contains(SeasonActivityCategory.Material);
         IReadOnlyList<SeasonMaterialUsage>? materialUsage = null;
-        if (offset == 0 && category is null or SeasonActivityCategory.Material)
+        if (offset == 0 && !materialExcluded && category is null or SeasonActivityCategory.Material)
         {
             var issued = await taskIssues.Select(r => new { r.Issue.InventoryItemId, r.Issue.InventoryItem.Name, r.Issue.InventoryItem.MaterialType, r.Issue.InventoryItem.Unit, r.Issue.Quantity })
                 .Concat(zoneIssues.Select(x => new { x.InventoryItemId, x.InventoryItem.Name, x.InventoryItem.MaterialType, x.InventoryItem.Unit, x.Quantity }))

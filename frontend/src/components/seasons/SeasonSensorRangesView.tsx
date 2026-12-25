@@ -99,7 +99,7 @@ export function SeasonSensorRangesView({
   const [notStartedYet, setNotStartedYet] = useState(false);
   const [series, setSeries] = useState<ParamSeries[]>([]);
   const [selectedCode, setSelectedCode] = useState<string | null>(null);
-  const [windowRange, setWindowRange] = useState<{ from: Date; to: Date } | null>(null);
+  const [windowRange, setWindowRange] = useState<{ from: Date; to: Date; clipped: boolean } | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
 
   useEffect(() => {
@@ -131,7 +131,8 @@ export function SeasonSensorRangesView({
       toUtc = new Date(fromUtc.getTime() + 86400_000);
     }
     const maxSpanMs = 89 * 86400_000;
-    if (toUtc.getTime() - fromUtc.getTime() > maxSpanMs) {
+    const clipped = toUtc.getTime() - fromUtc.getTime() > maxSpanMs;
+    if (clipped) {
       fromUtc = new Date(toUtc.getTime() - maxSpanMs);
     }
 
@@ -206,7 +207,7 @@ export function SeasonSensorRangesView({
           return;
         }
         const valid = results.filter((x): x is ParamSeries => x !== null);
-        setWindowRange({ from: fromUtc, to: toUtc });
+        setWindowRange({ from: fromUtc, to: toUtc, clipped });
         setSeries(valid);
         setSelectedCode(prev => (prev && valid.some(s => s.meta.code === prev) ? prev : (valid[0]?.meta.code ?? null)));
       })
@@ -418,7 +419,10 @@ export function SeasonSensorRangesView({
 
         <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
           <Info size={16} style={{ color: active.meta.color }} className="shrink-0" aria-hidden="true" />
-          <span>Di chuột vào từng điểm trên biểu đồ để xem giá trị trung bình, thấp nhất và cao nhất trong ngày.</span>
+          <span>
+            Di chuột vào từng điểm trên biểu đồ để xem giá trị trung bình, thấp nhất và cao nhất trong ngày.
+            {windowRange?.clipped ? ' (Mùa vụ dài hơn 89 ngày: biểu đồ đang hiển thị 89 ngày gần nhất của vụ.)' : ''}
+          </span>
         </div>
       </div>
     </div>

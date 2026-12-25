@@ -7,8 +7,20 @@ import {
   QrCode, CreditCard, ShieldCheck, Lock, ChevronDown, ChevronUp, Package,
   RefreshCw, Loader2, Sparkles, ArrowUpRight, ExternalLink, Sprout, XCircle, Truck,
   Search, Filter, Calendar, MapPin, Copy, Check, ArrowRight, CheckCircle,
-  HelpCircle, ChevronRight
+  HelpCircle, ChevronRight, Zap, ClipboardList, Stethoscope
 } from 'lucide-react';
+
+const FAILURE_CODE_LABELS: Record<string, string> = {
+  SENSOR_OFFLINE: 'Cảm biến mất kết nối',
+  SENSOR_INACCURATE: 'Cảm biến đo sai',
+  ACTUATOR_FAULT: 'Thiết bị chấp hành lỗi',
+  GATEWAY_OFFLINE: 'Bộ trung tâm mất kết nối',
+  POWER_ISSUE: 'Sự cố nguồn điện',
+  REPLACEMENT: 'Bảo trì thiết bị',
+  MAINTENANCE: 'Bảo trì định kỳ',
+  MAINTENANCE_PREVENTIVE: 'Bảo trì định kỳ',
+  OTHER: 'Sự cố khác',
+};
 import { ServiceRequestStatus, serviceStatusLabels, deploymentLabels } from '../../components/ui/ServiceRequestStatus';
 import { useBusinessParameters, contractDepositPercent } from '../../services/businessParameters';
 import { NO_CROP_LABEL, zoneCropLabel, zoneStageLabel } from '../../utils/zoneCrop';
@@ -618,7 +630,8 @@ export const SupportPage: React.FC = () => {
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <span>⚡ Lắp đặt mới</span>
+              <Zap size={13} aria-hidden="true" />
+              <span>Lắp đặt mới</span>
               <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${
                 activeTabFilter === 'INSTALLATION' ? 'bg-emerald-700 text-white' : 'bg-slate-200 text-slate-700'
               }`}>
@@ -635,7 +648,8 @@ export const SupportPage: React.FC = () => {
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <span>🛠️ Bảo trì &amp; Sửa chữa</span>
+              <Wrench size={13} aria-hidden="true" />
+              <span>Bảo trì &amp; Sửa chữa</span>
               <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${
                 activeTabFilter === 'MAINTENANCE' ? 'bg-amber-700 text-white' : 'bg-slate-200 text-slate-700'
               }`}>
@@ -746,9 +760,9 @@ export const SupportPage: React.FC = () => {
               'Chưa xác định khu vực';
 
             const contractZoneDisplayName =
-              rawContractZoneName.toLowerCase().startsWith('nhà màng') || rawContractZoneName.toLowerCase().startsWith('zone')
+              /^(nhà màng|zone|khu|phân khu|lô)\b/i.test(rawContractZoneName.trim())
                 ? rawContractZoneName
-                : `Zone ${rawContractZoneName}`;
+                : `Khu vực ${rawContractZoneName}`;
 
             // Priority badge styling
             const priorityColor =
@@ -760,7 +774,7 @@ export const SupportPage: React.FC = () => {
             const priorityLabel =
               req.priority === 'CRITICAL' ? 'Khẩn cấp' :
               req.priority === 'HIGH' ? 'Ưu tiên cao' :
-              req.priority === 'MEDIUM' ? 'Trung bình' : req.priority === 'LOW' ? 'Thấp' : 'Chưa phân loại';
+              req.priority === 'MEDIUM' ? 'Trung bình' : req.priority === 'LOW' ? 'Thấp' : '';
 
             // Left stripe border color
             const borderAccent =
@@ -789,17 +803,26 @@ export const SupportPage: React.FC = () => {
                   <div className="space-y-2 flex-1 min-w-0">
                     {/* Top Tag Badges Row */}
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className={`px-2.5 py-0.5 rounded-md text-[10px] font-extrabold tracking-wide uppercase ${
+                      <span className={`px-2.5 py-0.5 rounded-md text-[10px] font-extrabold tracking-wide uppercase inline-flex items-center gap-1 ${
                         isInstallation
                           ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                           : 'bg-amber-50 text-amber-800 border border-amber-200'
                       }`}>
-                        {isInstallation ? '⚡ Lắp đặt mới' : '🛠️ Bảo trì & Sửa chữa'}
+                        {isInstallation ? <Zap size={11} aria-hidden="true" /> : <Wrench size={11} aria-hidden="true" />}
+                        <span>{isInstallation ? 'Lắp đặt mới' : 'Bảo trì & Sửa chữa'}</span>
                       </span>
 
-                      <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${priorityColor}`}>
-                        {priorityLabel}
-                      </span>
+                      {priorityLabel && (
+                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${priorityColor}`}>
+                          {priorityLabel}
+                        </span>
+                      )}
+
+                      {!isInstallation && req.failureCode && (
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-700 border border-slate-200">
+                          {FAILURE_CODE_LABELS[req.failureCode] ?? req.failureCode}
+                        </span>
+                      )}
 
                       {/* Main Stage Badge */}
                       {isCancelled ? (
@@ -990,7 +1013,7 @@ export const SupportPage: React.FC = () => {
                         </div>
                         <div className="space-y-1 text-xs">
                           <div className="font-bold text-sky-950 flex items-center gap-2">
-                            <span>🚀 Nhân viên kỹ thuật đang tới trang trại của bạn!</span>
+                            <span>Nhân viên kỹ thuật đang tới trang trại của bạn!</span>
                             <span className="px-2 py-0.5 rounded-full bg-sky-200 text-sky-900 text-[10px] font-bold">Đang di chuyển</span>
                           </div>
                           <p className="text-sky-800 leading-relaxed">
@@ -1000,84 +1023,112 @@ export const SupportPage: React.FC = () => {
                       </div>
                     )}
 
-                    {/* ─── MAINTENANCE 5-STEP PROGRESS (NO PAYMENT / CONTRACT) ─── */}
+                    {/* ─── MAINTENANCE 4-STEP PROGRESS (NO PAYMENT / CONTRACT) ─── */}
                     {!isInstallation ? (
                       <div className="space-y-4">
                         <div className="p-4 bg-slate-50 border border-slate-200/90 rounded-2xl space-y-3">
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                             <div className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
-                              <Wrench size={14} className="text-amber-600" />
+                              <Wrench size={14} className="text-amber-600" aria-hidden="true" />
                               <span>Tiến độ xử lý Bảo trì &amp; Sửa chữa</span>
                             </div>
-                            <span className="text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">
-                              Bảo trì trong phạm vi hợp đồng IoT · Không phát sinh thanh toán
+                            <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full inline-flex items-center gap-1.5">
+                              <ShieldCheck size={13} className="text-emerald-600 shrink-0" aria-hidden="true" />
+                              <span>Bảo trì trong phạm vi hợp đồng IoT · Không phát sinh thanh toán</span>
                             </span>
                           </div>
 
                           {(() => {
-                            const steps = ['Tiếp nhận', 'Chẩn đoán', 'Sửa chữa', 'Kiểm tra kết nối', 'Hoàn thành'];
+                            const steps = ['Tiếp nhận', 'Chẩn đoán', 'Sửa chữa', 'Hoàn thành'];
                             const st = String(req.status || '').toUpperCase();
                             const idx =
                               st === 'ASSIGNED' ? 0 :
                               st === 'IN_PROGRESS' ? 1 :
                               st === 'DIAGNOSED' ? 2 :
-                              st === 'WORK_COMPLETED' ? 3 :
-                              st === 'VERIFIED' ? 4 :
-                              (st === 'CLOSED' || st === 'RESOLVED') ? 5 : -1;
+                              (st === 'WORK_COMPLETED' || st === 'VERIFIED') ? 3 :
+                              (st === 'CLOSED' || st === 'RESOLVED') ? 4 : -1;
+                            const pct = idx < 0 ? 0 : Math.min(100, (idx / steps.length) * 100);
                             return (
-                              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                                {steps.map((label, i) => {
-                                  const done = idx > i;
-                                  const active = idx === i;
-                                  return (
-                                    <div
-                                      key={label}
-                                      className={`p-2.5 rounded-xl border text-xs flex items-center gap-2 ${
-                                        done
-                                          ? 'bg-emerald-50 border-emerald-200 text-emerald-900 font-semibold'
-                                          : active
-                                          ? 'bg-amber-50 border-amber-300 text-amber-950 font-bold'
-                                          : 'bg-white border-slate-200 text-slate-400'
-                                      }`}
-                                    >
-                                      <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 ${
-                                        done ? 'bg-emerald-600 text-white' : active ? 'bg-amber-500 text-white' : 'bg-slate-200 text-slate-500'
-                                      }`}>
-                                        {done ? <Check size={12} /> : i + 1}
-                                      </span>
-                                      <span className="truncate">{label}</span>
-                                    </div>
-                                  );
-                                })}
+                              <div className="space-y-2.5">
+                                <div className="h-1.5 w-full bg-slate-200/80 rounded-full overflow-hidden">
+                                  <div
+                                    className="h-full bg-emerald-500 rounded-full transition-all duration-300"
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </div>
+                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                                  {steps.map((label, i) => {
+                                    const done = idx > i;
+                                    const active = idx === i;
+                                    return (
+                                      <div
+                                        key={label}
+                                        aria-current={active ? 'step' : undefined}
+                                        className={`p-2.5 rounded-xl border text-xs flex items-center gap-2 transition-colors ${
+                                          done
+                                            ? 'bg-emerald-50 border-emerald-200 text-emerald-900 font-semibold'
+                                            : active
+                                            ? 'bg-amber-50 border-amber-300 text-amber-950 font-bold ring-1 ring-amber-200'
+                                            : 'bg-white border-slate-200 text-slate-400'
+                                        }`}
+                                      >
+                                        <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 ${
+                                          done ? 'bg-emerald-600 text-white' : active ? 'bg-amber-500 text-white' : 'bg-slate-200 text-slate-500'
+                                        }`}>
+                                          {done ? <Check size={12} aria-hidden="true" /> : i + 1}
+                                        </span>
+                                        <span className="truncate">{label}</span>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
                               </div>
                             );
                           })()}
                         </div>
 
-                        {(req.inspectionNotes || req.diagnosis || req.workPerformed) && (
-                          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                            {req.inspectionNotes && (
-                              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl">
-                                <span className="text-[10px] font-bold uppercase text-slate-500 block mb-1">Ghi chú kiểm tra</span>
-                                <p className="text-slate-800 leading-relaxed">{req.inspectionNotes}</p>
-                              </div>
-                            )}
-                            {req.diagnosis && (
-                              <div className="p-3.5 bg-sky-50/70 border border-sky-200 rounded-xl">
-                                <span className="text-[10px] font-bold uppercase text-sky-700 block mb-1">
-                                  Kết luận chẩn đoán {req.resolutionAction ? `(${req.resolutionAction === 'Maintenance' ? 'Bảo trì' : req.resolutionAction === 'Repair' ? 'Sửa chữa' : req.resolutionAction})` : ''}
-                                </span>
-                                <p className="text-slate-800 leading-relaxed">{req.diagnosis}</p>
-                              </div>
-                            )}
-                            {req.workPerformed && (
-                              <div className="p-3.5 bg-emerald-50/70 border border-emerald-200 rounded-xl">
-                                <span className="text-[10px] font-bold uppercase text-emerald-700 block mb-1">Kết quả xử lý của KTV</span>
-                                <p className="text-slate-800 leading-relaxed">{req.workPerformed}</p>
-                              </div>
-                            )}
-                          </div>
-                        )}
+                        {(req.inspectionNotes || req.diagnosis || req.workPerformed) && (() => {
+                          const hasInspection = Boolean(req.inspectionNotes?.trim());
+                          const hasDiagnosis = Boolean(req.diagnosis?.trim());
+                          const sameNotes = hasInspection && hasDiagnosis && req.inspectionNotes?.trim() === req.diagnosis?.trim();
+                          const hasWork = Boolean(req.workPerformed?.trim());
+                          const noteCount = (hasInspection && !sameNotes ? 1 : 0) + (hasDiagnosis ? 1 : 0) + (hasWork ? 1 : 0);
+                          const gridCols = noteCount === 1 ? 'grid-cols-1' : noteCount === 2 ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1 md:grid-cols-3';
+                          return (
+                            <div className={`grid ${gridCols} gap-3 text-xs`}>
+                              {hasInspection && !sameNotes && (
+                                <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
+                                  <span className="text-[11px] font-bold text-slate-600 flex items-center gap-1.5">
+                                    <ClipboardList size={13} className="text-slate-500 shrink-0" aria-hidden="true" />
+                                    <span>Ghi chú kiểm tra</span>
+                                  </span>
+                                  <p className="text-slate-800 leading-relaxed">{req.inspectionNotes}</p>
+                                </div>
+                              )}
+                              {hasDiagnosis && (
+                                <div className="p-3.5 bg-sky-50/70 border border-sky-200 rounded-xl space-y-1">
+                                  <span className="text-[11px] font-bold text-sky-800 flex items-center gap-1.5">
+                                    <Stethoscope size={13} className="text-sky-600 shrink-0" aria-hidden="true" />
+                                    <span>
+                                      {sameNotes ? 'Kiểm tra & Chẩn đoán' : 'Kết luận chẩn đoán'}
+                                      {req.resolutionAction ? ` (${req.resolutionAction === 'Maintenance' ? 'Bảo trì' : 'Sửa chữa'})` : ''}
+                                    </span>
+                                  </span>
+                                  <p className="text-slate-800 leading-relaxed">{req.diagnosis}</p>
+                                </div>
+                              )}
+                              {hasWork && (
+                                <div className="p-3.5 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-1">
+                                  <span className="text-[11px] font-bold text-emerald-800 flex items-center gap-1.5">
+                                    <CheckCircle2 size={13} className="text-emerald-600 shrink-0" aria-hidden="true" />
+                                    <span>Kết quả xử lý của KTV</span>
+                                  </span>
+                                  <p className="text-slate-800 leading-relaxed">{req.workPerformed}</p>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
                     ) : (
                     <>

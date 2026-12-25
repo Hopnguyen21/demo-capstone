@@ -554,9 +554,9 @@ export const ProvisioningPage: React.FC = () => {
                         <div className="flex items-center gap-2">
                           <Wrench size={16} className="text-amber-600 shrink-0" />
                           <div>
-                            <span className="text-amber-800 block text-[10px] uppercase font-bold tracking-wide">Quy trình Bảo trì &amp; Sửa chữa 5 bước</span>
+                            <span className="text-amber-800 block text-[10px] uppercase font-bold tracking-wide">Quy trình Bảo trì &amp; Sửa chữa 4 bước</span>
                             <span className="text-slate-700 font-semibold">
-                              Thực hiện Nhận việc ➔ Chẩn đoán ➔ Sửa chữa ➔ Kiểm tra kết nối ➔ Đóng yêu cầu tại trang Yêu cầu bảo trì
+                              Thực hiện Nhận việc ➔ Chẩn đoán ➔ Sửa chữa ➔ Đóng yêu cầu tại trang Yêu cầu bảo trì
                             </span>
                           </div>
                         </div>
