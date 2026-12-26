@@ -858,6 +858,16 @@ public sealed class QuotationService(SmartFarmDbContext db) : IQuotationService
                     ? $" | Giảm giá: -{meta!.discountAmount:N0} đ (Mã: {meta.discountCode ?? "Ưu đãi"})"
                     : "";
 
+                var packageDurationMonths = 12;
+                if (meta?.packageId is { } pkgId)
+                {
+                    var pkgMonths = await db.ContractPackages.AsNoTracking()
+                        .Where(p => p.Id == pkgId)
+                        .Select(p => (int?)p.DurationMonths)
+                        .FirstOrDefaultAsync(ct);
+                    if (pkgMonths is > 0) packageDurationMonths = pkgMonths.Value;
+                }
+
                 var zoneContract = new ZoneContract
                 {
                     TenantId = effectiveTenantId,
@@ -879,15 +889,16 @@ public sealed class QuotationService(SmartFarmDbContext db) : IQuotationService
                         ? JsonSerializer.Serialize(quotation.Items.Select(i => new ZoneContractEquipmentView(i.HardwareItemCode, i.HardwareItemName, i.Category, i.Unit, i.Quantity, i.UnitPrice)),
                             new JsonSerializerOptions(JsonSerializerDefaults.Web))
                         : null,
+                    // Mốc tạm tính khi ký & đặt cọc; ngày bắt đầu chính thức của hợp đồng & bảo hành sẽ được chốt lại khi Chủ trang trại ký nghiệm thu bàn giao.
                     StartDate = today,
-                    EndDate = today.AddMonths(12),
+                    EndDate = today.AddMonths(packageDurationMonths),
                     Status = ZoneContractStatus.Active,
                     LesseeName = command.SignerFullName ?? "Chủ Trang Trại",
                     // Khách hàng là chính Chủ trang trại đã ký: lấy SĐT và địa chỉ thật, không điền số/địa chỉ cố định.
                     LesseePhone = signerOwner?.Phone,
                     LesseeAddress = ownerFarmLocation,
                     SignedAtUtc = DateTime.UtcNow,
-                    SpecialTerms = $"Thiết bị bao gồm: {hardwareItems}{packageInfo}{discountInfo}. Tạm ứng {appliedDepositPct:0.##}%: {quotation.Deposit30Percent:N0} đ, Còn lại {appliedRemainingPct:0.##}%: {quotation.Remaining70Percent:N0} đ. Thuế VAT {quotation.VatPercent:0.##}%: {quotation.VatAmount:N0} đ.",
+                    SpecialTerms = $"Thiết bị bao gồm: {hardwareItems}{packageInfo}{discountInfo}. Tạm ứng {appliedDepositPct:0.##}%: {quotation.Deposit30Percent:N0} đ, Còn lại {appliedRemainingPct:0.##}%: {quotation.Remaining70Percent:N0} đ. Thuế VAT {quotation.VatPercent:0.##}%: {quotation.VatAmount:N0} đ. Thời hạn hợp đồng ({packageDurationMonths} tháng) và bảo hành thiết bị bắt đầu tính từ ngày nghiệm thu bàn giao.",
                     Notes = $"[Hợp đồng ký từ Cổng Dịch vụ #{sr.Id.ToString()[..8].ToUpper()}] {cleanNotes}"
                 };
 
@@ -934,10 +945,41 @@ public sealed class QuotationService(SmartFarmDbContext db) : IQuotationService
         sr.IsFullyPaid = true;
         quotation.Status = "Completed";
         // Nghiệm thu xong là kết thúc luồng lắp đặt: đóng phiếu (có ghi lịch sử) để không kẹt ở Assigned/InProgress.
+        var acceptedAtUtc = DateTime.UtcNow;
+        var acceptanceDate = DateOnly.FromDateTime(acceptedAtUtc);
         var acceptanceNote = string.IsNullOrWhiteSpace(command.Notes)
             ? "Chủ trang trại ký nghiệm thu."
             : $"Chủ trang trại ký nghiệm thu: {command.Notes.Trim()}";
-        SmartFarm.Infrastructure.IoTDeployment.DeploymentSupport.CloseInstallationRequest(db, sr, ownerId, DateTime.UtcNow, acceptanceNote);
+        SmartFarm.Infrastructure.IoTDeployment.DeploymentSupport.CloseInstallationRequest(db, sr, ownerId, acceptedAtUtc, acceptanceNote);
+
+        // Chốt lại mốc bắt đầu & kết thúc hợp đồng + bảo hành thiết bị tính từ ngày nghiệm thu bàn giao.
+        var contractNum = $"HD-SR-{quotation.Id.ToString()[..8].ToUpper()}";
+        var srTag = $"#{sr.Id.ToString()[..8].ToUpper()}";
+        var zoneContracts = await db.ZoneContracts
+            .Include(c => c.ContractPackage)
+            .Where(c => c.ZoneId == sr.ZoneId && c.TenantId == sr.TenantId
+                        && c.Status != ZoneContractStatus.Terminated
+                        && c.Status != ZoneContractStatus.Renewed)
+            .OrderByDescending(c => c.CreatedAtUtc)
+            .ToListAsync(ct);
+        var targetContract = zoneContracts.FirstOrDefault(c => string.Equals(c.ContractNumber, contractNum, StringComparison.OrdinalIgnoreCase))
+            ?? zoneContracts.FirstOrDefault(c => c.Notes != null && c.Notes.Contains(srTag, StringComparison.OrdinalIgnoreCase))
+            ?? zoneContracts.FirstOrDefault();
+        if (targetContract is not null)
+        {
+            var durationMonths = targetContract.ContractPackage?.DurationMonths is > 0
+                ? targetContract.ContractPackage.DurationMonths
+                : Math.Max(1, ((targetContract.EndDate.Year - targetContract.StartDate.Year) * 12) + targetContract.EndDate.Month - targetContract.StartDate.Month);
+            var newEndDate = acceptanceDate.AddMonths(durationMonths);
+            targetContract.StartDate = acceptanceDate;
+            targetContract.EndDate = newEndDate;
+            targetContract.Status = ZoneContractStatus.Active;
+            var warrantyLine = $"Nghiệm thu bàn giao ngày {acceptanceDate:dd/MM/yyyy}. Thời hạn hợp đồng ({durationMonths} tháng) & bảo hành thiết bị có hiệu lực từ {acceptanceDate:dd/MM/yyyy} đến {newEndDate:dd/MM/yyyy}.";
+            targetContract.SpecialTerms = string.IsNullOrWhiteSpace(targetContract.SpecialTerms)
+                ? warrantyLine
+                : $"{targetContract.SpecialTerms} | {warrantyLine}";
+        }
+
         db.ServiceRequestPayments.Add(payment);
         if (sr.AssignedTechnicianId is { } finalTech)
             Notifications.FlowNotifications.Add(db, finalTech, null, "Chủ trang trại đã ký nghiệm thu",

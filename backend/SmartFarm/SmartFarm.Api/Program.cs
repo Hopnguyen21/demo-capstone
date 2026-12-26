@@ -127,6 +127,7 @@ builder.Services.AddHostedService<FirmwareReleaseReconciliationWorker>();
 builder.Services.AddHostedService<FirmwareJobTimeoutWorker>();
 builder.Services.AddHostedService<FirmwareDispatchWorker>();
 builder.Services.AddHostedService<ContractExpiryWorker>();
+builder.Services.AddHostedService<AcceptanceReminderWorker>();
 
 var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
 builder.Services.AddCors(options =>

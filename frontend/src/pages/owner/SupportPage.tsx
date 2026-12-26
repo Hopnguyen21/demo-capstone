@@ -1438,8 +1438,8 @@ export const SupportPage: React.FC = () => {
                                 <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-[11px] text-slate-600 space-y-1.5 max-h-32 overflow-y-auto leading-relaxed">
                                   <p>• <strong>Điều 1 (Tạm ứng & Triển khai):</strong> Bên A đồng ý thanh toán tạm ứng {cardDepositPct}% giá trị hợp đồng để Bên B tiến hành xuất kho thiết bị, điều động kỹ thuật viên và tiến hành lắp đặt trên thực địa phân khu.</p>
                                   <p>• <strong>Điều 2 (Nghiệm thu & Quyết toán):</strong> Sau khi Bên B thi công hoàn tất, đo kiểm kết nối vi khí hậu đạt chuẩn và bàn giao thực địa, Bên A sẽ ký biên bản nghiệm thu và thanh toán {100 - cardDepositPct}% còn lại trong vòng 03 ngày làm việc.</p>
-                                  <p>• <strong>Điều 3 (Bảo hành & Bảo dưỡng):</strong> Toàn bộ cảm biến, trạm node và thiết bị điều khiển tự động được bảo hành chính hãng 12 tháng, bảo dưỡng định kỳ và hỗ trợ kỹ thuật 24/7 theo tiêu chuẩn SmartFarm.</p>
-                                  <p>• <strong>Điều 4 (Kích hoạt số hóa phân khu):</strong> Phân khu sẽ được kích hoạt quyền quản lý hợp đồng chính thức, mở khóa bản đồ GIS và điều khiển tự động ngay khi khoản cọc {cardDepositPct}% được xác nhận.</p>
+                                  <p>• <strong>Điều 3 (Bảo hành & Bảo dưỡng):</strong> Toàn bộ cảm biến, trạm node và thiết bị điều khiển tự động được bảo hành chính hãng theo thời hạn gói hợp đồng (mặc định 12 tháng), <strong>bắt đầu tính từ ngày ký biên bản nghiệm thu bàn giao</strong>, kèm bảo dưỡng định kỳ và hỗ trợ kỹ thuật 24/7 theo tiêu chuẩn SmartFarm.</p>
+                                  <p>• <strong>Điều 4 (Kích hoạt số hóa phân khu):</strong> Phân khu được mở khóa bản đồ GIS để triển khai ngay khi khoản cọc {cardDepositPct}% được xác nhận; mốc hiệu lực thời hạn hợp đồng và bảo hành thiết bị được chốt chính thức khi Bên A ký nghiệm thu bàn giao.</p>
                                 </div>
 
                                 <label className="flex items-start gap-2.5 pt-1 cursor-pointer select-none">
@@ -1601,6 +1601,12 @@ export const SupportPage: React.FC = () => {
                         </div>
                       ) : !isAcceptanceDone ? (
                         <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-4 text-xs">
+                          <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-2.5 text-amber-950">
+                            <ShieldCheck size={16} className="text-amber-700 shrink-0 mt-0.5" />
+                            <div className="text-[11px] leading-relaxed">
+                              <strong>Kỹ thuật viên đã hoàn tất lắp đặt!</strong> Vui lòng kiểm tra hệ thống và ký xác nhận nghiệm thu bên dưới để kích hoạt chính thức <strong>mốc thời hạn hợp đồng và bảo hành thiết bị</strong>.
+                            </div>
+                          </div>
                           <div className="flex items-center justify-between text-slate-800 font-bold">
                             <span>Tiến độ chấm Node thực địa:</span>
                             <span className="font-mono bg-emerald-100 text-emerald-900 px-2.5 py-1 rounded-lg text-xs">

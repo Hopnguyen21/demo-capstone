@@ -60,6 +60,31 @@ public sealed class ContractExpiryWorker(
             .ToListAsync(ct);
         if (contracts.Count == 0) return 0;
 
+        // Hợp đồng lắp đặt chưa nghiệm thu (IsAcceptanceSigned == false) chưa bắt đầu mốc thời hạn chính thức → không gửi cảnh báo hết hạn sớm.
+        var zoneIds = contracts.Select(c => c.ZoneId).Distinct().ToList();
+        var pendingAcceptanceSrTags = (await db.ServiceRequests.AsNoTracking()
+            .Where(sr => zoneIds.Contains(sr.ZoneId)
+                         && sr.IsDepositPaid
+                         && !sr.IsAcceptanceSigned
+                         && sr.Status != ServiceRequestStatus.Closed
+                         && sr.Status != ServiceRequestStatus.Resolved
+                         && sr.Status != ServiceRequestStatus.Cancelled)
+            .Select(sr => new { sr.Id, sr.ZoneId })
+            .ToListAsync(ct))
+            .Select(sr => (sr.ZoneId, Tag: $"#{sr.Id.ToString()[..8].ToUpper()}"))
+            .ToList();
+
+        if (pendingAcceptanceSrTags.Count > 0)
+        {
+            contracts = contracts
+                .Where(c => !pendingAcceptanceSrTags.Any(p =>
+                    p.ZoneId == c.ZoneId
+                    && c.Notes != null
+                    && c.Notes.Contains(p.Tag, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+            if (contracts.Count == 0) return 0;
+        }
+
         var tenantIds = contracts.Select(c => c.TenantId).Distinct().ToList();
         var owners = await db.AppUsers.AsNoTracking()
             .Where(u => u.Role == UserRole.FarmOwner && u.Status == AccountStatus.Active && u.TenantId != null && tenantIds.Contains(u.TenantId.Value))

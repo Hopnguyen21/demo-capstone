@@ -34,8 +34,9 @@ export const ZoneContractDetailsModal: React.FC<ZoneContractDetailsModalProps> =
   const { depositPercent: currentDepositPercent } = useBusinessParameters();
   if (!contract) return null;
 
-  const isExpired = contract.daysRemaining < 0;
-  const isExpiringSoon = !isExpired && contract.daysRemaining <= 30;
+  const isPendingAcceptance = Boolean(contract.isPendingAcceptance);
+  const isExpired = !isPendingAcceptance && contract.daysRemaining < 0;
+  const isExpiringSoon = !isPendingAcceptance && !isExpired && contract.daysRemaining <= 30;
   const monthlyRent = Number(contract.monthlyRentVnd || 0);
   const totalValue = Number(contract.totalContractValueVnd || 0);
   const deposit = Number(contract.depositVnd || (totalValue * currentDepositPercent / 100));
@@ -57,7 +58,9 @@ export const ZoneContractDetailsModal: React.FC<ZoneContractDetailsModalProps> =
       <div className="space-y-5 text-xs text-slate-700">
         {/* Status Header Banner */}
         <div className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-          isExpired
+          isPendingAcceptance
+            ? 'bg-sky-50 border-sky-200 text-sky-950'
+            : isExpired
             ? 'bg-rose-50 border-rose-200 text-rose-950'
             : isExpiringSoon
             ? 'bg-amber-50 border-amber-300 text-amber-950'
@@ -65,7 +68,9 @@ export const ZoneContractDetailsModal: React.FC<ZoneContractDetailsModalProps> =
         }`}>
           <div className="flex items-center gap-3">
             <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 shadow-xs ${
-              isExpired
+              isPendingAcceptance
+                ? 'bg-sky-600 text-white'
+                : isExpired
                 ? 'bg-rose-600 text-white'
                 : isExpiringSoon
                 ? 'bg-amber-500 text-white animate-pulse'
@@ -77,17 +82,21 @@ export const ZoneContractDetailsModal: React.FC<ZoneContractDetailsModalProps> =
               <div className="flex items-center gap-2">
                 <h3 className="font-bold text-sm text-slate-900 font-mono">{contract.contractNumber}</h3>
                 <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                  isExpired
+                  isPendingAcceptance
+                    ? 'bg-sky-200 text-sky-900'
+                    : isExpired
                     ? 'bg-rose-200 text-rose-900'
                     : isExpiringSoon
                     ? 'bg-amber-200 text-amber-900'
                     : 'bg-emerald-200 text-emerald-900'
                 }`}>
-                  {contract.statusText || (isExpired ? 'Đã hết hạn' : isExpiringSoon ? 'Sắp hết hạn' : 'Còn hiệu lực')}
+                  {contract.statusText || (isPendingAcceptance ? 'Chờ nghiệm thu (đã cọc)' : isExpired ? 'Đã hết hạn' : isExpiringSoon ? 'Sắp hết hạn' : 'Còn hiệu lực')}
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                {isExpired
+                {isPendingAcceptance
+                  ? 'Hợp đồng đã ký & đặt cọc, đang chờ Chủ trang trại nghiệm thu bàn giao. Mốc hiệu lực và bảo hành thiết bị sẽ bắt đầu tính từ ngày nghiệm thu.'
+                  : isExpired
                   ? 'Hợp đồng này đã hết hạn hiệu lực. Cần tiến hành gia hạn hoặc thanh lý/tái ký mới.'
                   : isExpiringSoon
                   ? `Hợp đồng sắp hết hạn trong ${contract.daysRemaining} ngày tới. Khuyến nghị gia hạn ngay!`
@@ -97,16 +106,18 @@ export const ZoneContractDetailsModal: React.FC<ZoneContractDetailsModalProps> =
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <Button
-              size="sm"
-              onClick={() => {
-                onClose();
-                onOpenRenewModal(contract);
-              }}
-              className="bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shadow-xs"
-            >
-              <RefreshCw size={13} className="mr-1.5" /> Gia hạn Hợp đồng (Renew)
-            </Button>
+            {!isPendingAcceptance && (
+              <Button
+                size="sm"
+                onClick={() => {
+                  onClose();
+                  onOpenRenewModal(contract);
+                }}
+                className="bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shadow-xs"
+              >
+                <RefreshCw size={13} className="mr-1.5" /> Gia hạn Hợp đồng (Renew)
+              </Button>
+            )}
             <Button
               size="sm"
               variant="outline"
@@ -157,12 +168,37 @@ export const ZoneContractDetailsModal: React.FC<ZoneContractDetailsModalProps> =
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">Ngày bắt đầu:</span>
-                <span className="font-mono text-slate-800 font-medium">{contract.startDate}</span>
+                <span className="font-mono text-slate-800 font-medium">
+                  {contract.isPendingAcceptance ? 'Chờ nghiệm thu' : contract.startDate}
+                </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">Ngày kết thúc:</span>
-                <span className="font-mono text-slate-800 font-bold">{contract.endDate}</span>
+                <span className="font-mono text-slate-800 font-bold">
+                  {contract.isPendingAcceptance ? 'Tính sau khi nghiệm thu' : contract.endDate}
+                </span>
               </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Bảo hành ({contract.warrantyMonths ?? 12} tháng):</span>
+                <span className="font-mono text-[#119653] font-bold">
+                  {contract.isPendingAcceptance || !contract.warrantyStartDate || !contract.warrantyEndDate
+                    ? 'Bắt đầu từ ngày nghiệm thu'
+                    : `${contract.warrantyStartDate} → ${contract.warrantyEndDate}`}
+                </span>
+              </div>
+              {contract.isPendingAcceptance || (contract.specialTerms?.includes('bắt đầu tính từ ngày nghiệm thu bàn giao') && !contract.specialTerms?.includes('Nghiệm thu bàn giao ngày')) ? (
+                <div className="pt-1">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
+                    <Clock size={11} /> Mốc tạm tính · Chốt chính thức khi nghiệm thu bàn giao
+                  </span>
+                </div>
+              ) : contract.specialTerms?.includes('Nghiệm thu bàn giao ngày') ? (
+                <div className="pt-1">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-semibold">
+                    <ShieldCheck size={11} /> Hiệu lực hợp đồng & bảo hành tính từ ngày nghiệm thu
+                  </span>
+                </div>
+              ) : null}
               {contract.parentContractNumber && (
                 <div className="flex justify-between pt-1 border-t border-slate-200">
                   <span className="text-slate-500">Tái ký từ HĐ trước:</span>

@@ -821,6 +821,10 @@ export interface ZoneContract {
   contractPackageId?: string;
   contractPackageName?: string;
   isCustomPackage?: boolean;
+  warrantyMonths?: number;
+  warrantyStartDate?: string | null;
+  warrantyEndDate?: string | null;
+  isPendingAcceptance?: boolean;
   createdAtUtc?: string;
 }
 

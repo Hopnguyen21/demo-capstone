@@ -1679,13 +1679,16 @@ export const FarmsPage: React.FC = () => {
                 {/* DIRECT CONTRACT & LIFECYCLE SUMMARY IN FARM SCREEN (FEEDBACK REQUIREMENT A.1) */}
                 {(() => {
                   const contract = getZoneActiveContract(zone.zoneId || (zone as any).id);
-                  const isExp = contract && contract.daysRemaining < 0;
-                  const isExpSoon = contract && !isExp && contract.daysRemaining <= 30;
+                  const isPendingAcc = Boolean(contract?.isPendingAcceptance);
+                  const isExp = contract && !isPendingAcc && contract.daysRemaining < 0;
+                  const isExpSoon = contract && !isPendingAcc && !isExp && contract.daysRemaining <= 30;
 
                   return (
                     <div className={`p-3 rounded-xl border text-xs space-y-1.5 ${!contract
                       ? 'bg-slate-50 border-slate-200 text-slate-600'
-                      : isExp
+                      : isPendingAcc
+                        ? 'bg-sky-50/80 border-sky-200 text-sky-950'
+                        : isExp
                         ? 'bg-rose-50/70 border-rose-200 text-rose-950'
                         : isExpSoon
                           ? 'bg-amber-50/80 border-amber-300 text-amber-950'
@@ -1693,17 +1696,19 @@ export const FarmsPage: React.FC = () => {
                       }`}>
                       <div className="flex items-center justify-between">
                         <span className="font-bold flex items-center gap-1.5">
-                          <FileText size={13} className={isExp ? 'text-rose-600' : isExpSoon ? 'text-amber-600' : 'text-emerald-700'} />
+                          <FileText size={13} className={isPendingAcc ? 'text-sky-600' : isExp ? 'text-rose-600' : isExpSoon ? 'text-amber-600' : 'text-emerald-700'} />
                           Hợp đồng đang áp dụng:
                         </span>
                         {contract ? (
-                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${isExp
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${isPendingAcc
+                            ? 'bg-sky-200 text-sky-900'
+                            : isExp
                             ? 'bg-rose-200 text-rose-900'
                             : isExpSoon
                               ? 'bg-amber-200 text-amber-900 animate-pulse'
                               : 'bg-emerald-200 text-emerald-900'
                             }`}>
-                            {isExp ? 'ĐÃ HẾT HẠN' : isExpSoon ? `SẮP HẾT HẠN (${contract.daysRemaining} ngày)` : 'CÒN HIỆU LỰC'}
+                            {isPendingAcc ? 'CHỜ NGHIỆM THU' : isExp ? 'ĐÃ HẾT HẠN' : isExpSoon ? `SẮP HẾT HẠN (${contract.daysRemaining} ngày)` : 'CÒN HIỆU LỰC'}
                           </span>
                         ) : (
                           <span className="px-2 py-0.5 rounded text-[10px] bg-slate-200 text-slate-600 font-medium">Chưa có HĐ</span>
@@ -1729,7 +1734,9 @@ export const FarmsPage: React.FC = () => {
                           </div>
                           <div className="flex justify-between">
                             <span className="text-slate-500">Thời gian hiệu lực:</span>
-                            <span className="font-mono font-medium text-slate-800">{contract.startDate} ➔ {contract.endDate}</span>
+                            <span className="font-mono font-medium text-slate-800">
+                              {isPendingAcc ? 'Tính từ ngày nghiệm thu' : `${contract.startDate} ➔ ${contract.endDate}`}
+                            </span>
                           </div>
                           <div className="flex justify-between">
                             <span className="text-slate-500">Bên thuê / Khách hàng:</span>
@@ -1954,14 +1961,16 @@ export const FarmsPage: React.FC = () => {
             <div className="space-y-6">
               {/* Quick Contract & Crop Bar */}
               {activeZoneContract ? (
-                <div className={`p-4 rounded-2xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${activeZoneContract.daysRemaining < 0
+                <div className={`p-4 rounded-2xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${activeZoneContract.isPendingAcceptance
+                  ? 'bg-sky-50/80 border-sky-200 text-sky-950'
+                  : activeZoneContract.daysRemaining < 0
                   ? 'bg-rose-50/80 border-rose-200 text-rose-950'
                   : activeZoneContract.daysRemaining <= 30
                     ? 'bg-amber-50/90 border-amber-300 text-amber-950'
                     : 'bg-emerald-50/80 border-emerald-200 text-emerald-950'
                   }`}>
                   <div className="flex items-center gap-3">
-                    <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 shadow-2xs ${activeZoneContract.daysRemaining < 0 ? 'bg-rose-600 text-white' : activeZoneContract.daysRemaining <= 30 ? 'bg-amber-500 text-white animate-pulse' : 'bg-emerald-600 text-white'
+                    <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 shadow-2xs ${activeZoneContract.isPendingAcceptance ? 'bg-sky-600 text-white' : activeZoneContract.daysRemaining < 0 ? 'bg-rose-600 text-white' : activeZoneContract.daysRemaining <= 30 ? 'bg-amber-500 text-white animate-pulse' : 'bg-emerald-600 text-white'
                       }`}>
                       <FileText size={20} />
                     </div>
@@ -1969,17 +1978,19 @@ export const FarmsPage: React.FC = () => {
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-bold text-slate-900">Hợp đồng phân khu đang áp dụng:</span>
                         <span className="font-mono font-bold text-indigo-700">#{activeZoneContract.contractNumber}</span>
-                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${activeZoneContract.daysRemaining < 0
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${activeZoneContract.isPendingAcceptance
+                          ? 'bg-sky-200 text-sky-900'
+                          : activeZoneContract.daysRemaining < 0
                           ? 'bg-rose-200 text-rose-900'
                           : activeZoneContract.daysRemaining <= 30
                             ? 'bg-amber-200 text-amber-900 animate-pulse'
                             : 'bg-emerald-200 text-emerald-900'
                           }`}>
-                          {activeZoneContract.daysRemaining < 0 ? 'ĐÃ HẾT HẠN' : activeZoneContract.daysRemaining <= 30 ? `SẮP HẾT HẠN (${activeZoneContract.daysRemaining} ngày)` : 'CÒN HIỆU LỰC'}
+                          {activeZoneContract.isPendingAcceptance ? 'CHỜ NGHIỆM THU (ĐÃ CỌC)' : activeZoneContract.daysRemaining < 0 ? 'ĐÃ HẾT HẠN' : activeZoneContract.daysRemaining <= 30 ? `SẮP HẾT HẠN (${activeZoneContract.daysRemaining} ngày)` : 'CÒN HIỆU LỰC'}
                         </span>
                       </div>
                       <div className="text-[11px] text-slate-600 mt-0.5">
-                        Bên thuê: <strong>{activeZoneContract.lesseeName}</strong> • Cây trồng: <strong className="text-emerald-700">{activeZoneContract.cropType || selectedZone.currentCrop}</strong> • Thời hạn: <span className="font-mono">{activeZoneContract.startDate} ➔ {activeZoneContract.endDate}</span>
+                        Bên thuê: <strong>{activeZoneContract.lesseeName}</strong> • Cây trồng: <strong className="text-emerald-700">{activeZoneContract.cropType || selectedZone.currentCrop}</strong> • Thời hạn: <span className="font-mono">{activeZoneContract.isPendingAcceptance ? `Tính từ ngày nghiệm thu (${activeZoneContract.warrantyMonths ?? 12} tháng)` : `${activeZoneContract.startDate} ➔ ${activeZoneContract.endDate}`}</span>
                       </div>
                     </div>
                   </div>
@@ -1992,17 +2003,19 @@ export const FarmsPage: React.FC = () => {
                       <span>Xem Lịch sử HĐ</span>
                       <ArrowUpRight size={13} />
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedContractForRenew(activeZoneContract);
-                        setShowRenewContractModal(true);
-                      }}
-                      className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-1 shadow-2xs cursor-pointer"
-                    >
-                      <RefreshCw size={13} />
-                      <span>Gia hạn ngay</span>
-                    </button>
+                    {!activeZoneContract.isPendingAcceptance && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedContractForRenew(activeZoneContract);
+                          setShowRenewContractModal(true);
+                        }}
+                        className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-1 shadow-2xs cursor-pointer"
+                      >
+                        <RefreshCw size={13} />
+                        <span>Gia hạn ngay</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               ) : (
@@ -2569,13 +2582,17 @@ export const FarmsPage: React.FC = () => {
                               ĐÃ KÝ: {new Date(activeZoneContract.signedAtUtc).toLocaleDateString('vi-VN')}
                             </span>
                           )}
-                          <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${activeZoneContract.daysRemaining < 0
+                          <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${activeZoneContract.isPendingAcceptance
+                            ? 'bg-sky-100 text-sky-800 border border-sky-300'
+                            : activeZoneContract.daysRemaining < 0
                             ? 'bg-rose-100 text-rose-800 border border-rose-300'
                             : activeZoneContract.daysRemaining <= 30
                               ? 'bg-amber-100 text-amber-900 border border-amber-300 animate-pulse'
                               : 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                             }`}>
-                            {activeZoneContract.daysRemaining < 0
+                            {activeZoneContract.isPendingAcceptance
+                              ? 'CHỜ NGHIỆM THU (ĐÃ CỌC)'
+                              : activeZoneContract.daysRemaining < 0
                               ? 'HẾT HẠN'
                               : activeZoneContract.daysRemaining <= 30
                                 ? `SẮP HẾT HẠN (${activeZoneContract.daysRemaining} ngày)`
@@ -2589,17 +2606,19 @@ export const FarmsPage: React.FC = () => {
 
                       {/* Action Buttons */}
                       <div className="flex items-center gap-2 flex-wrap">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedContractForRenew(activeZoneContract);
-                            setShowRenewContractModal(true);
-                          }}
-                          className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
-                        >
-                          <RefreshCw size={14} />
-                          <span>Gia Hạn Hợp Đồng</span>
-                        </button>
+                        {!activeZoneContract.isPendingAcceptance && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedContractForRenew(activeZoneContract);
+                              setShowRenewContractModal(true);
+                            }}
+                            className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+                          >
+                            <RefreshCw size={14} />
+                            <span>Gia Hạn Hợp Đồng</span>
+                          </button>
+                        )}
 
                         <button
                           type="button"
@@ -2648,21 +2667,27 @@ export const FarmsPage: React.FC = () => {
 
                       <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5">
                         <div className="text-slate-500 font-medium flex items-center gap-1.5">
-                          <Calendar size={13} className="text-slate-400" /> Thời Gian & Hiệu Lực:
+                          <Calendar size={13} className="text-slate-400" /> Thời Gian & Bảo Hành:
                         </div>
                         <div className="font-mono font-bold text-slate-900">
-                          {activeZoneContract.startDate} ➔ {activeZoneContract.endDate}
+                          {activeZoneContract.isPendingAcceptance
+                            ? 'Chờ nghiệm thu bàn giao'
+                            : `${activeZoneContract.startDate} ➔ ${activeZoneContract.endDate}`}
                         </div>
                         <div className="text-[11px] text-slate-600">
-                          Thời hạn: <strong>{activeZoneContract.durationMonths} tháng</strong>
+                          Thời hạn & bảo hành: <strong>{activeZoneContract.warrantyMonths ?? activeZoneContract.durationMonths ?? 12} tháng</strong>
                         </div>
-                        <div className={`text-[11px] font-bold ${activeZoneContract.daysRemaining < 0
+                        <div className={`text-[11px] font-bold ${activeZoneContract.isPendingAcceptance
+                          ? 'text-sky-700'
+                          : activeZoneContract.daysRemaining < 0
                           ? 'text-rose-600'
                           : activeZoneContract.daysRemaining <= 30
                             ? 'text-amber-600'
                             : 'text-emerald-700'
                           }`}>
-                          {activeZoneContract.daysRemaining < 0
+                          {activeZoneContract.isPendingAcceptance
+                            ? 'Mốc hiệu lực & bảo hành bắt đầu từ ngày nghiệm thu'
+                            : activeZoneContract.daysRemaining < 0
                             ? `Đã hết hạn ${Math.abs(activeZoneContract.daysRemaining)} ngày trước`
                             : `Còn ${activeZoneContract.daysRemaining} ngày hiệu lực`}
                         </div>

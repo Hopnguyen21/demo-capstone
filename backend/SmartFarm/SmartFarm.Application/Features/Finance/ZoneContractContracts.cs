@@ -39,7 +39,11 @@ public sealed record ZoneContractView(
     IReadOnlyList<ZoneContractEquipmentView>? Equipment = null,
     Guid? ContractPackageId = null,
     string? ContractPackageName = null,
-    bool? IsCustomPackage = null);
+    bool? IsCustomPackage = null,
+    int WarrantyMonths = 12,
+    DateOnly? WarrantyStartDate = null,
+    DateOnly? WarrantyEndDate = null,
+    bool IsPendingAcceptance = false);
 
 /// <summary>Yêu cầu tạo gói hợp đồng tùy chỉnh riêng cho khách hàng.</summary>
 public sealed record CustomPackageRequest(

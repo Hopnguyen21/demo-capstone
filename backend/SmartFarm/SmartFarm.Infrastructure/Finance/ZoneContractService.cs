@@ -54,7 +54,8 @@ public sealed class ZoneContractService(SmartFarmDbContext db, TimeProvider cloc
             .OrderByDescending(c => c.CreatedAtUtc)
             .ToListAsync(ct);
 
-        return contracts.Select(c => MapToView(c, today)).ToList();
+        var pendingIds = await LoadPendingAcceptanceContractIdsAsync(contracts, ct);
+        return contracts.Select(c => MapToView(c, today, pendingIds.Contains(c.Id))).ToList();
     }
 
     public async Task<IReadOnlyList<ZoneContractView>> GetContractsByZoneAsync(Guid ownerId, Guid? tenantId, Guid zoneId, CancellationToken ct)
@@ -80,7 +81,8 @@ public sealed class ZoneContractService(SmartFarmDbContext db, TimeProvider cloc
             .OrderByDescending(c => c.CreatedAtUtc)
             .ToListAsync(ct);
 
-        return contracts.Select(c => MapToView(c, today)).ToList();
+        var pendingIds = await LoadPendingAcceptanceContractIdsAsync(contracts, ct);
+        return contracts.Select(c => MapToView(c, today, pendingIds.Contains(c.Id))).ToList();
     }
 
     public async Task<IReadOnlyList<ZoneContractView>> GetContractsByFarmAsync(Guid ownerId, Guid? tenantId, Guid farmId, CancellationToken ct)
@@ -106,7 +108,8 @@ public sealed class ZoneContractService(SmartFarmDbContext db, TimeProvider cloc
             .OrderByDescending(c => c.CreatedAtUtc)
             .ToListAsync(ct);
 
-        return contracts.Select(c => MapToView(c, today)).ToList();
+        var pendingIds = await LoadPendingAcceptanceContractIdsAsync(contracts, ct);
+        return contracts.Select(c => MapToView(c, today, pendingIds.Contains(c.Id))).ToList();
     }
 
     public async Task<ZoneContractView> GetContractByIdAsync(Guid ownerId, Guid? tenantId, Guid contractId, CancellationToken ct)
@@ -130,7 +133,8 @@ public sealed class ZoneContractService(SmartFarmDbContext db, TimeProvider cloc
         var contract = await query.FirstOrDefaultAsync(c => c.Id == contractId, ct)
             ?? throw new KeyNotFoundException($"Không tìm thấy hợp đồng #{contractId}");
 
-        return MapToView(contract, today);
+        var pendingIds = await LoadPendingAcceptanceContractIdsAsync([contract], ct);
+        return MapToView(contract, today, pendingIds.Contains(contract.Id));
     }
 
     public async Task<ZoneContractView> CreateContractAsync(Guid ownerId, Guid? tenantId, Guid zoneId, CreateZoneContractCommand command, CancellationToken ct)
@@ -325,6 +329,11 @@ public sealed class ZoneContractService(SmartFarmDbContext db, TimeProvider cloc
         var contract = await query.FirstOrDefaultAsync(c => c.Id == contractId, ct)
             ?? throw new KeyNotFoundException($"Không tìm thấy hợp đồng #{contractId} hoặc bạn không có quyền thao tác.");
 
+        var isAdminActor = await db.AppUsers.AsNoTracking()
+            .AnyAsync(u => u.Id == ownerId && u.Role == UserRole.PlatformAdmin, ct);
+        if (!isAdminActor && (await LoadPendingAcceptanceContractIdsAsync([contract], ct)).Contains(contract.Id))
+            throw new ResourceConflictException("Hợp đồng đang chờ nghiệm thu bàn giao, chưa thể gia hạn.");
+
         var baseEndDate = contract.EndDate;
         ContractPackage? renewalPackage = null;
         if (command.ContractPackageId.HasValue && command.ContractPackageId.Value != Guid.Empty)
@@ -427,6 +436,9 @@ public sealed class ZoneContractService(SmartFarmDbContext db, TimeProvider cloc
         if (visible != null) query = query.Where(c => visible.Contains(c.ZoneId));
         var contract = await query.FirstOrDefaultAsync(c => c.Id == contractId, ct)
             ?? throw new KeyNotFoundException($"Không tìm thấy hợp đồng #{contractId} hoặc bạn không có quyền thao tác.");
+
+        if ((await LoadPendingAcceptanceContractIdsAsync([contract], ct)).Contains(contract.Id))
+            throw new ResourceConflictException("Hợp đồng đang chờ nghiệm thu bàn giao, chưa thể gia hạn.");
 
         var package = await db.ContractPackages.AsNoTracking()
             .FirstOrDefaultAsync(p => p.Id == command.ContractPackageId && p.Status == PackageStatus.Active, ct)
@@ -640,6 +652,33 @@ public sealed class ZoneContractService(SmartFarmDbContext db, TimeProvider cloc
 
         var list = await query.OrderBy(c => c.EndDate).ToListAsync(ct);
 
+        // Hợp đồng lắp đặt chưa nghiệm thu (IsAcceptanceSigned == false) chưa bắt đầu mốc thời hạn chính thức → bỏ khỏi cảnh báo sắp hết hạn.
+        if (list.Count > 0)
+        {
+            var zoneIds = list.Select(c => c.ZoneId).Distinct().ToList();
+            var pendingAcceptanceSrTags = (await db.ServiceRequests.AsNoTracking()
+                .Where(sr => zoneIds.Contains(sr.ZoneId)
+                             && sr.IsDepositPaid
+                             && !sr.IsAcceptanceSigned
+                             && sr.Status != ServiceRequestStatus.Closed
+                             && sr.Status != ServiceRequestStatus.Resolved
+                             && sr.Status != ServiceRequestStatus.Cancelled)
+                .Select(sr => new { sr.Id, sr.ZoneId })
+                .ToListAsync(ct))
+                .Select(sr => (sr.ZoneId, Tag: $"#{sr.Id.ToString()[..8].ToUpper()}"))
+                .ToList();
+
+            if (pendingAcceptanceSrTags.Count > 0)
+            {
+                list = list
+                    .Where(c => !pendingAcceptanceSrTags.Any(p =>
+                        p.ZoneId == c.ZoneId
+                        && c.Notes != null
+                        && c.Notes.Contains(p.Tag, StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+            }
+        }
+
         return list.Select(c => new ExpiringContractAlertView(
             c.Id,
             c.ContractNumber,
@@ -792,26 +831,60 @@ public sealed class ZoneContractService(SmartFarmDbContext db, TimeProvider cloc
         return string.Concat(trimmed.AsSpan(0, 3), new string('*', trimmed.Length - 6), trimmed.AsSpan(trimmed.Length - 3));
     }
 
-    private static ZoneContractView MapToView(ZoneContract c, DateOnly today)
+    private async Task<HashSet<Guid>> LoadPendingAcceptanceContractIdsAsync(IReadOnlyList<ZoneContract> contracts, CancellationToken ct)
+    {
+        if (contracts.Count == 0) return [];
+        var zoneIds = contracts.Select(c => c.ZoneId).Distinct().ToList();
+        var pendingSrs = await db.ServiceRequests.AsNoTracking()
+            .Where(sr => zoneIds.Contains(sr.ZoneId)
+                         && sr.IsDepositPaid
+                         && !sr.IsAcceptanceSigned
+                         && sr.Status != ServiceRequestStatus.Closed
+                         && sr.Status != ServiceRequestStatus.Resolved
+                         && sr.Status != ServiceRequestStatus.Cancelled)
+            .Select(sr => new { sr.Id, sr.ZoneId })
+            .ToListAsync(ct);
+        if (pendingSrs.Count == 0) return [];
+
+        var srTags = pendingSrs.Select(sr => (sr.ZoneId, Tag: $"#{sr.Id.ToString()[..8].ToUpper()}")).ToList();
+        var result = new HashSet<Guid>();
+        foreach (var c in contracts)
+        {
+            if (c.Status is ZoneContractStatus.Terminated or ZoneContractStatus.Renewed) continue;
+            if (c.Notes != null && srTags.Any(p => p.ZoneId == c.ZoneId && c.Notes.Contains(p.Tag, StringComparison.OrdinalIgnoreCase)))
+                result.Add(c.Id);
+        }
+        return result;
+    }
+
+    private static ZoneContractView MapToView(ZoneContract c, DateOnly today, bool isPendingAcceptance = false)
     {
         var daysRemaining = c.EndDate.DayNumber - today.DayNumber;
         var status = c.Status;
-        if (status == ZoneContractStatus.Active || status == ZoneContractStatus.ExpiringSoon)
+        if (!isPendingAcceptance && (status == ZoneContractStatus.Active || status == ZoneContractStatus.ExpiringSoon))
         {
             if (daysRemaining < 0) status = ZoneContractStatus.Expired;
             else if (daysRemaining <= 30) status = ZoneContractStatus.ExpiringSoon;
             else status = ZoneContractStatus.Active;
         }
 
-        var statusText = status switch
-        {
-            ZoneContractStatus.Active => "Còn hiệu lực",
-            ZoneContractStatus.ExpiringSoon => $"Sắp hết hạn (còn {daysRemaining} ngày)",
-            ZoneContractStatus.Expired => "Đã hết hạn",
-            ZoneContractStatus.Terminated => "Đã thanh lý / Chấm dứt",
-            ZoneContractStatus.Renewed => "Đã tái ký gia hạn",
-            _ => "Không xác định"
-        };
+        var statusText = isPendingAcceptance
+            ? "Chờ nghiệm thu (đã cọc)"
+            : status switch
+            {
+                ZoneContractStatus.Active => "Còn hiệu lực",
+                ZoneContractStatus.ExpiringSoon => $"Sắp hết hạn (còn {daysRemaining} ngày)",
+                ZoneContractStatus.Expired => "Đã hết hạn",
+                ZoneContractStatus.Terminated => "Đã thanh lý / Chấm dứt",
+                ZoneContractStatus.Renewed => "Đã tái ký gia hạn",
+                _ => "Không xác định"
+            };
+
+        var warrantyMonths = c.ContractPackage?.DurationMonths is > 0
+            ? c.ContractPackage.DurationMonths
+            : Math.Max(1, ((c.EndDate.Year - c.StartDate.Year) * 12) + c.EndDate.Month - c.StartDate.Month);
+        DateOnly? warrantyStartDate = isPendingAcceptance ? null : c.StartDate;
+        DateOnly? warrantyEndDate = isPendingAcceptance ? null : c.EndDate;
 
         return new ZoneContractView(
             c.Id,
@@ -860,7 +933,11 @@ public sealed class ZoneContractService(SmartFarmDbContext db, TimeProvider cloc
             ParseEquipment(c.EquipmentJson),
             c.ContractPackageId,
             c.ContractPackage?.PackageName,
-            c.ContractPackage?.IsCustom
+            c.ContractPackage?.IsCustom,
+            warrantyMonths,
+            warrantyStartDate,
+            warrantyEndDate,
+            isPendingAcceptance
         );
     }
 
